@@ -155,16 +155,154 @@ export function calculateTaxSplitPaise(taxPaise: number): {
 }
 
 /**
- * Calculates change due for cash transactions.
+ * Calculates change due for cash transactions in integer paise.
  */
 export function calculateCashChangePaise(
   tenderedPaise: number,
   payablePaise: number
 ): number {
-  if (!Number.isFinite(tenderedPaise) || tenderedPaise <= payablePaise) {
+  if (
+    !Number.isFinite(tenderedPaise) ||
+    !Number.isFinite(payablePaise) ||
+    !Number.isInteger(tenderedPaise) ||
+    !Number.isInteger(payablePaise) ||
+    tenderedPaise < 0 ||
+    payablePaise < 0 ||
+    tenderedPaise <= payablePaise
+  ) {
     return 0;
   }
   return tenderedPaise - payablePaise;
+}
+
+/**
+ * Formats integer paise into an exact rupee string for editable cash inputs
+ * without rounding up or introducing floating-point precision loss.
+ * Examples: 15645 -> "156.45", 15600 -> "156", 15605 -> "156.05", 0 -> "0".
+ */
+export function formatPaiseToRupeeInput(paise: number): string {
+  if (!Number.isFinite(paise) || !Number.isInteger(paise) || paise <= 0) {
+    return '0';
+  }
+  const wholeRupees = Math.floor(paise / 100);
+  const paiseRemainder = paise % 100;
+  if (paiseRemainder === 0) {
+    return String(wholeRupees);
+  }
+  return `${wholeRupees}.${String(paiseRemainder).padStart(2, '0')}`;
+}
+
+/**
+ * Parses a cashier's rupee input string into exact integer paise using string
+ * arithmetic (no floating-point parseFloat drift).
+ * Rejects empty strings, NaN, negative values, scientific notation, and >2 decimals.
+ */
+export function parseCashTenderedInputToPaise(input: string): {
+  isValid: boolean;
+  paise: number | null;
+  error?: string;
+} {
+  const raw = String(input ?? '').trim();
+  if (!raw) {
+    return {
+      isValid: false,
+      paise: null,
+      error: 'Enter cash tendered amount.',
+    };
+  }
+
+  if (raw.startsWith('-')) {
+    return {
+      isValid: false,
+      paise: null,
+      error: 'Cash amount cannot be negative.',
+    };
+  }
+
+  if (!/^(?:\d+(?:\.\d{1,2})?|\.\d{1,2})$/.test(raw)) {
+    return {
+      isValid: false,
+      paise: null,
+      error: 'Enter a valid cash amount (up to 2 decimal places, e.g. 156.45).',
+    };
+  }
+
+  const [wholePart = '0', fracPart = ''] = raw.split('.');
+  const wholeRupees = Number.parseInt(wholePart || '0', 10);
+  const paiseRemainder = Number.parseInt(fracPart.padEnd(2, '0'), 10);
+  const totalPaise = wholeRupees * 100 + paiseRemainder;
+
+  if (
+    !Number.isSafeInteger(totalPaise) ||
+    totalPaise < 0 ||
+    totalPaise > 100_000_000_000
+  ) {
+    return {
+      isValid: false,
+      paise: null,
+      error: 'Cash amount exceeds the maximum permitted limit.',
+    };
+  }
+
+  return {
+    isValid: true,
+    paise: totalPaise,
+  };
+}
+
+export interface CashTenderValidation {
+  isValid: boolean;
+  tenderedPaise: number | null;
+  shortfallPaise: number;
+  changePaise: number;
+  error?: string;
+}
+
+/**
+ * Validates a cash tendered string against the final payable total in integer paise.
+ */
+export function validateCashTenderInput(
+  input: string,
+  payablePaise: number
+): CashTenderValidation {
+  if (!Number.isInteger(payablePaise) || payablePaise <= 0) {
+    return {
+      isValid: false,
+      tenderedPaise: null,
+      shortfallPaise: 0,
+      changePaise: 0,
+      error: 'Payable total must be greater than ₹0.',
+    };
+  }
+
+  const parsed = parseCashTenderedInputToPaise(input);
+  if (!parsed.isValid || parsed.paise === null) {
+    return {
+      isValid: false,
+      tenderedPaise: null,
+      shortfallPaise: payablePaise,
+      changePaise: 0,
+      error: parsed.error || 'Enter a valid cash amount.',
+    };
+  }
+
+  if (parsed.paise < payablePaise) {
+    const shortfallPaise = payablePaise - parsed.paise;
+    return {
+      isValid: false,
+      tenderedPaise: parsed.paise,
+      shortfallPaise,
+      changePaise: 0,
+      error: `Insufficient cash tendered. Outstanding amount: ${formatPaise(shortfallPaise)}`,
+    };
+  }
+
+  return {
+    isValid: true,
+    tenderedPaise: parsed.paise,
+    shortfallPaise: 0,
+    changePaise: parsed.paise - payablePaise,
+  };
 }
 
 /**

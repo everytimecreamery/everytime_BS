@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useTransition } from 'react';
+import React, { useLayoutEffect, useRef, useState, useTransition } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { BrandLogo } from '@/components/shared/BrandLogo';
@@ -55,7 +55,16 @@ export function LoginPortal({ defaultMode = 'owner' }: LoginPortalProps) {
           ? 'owner'
           : null;
 
-  const [selectedMode, setSelectedMode] = useState<LoginMode | null>(null);
+  const urlContextKey = `${urlMode ?? ''}|${urlError ?? ''}|${staffRedirectTarget ?? ''}`;
+
+  const [modeOverride, setModeOverride] = useState<{
+    contextKey: string;
+    mode: LoginMode;
+  } | null>(null);
+  const selectedMode: LoginMode | null =
+    modeOverride && modeOverride.contextKey === urlContextKey
+      ? modeOverride.mode
+      : null;
   const mode: LoginMode = selectedMode ?? derivedUrlMode ?? defaultMode;
 
   const urlErrorMessage =
@@ -78,26 +87,65 @@ export function LoginPortal({ defaultMode = 'owner' }: LoginPortalProps) {
   const [showPin, setShowPin] = useState(false);
 
   const [formError, setFormError] = useState<string | null>(null);
-  const [urlErrorDismissed, setUrlErrorDismissed] = useState(false);
-  const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [dismissedUrlErrorKey, setDismissedUrlErrorKey] = useState<string | null>(
+    null
+  );
+  const [successState, setSuccessState] = useState<{
+    contextKey: string;
+    message: string;
+  } | null>(null);
   const [isPending, startTransition] = useTransition();
+  const isSubmittingRef = useRef(false);
+
+  const urlErrorKey = urlError ? urlContextKey : null;
+  const urlErrorDismissed = Boolean(
+    urlErrorKey && dismissedUrlErrorKey === urlErrorKey
+  );
+  const successMessage =
+    successState && successState.contextKey === urlContextKey
+      ? successState.message
+      : null;
+
+  // Reset transient submission, redirect, mode override, and secret input state
+  // whenever Next.js <Activity> hides this route on navigation away or when
+  // route search params change (e.g. middleware redirect back to /owner/login).
+  useLayoutEffect(() => {
+    return () => {
+      isSubmittingRef.current = false;
+      setSuccessState(null);
+      setFormError(null);
+      setModeOverride(null);
+      setDismissedUrlErrorKey(null);
+      setPassword('');
+      setPin('');
+      setShowPassword(false);
+      setShowPin(false);
+    };
+  }, [urlContextKey]);
 
   const activeError = formError ?? (!urlErrorDismissed ? urlErrorMessage : null);
 
   const clearErrors = () => {
     if (formError) setFormError(null);
-    if (!urlErrorDismissed) setUrlErrorDismissed(true);
+    if (urlErrorKey && dismissedUrlErrorKey !== urlErrorKey) {
+      setDismissedUrlErrorKey(urlErrorKey);
+    }
   };
 
   const handleSwitchMode = (nextMode: LoginMode) => {
-    if (isPending || successMessage) return;
-    setSelectedMode(nextMode);
+    if (isSubmittingRef.current || isPending || Boolean(successMessage)) return;
+    setModeOverride({ contextKey: urlContextKey, mode: nextMode });
     setFormError(null);
-    setUrlErrorDismissed(true);
+    if (urlErrorKey) {
+      setDismissedUrlErrorKey(urlErrorKey);
+    }
   };
 
   const handleOwnerSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (isSubmittingRef.current || Boolean(successMessage)) {
+      return;
+    }
     setFormError(null);
 
     if (!email.trim() || !password) {
@@ -115,19 +163,25 @@ export function LoginPortal({ defaultMode = 'owner' }: LoginPortalProps) {
     formData.append('email', email.trim());
     formData.append('password', password);
 
+    const submitContextKey = urlContextKey;
+    isSubmittingRef.current = true;
     startTransition(async () => {
       try {
         const result: AuthActionResult = await loginOwnerAction(null, formData);
         if (result.success) {
-          setSuccessMessage('Credentials verified! Loading Owner Portal...');
-          router.push('/owner');
-          router.refresh();
+          setSuccessState({
+            contextKey: submitContextKey,
+            message: 'Credentials verified! Loading Owner Portal...',
+          });
+          router.replace('/owner');
         } else {
+          isSubmittingRef.current = false;
           setFormError(
             result.error || 'Authentication failed. Please check your credentials.'
           );
         }
       } catch {
+        isSubmittingRef.current = false;
         setFormError('An unexpected network error occurred. Please try again.');
       }
     });
@@ -135,6 +189,9 @@ export function LoginPortal({ defaultMode = 'owner' }: LoginPortalProps) {
 
   const handleStaffSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (isSubmittingRef.current || Boolean(successMessage)) {
+      return;
+    }
     setFormError(null);
 
     const trimmedCode = employeeCode.trim().toUpperCase();
@@ -159,6 +216,8 @@ export function LoginPortal({ defaultMode = 'owner' }: LoginPortalProps) {
     formData.append('employeeCode', trimmedCode);
     formData.append('pin', pin);
 
+    const submitContextKey = urlContextKey;
+    isSubmittingRef.current = true;
     startTransition(async () => {
       try {
         const result: AuthActionResult = await loginStaffPinAction(
@@ -166,13 +225,17 @@ export function LoginPortal({ defaultMode = 'owner' }: LoginPortalProps) {
           formData
         );
         if (result.success) {
-          setSuccessMessage('PIN verified! Opening Staff POS Terminal...');
-          router.push(staffRedirectTarget || '/staff');
-          router.refresh();
+          setSuccessState({
+            contextKey: submitContextKey,
+            message: 'PIN verified! Opening Staff POS Terminal...',
+          });
+          router.replace(staffRedirectTarget || '/staff');
         } else {
+          isSubmittingRef.current = false;
           setFormError(result.error || 'Invalid employee code or PIN.');
         }
       } catch {
+        isSubmittingRef.current = false;
         setFormError('An unexpected network error occurred. Please try again.');
       }
     });
@@ -495,6 +558,7 @@ export function LoginPortal({ defaultMode = 'owner' }: LoginPortalProps) {
           {isOwner ? (
             <Link
               href="/staff"
+              prefetch={false}
               className="flex items-center justify-between w-full px-3.5 py-2.5 rounded-xl bg-[#FAF8E8] border border-[#E8E3C3] text-xs font-semibold text-[#222222] hover:bg-[#FAF8E8]/70 hover:border-[#C43C1E]/40 transition-colors"
             >
               <span className="flex items-center gap-2">

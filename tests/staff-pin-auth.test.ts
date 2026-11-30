@@ -534,7 +534,6 @@ describe('Owner & Staff Code/PIN Authentication & Security Suite', () => {
 
       const createStaffRes = await createStaffMemberAction({
         fullName: 'Rogue Staff',
-        storeId: STORE_1_ID,
         cashierCode: 'C99',
       });
       expect(createStaffRes.success).toBe(false);

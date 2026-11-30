@@ -1,12 +1,13 @@
 'use client';
 
 import React from 'react';
+import { useFormStatus } from 'react-dom';
 import Link from 'next/link';
 import { BrandLogo } from '@/components/shared/BrandLogo';
 import { StatusBadge } from '@/components/shared/StatusBadge';
 import { OrderStatus } from '@/lib/pos/order';
 import { logoutStaffAction } from '@/app/owner/login/actions';
-import { Plus, ArrowLeftRight, History, LogOut } from 'lucide-react';
+import { Plus, ArrowLeftRight, History, LogOut, Loader2 } from 'lucide-react';
 
 interface PosHeaderProps {
   activeOrderToken: string;
@@ -15,6 +16,29 @@ interface PosHeaderProps {
   onOpenOrderHistory?: () => void;
   staffName?: string;
   terminalNumber?: string;
+}
+
+function StaffSignOutButton() {
+  const { pending } = useFormStatus();
+  return (
+    <button
+      type="submit"
+      disabled={pending}
+      aria-disabled={pending}
+      aria-label="Sign out of Staff POS"
+      title="Sign Out"
+      className="h-9 px-2.5 rounded-xl bg-white hover:bg-red-50 border border-[#E8E3C3] hover:border-red-200 text-red-700 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500 shrink-0 disabled:opacity-60 disabled:cursor-not-allowed"
+    >
+      {pending ? (
+        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+      ) : (
+        <LogOut className="w-3.5 h-3.5" />
+      )}
+      <span className="hidden xl:inline">
+        {pending ? 'Signing Out...' : 'Sign Out'}
+      </span>
+    </button>
+  );
 }
 
 export function PosHeader({
@@ -104,6 +128,7 @@ export function PosHeader({
 
                 <Link
                   href="/"
+                  prefetch={false}
                   className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white hover:bg-[#FAF8E8] border border-[#E8E3C3] text-xs font-medium text-[#222222] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#C43C1E]"
                   title="Switch Portal"
                 >
@@ -112,15 +137,7 @@ export function PosHeader({
                 </Link>
 
                 <form action={logoutStaffAction}>
-                  <button
-                    type="submit"
-                    aria-label="Sign out of Staff POS"
-                    title="Sign Out"
-                    className="h-9 px-2.5 rounded-xl bg-white hover:bg-red-50 border border-[#E8E3C3] hover:border-red-200 text-red-700 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500 shrink-0"
-                  >
-                    <LogOut className="w-3.5 h-3.5" />
-                    <span className="hidden xl:inline">Sign Out</span>
-                  </button>
+                  <StaffSignOutButton />
                 </form>
               </div>
             </header>

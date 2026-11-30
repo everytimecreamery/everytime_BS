@@ -121,6 +121,7 @@ export function markOrderSyncedInHistory(
   serverData?: {
     token_terminal?: string;
     token_seq?: number;
+    business_date?: string;
     subtotal_paise?: number;
     discount_paise?: number;
     tax_paise?: number;
@@ -139,9 +140,14 @@ export function markOrderSyncedInHistory(
         : o.token;
     const totalPaise =
       typeof serverData?.total_paise === 'number' ? serverData.total_paise : o.totalPaise;
+    const serverBusinessDate =
+      typeof serverData?.business_date === 'string' && serverData.business_date.trim()
+        ? serverData.business_date.trim()
+        : o.businessDate;
     return {
       ...o,
       token: serverToken,
+      businessDate: serverBusinessDate,
       subtotalPaise:
         typeof serverData?.subtotal_paise === 'number'
           ? serverData.subtotal_paise
@@ -183,6 +189,7 @@ export function markOrderPendingOwnerReviewInHistory(
     billing_session_id?: string | null;
     terminal_id?: string | null;
     staff_member_id?: string | null;
+    business_date?: string;
     server_received_at?: string | null;
     subtotal_paise?: number;
     discount_paise?: number;
@@ -198,8 +205,13 @@ export function markOrderPendingOwnerReviewInHistory(
     if (o.id !== orderId || o.syncStatus === 'SYNCED') return o;
     const totalPaise =
       typeof serverData?.total_paise === 'number' ? serverData.total_paise : o.totalPaise;
+    const serverBusinessDate =
+      typeof serverData?.business_date === 'string' && serverData.business_date.trim()
+        ? serverData.business_date.trim()
+        : o.businessDate;
     return {
       ...o,
+      businessDate: serverBusinessDate,
       billingSessionId: serverData?.billing_session_id ?? o.billingSessionId,
       terminalId: serverData?.terminal_id ?? o.terminalId,
       staffMemberId: serverData?.staff_member_id ?? o.staffMemberId,

@@ -19,6 +19,7 @@ const mockGetUser = vi.fn();
 const mockSignInWithPassword = vi.fn();
 const mockSignOut = vi.fn();
 const mockFrom = vi.fn();
+const mockRpc = vi.fn();
 const mockCreateServerClient = vi.fn(() => ({
   auth: {
     getUser: mockGetUser,
@@ -26,6 +27,7 @@ const mockCreateServerClient = vi.fn(() => ({
     signOut: mockSignOut,
   },
   from: mockFrom,
+  rpc: mockRpc,
 }));
 
 vi.mock('@/utils/supabase/server', () => ({
@@ -55,6 +57,7 @@ import {
   setStaffMemberActiveAction,
 } from '@/app/actions/staff';
 import { requireStaff, requireOwner } from '@/lib/auth/rbac';
+import { verifyPin } from '@/lib/auth/pin';
 import { loginStaffAction } from '@/app/owner/login/actions';
 import { updateSession } from '@/utils/supabase/middleware';
 import { StaffManagementView } from '@/components/owner/StaffManagementView';
@@ -100,7 +103,7 @@ describe('Employee Records Management (StaffManagementView & Server Actions)', (
     };
   }
 
-  it('1. Owner can add an employee with normalized fields and optional email/phone', async () => {
+  it('1. Owner can add an employee without store selection; server resolves single store and ignores client storeId', async () => {
     const ownerProfile = mockOwnerAuth();
     const insertSingleMock = vi.fn().mockResolvedValue({
       data: {
@@ -133,9 +136,7 @@ describe('Employee Records Management (StaffManagementView & Server Actions)', (
       if (table === 'stores') {
         return {
           select: vi.fn().mockReturnValue({
-            eq: vi.fn().mockReturnValue({
-              maybeSingle: vi.fn().mockResolvedValue({ data: { id: STORE_1_ID }, error: null }),
-            }),
+            limit: vi.fn().mockResolvedValue({ data: [{ id: STORE_1_ID }], error: null }),
           }),
         };
       }
@@ -154,11 +155,11 @@ describe('Employee Records Management (StaffManagementView & Server Actions)', (
       fullName: '  Priya Sharma  ',
       email: ' Priya@EverytimeCreamery.com ',
       phone: ' +91 98765 43210 ',
-      storeId: STORE_1_ID,
       cashierCode: 'c04',
     });
 
     expect(res.success).toBe(true);
+    expect(res.data?.store_id).toBe(STORE_1_ID);
     expect(insertMock).toHaveBeenCalledWith({
       full_name: 'Priya Sharma',
       email: 'priya@everytimecreamery.com',
@@ -167,6 +168,21 @@ describe('Employee Records Management (StaffManagementView & Server Actions)', (
       cashier_code: 'C04',
       is_active: true,
     });
+
+    // Any spoofed client-provided storeId is ignored in favor of server-resolved store
+    mockOwnerAuth();
+    const spoofedRes = await createStaffMemberAction({
+      fullName: 'Priya Sharma',
+      cashierCode: 'C05',
+      storeId: STORE_2_ID,
+    } as any);
+    expect(spoofedRes.success).toBe(true);
+    expect(insertMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        store_id: STORE_1_ID,
+        cashier_code: 'C05',
+      })
+    );
   });
 
   it('2. Non-owner (staff or unauthenticated) cannot list, add, edit, or change status of employees', async () => {
@@ -174,7 +190,6 @@ describe('Employee Records Management (StaffManagementView & Server Actions)', (
     mockGetUser.mockResolvedValueOnce({ data: { user: null }, error: null });
     const unauthRes = await createStaffMemberAction({
       fullName: 'Test',
-      storeId: STORE_1_ID,
       cashierCode: 'C01',
     });
     expect(unauthRes.success).toBe(false);
@@ -202,7 +217,6 @@ describe('Employee Records Management (StaffManagementView & Server Actions)', (
     mockStaffAuth();
     const createRes = await createStaffMemberAction({
       fullName: 'Unauthorized Hire',
-      storeId: STORE_1_ID,
       cashierCode: 'C02',
     });
     expect(createRes.success).toBe(false);
@@ -211,7 +225,6 @@ describe('Employee Records Management (StaffManagementView & Server Actions)', (
     mockStaffAuth();
     const updateRes = await updateStaffMemberAction(EMP_1_ID, {
       fullName: 'Edited',
-      storeId: STORE_1_ID,
       cashierCode: 'C02',
     });
     expect(updateRes.success).toBe(false);
@@ -223,14 +236,20 @@ describe('Employee Records Management (StaffManagementView & Server Actions)', (
     expect(statusRes.error).toMatch(/forbidden/i);
   });
 
-  it('3. Duplicate cashier codes and invalid store assignments are rejected', async () => {
-    const ownerProfile = mockOwnerAuth();
+  it('3. Duplicate cashier codes, missing store, multiple stores, owner-store mismatch, and DB errors fail safely', async () => {
+    let activeOwnerProfile = mockOwnerAuth();
+    let storesQueryResult: { data: Array<{ id: string }> | null; error: any } = {
+      data: [{ id: STORE_1_ID }],
+      error: null,
+    };
+    const insertMock = vi.fn();
+
     mockFrom.mockImplementation((table: string) => {
       if (table === 'profiles') {
         return {
           select: vi.fn().mockReturnValue({
             eq: vi.fn().mockReturnValue({
-              maybeSingle: vi.fn().mockResolvedValue({ data: ownerProfile, error: null }),
+              maybeSingle: vi.fn().mockResolvedValue({ data: activeOwnerProfile, error: null }),
             }),
           }),
         };
@@ -238,12 +257,7 @@ describe('Employee Records Management (StaffManagementView & Server Actions)', (
       if (table === 'stores') {
         return {
           select: vi.fn().mockReturnValue({
-            eq: vi.fn().mockImplementation((_col: string, val: string) => ({
-              maybeSingle: vi.fn().mockResolvedValue({
-                data: val === STORE_1_ID ? { id: STORE_1_ID } : null,
-                error: null,
-              }),
-            })),
+            limit: vi.fn().mockResolvedValue(storesQueryResult),
           }),
         };
       }
@@ -255,6 +269,7 @@ describe('Employee Records Management (StaffManagementView & Server Actions)', (
               error: null,
             }),
           }),
+          insert: insertMock,
         };
       }
       return {};
@@ -263,31 +278,60 @@ describe('Employee Records Management (StaffManagementView & Server Actions)', (
     // Duplicate cashier code (case-insensitive)
     const dupRes = await createStaffMemberAction({
       fullName: 'Duplicate Cashier',
-      storeId: STORE_1_ID,
       cashierCode: 'c01',
     });
     expect(dupRes.success).toBe(false);
     expect(dupRes.error).toMatch(/cashier code.*already assigned/i);
+    expect(insertMock).not.toHaveBeenCalled();
 
-    // Invalid UUID store assignment
-    mockOwnerAuth();
-    const invalidUuidRes = await createStaffMemberAction({
-      fullName: 'Invalid Store',
-      storeId: 'not-a-uuid',
+    // Fails safely when no eligible store exists
+    activeOwnerProfile = mockOwnerAuth();
+    storesQueryResult = { data: [], error: null };
+    const noStoreRes = await createStaffMemberAction({
+      fullName: 'No Store Hire',
       cashierCode: 'C02',
     });
-    expect(invalidUuidRes.success).toBe(false);
-    expect(invalidUuidRes.error).toMatch(/store.*invalid/i);
+    expect(noStoreRes.success).toBe(false);
+    expect(noStoreRes.error).toMatch(/no eligible store/i);
+    expect(insertMock).not.toHaveBeenCalled();
 
-    // Non-existent store UUID assignment
-    mockOwnerAuth();
-    const missingStoreRes = await createStaffMemberAction({
-      fullName: 'Missing Store',
-      storeId: '99999999-9999-9999-9999-999999999999',
-      cashierCode: 'C02',
+    // Fails safely when multiple eligible stores exist
+    activeOwnerProfile = mockOwnerAuth();
+    storesQueryResult = { data: [{ id: STORE_1_ID }, { id: STORE_2_ID }], error: null };
+    const multiStoreRes = await createStaffMemberAction({
+      fullName: 'Multi Store Hire',
+      cashierCode: 'C03',
     });
-    expect(missingStoreRes.success).toBe(false);
-    expect(missingStoreRes.error).toMatch(/store does not exist/i);
+    expect(multiStoreRes.success).toBe(false);
+    expect(multiStoreRes.error).toMatch(/multiple eligible stores/i);
+    expect(insertMock).not.toHaveBeenCalled();
+
+    // Fails safely when owner profile store does not match the single configured store
+    activeOwnerProfile = mockOwnerAuth({ store_id: STORE_2_ID });
+    storesQueryResult = { data: [{ id: STORE_1_ID }], error: null };
+    const mismatchStoreRes = await createStaffMemberAction({
+      fullName: 'Mismatch Store Hire',
+      cashierCode: 'C04',
+    });
+    expect(mismatchStoreRes.success).toBe(false);
+    expect(mismatchStoreRes.error).toMatch(/not associated with the configured store/i);
+    expect(insertMock).not.toHaveBeenCalled();
+
+    // Fails safely on DB error without exposing internal Postgres messages
+    activeOwnerProfile = mockOwnerAuth();
+    storesQueryResult = {
+      data: null,
+      error: { message: 'permission denied for relation public.stores', code: '42501' },
+    };
+    const dbErrRes = await createStaffMemberAction({
+      fullName: 'DB Error Hire',
+      cashierCode: 'C05',
+    });
+    expect(dbErrRes.success).toBe(false);
+    expect(dbErrRes.error).toMatch(/unable to verify store configuration/i);
+    expect(dbErrRes.error).not.toContain('permission denied');
+    expect(dbErrRes.error).not.toContain('public.stores');
+    expect(insertMock).not.toHaveBeenCalled();
   });
 
   it('4. Owner can edit employee details and deactivate/reactivate employees', async () => {
@@ -509,9 +553,19 @@ describe('Employee Records Management (StaffManagementView & Server Actions)', (
     expect(screen.queryByText(/Staff Invitations/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/Send Invite/i)).not.toBeInTheDocument();
 
-    // Form validation when submitting empty Add Employee form
+    // Add Employee modal omits Assigned Store and "No stores available" and shows the 5 expected fields
     fireEvent.click(screen.getByRole('button', { name: /Add Employee/i }));
     const dialog = screen.getByRole('dialog', { name: /Add Employee/i });
+    expect(within(dialog).queryByLabelText(/Assigned Store/i)).not.toBeInTheDocument();
+    expect(within(dialog).queryByText(/Assigned Store/i)).not.toBeInTheDocument();
+    expect(within(dialog).queryByText(/No stores available/i)).not.toBeInTheDocument();
+    expect(within(dialog).getByLabelText(/Full Name/i)).toBeInTheDocument();
+    expect(within(dialog).getByLabelText(/Unique Cashier Code/i)).toBeInTheDocument();
+    expect(within(dialog).getByLabelText(/Initial POS PIN/i)).toBeInTheDocument();
+    expect(within(dialog).getByLabelText(/Employee Email/i)).toBeInTheDocument();
+    expect(within(dialog).getByLabelText(/Contact Number/i)).toBeInTheDocument();
+
+    // Form validation when submitting empty Add Employee form
     fireEvent.click(within(dialog).getByRole('button', { name: /^Add Employee$/i }));
     expect(within(dialog).getByRole('alert')).toHaveTextContent(/Full name is required/i);
     fireEvent.click(within(dialog).getByRole('button', { name: /Close employee dialog/i }));
@@ -659,5 +713,467 @@ describe('Employee Records Management (StaffManagementView & Server Actions)', (
     expect(loginRes.success).toBe(false);
     expect(loginRes.error).toMatch(/deactivated/i);
     expect(mockSignOut).toHaveBeenCalled();
+  });
+
+  it('8. Initial POS PIN is securely hashed via scrypt during employee creation and never exposed', async () => {
+    const ownerProfile = mockOwnerAuth();
+    const insertSingleMock = vi.fn().mockResolvedValue({
+      data: {
+        id: EMP_1_ID,
+        full_name: 'Aarav Patel',
+        email: null,
+        phone: null,
+        store_id: STORE_1_ID,
+        cashier_code: 'C07',
+        is_active: true,
+        pin_updated_at: null,
+        last_login_at: null,
+        created_at: '2026-11-30T10:00:00Z',
+        updated_at: '2026-11-30T10:00:00Z',
+      },
+      error: null,
+    });
+    const insertMock = vi.fn().mockReturnValue({
+      select: vi.fn().mockReturnValue({ single: insertSingleMock }),
+    });
+    mockRpc.mockResolvedValueOnce({
+      data: {
+        success: true,
+        staff_member_id: EMP_1_ID,
+        pin_updated_at: '2026-11-30T10:00:01Z',
+      },
+      error: null,
+    });
+
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'profiles') {
+        return {
+          select: vi.fn().mockReturnValue({
+            eq: vi.fn().mockReturnValue({
+              maybeSingle: vi.fn().mockResolvedValue({ data: ownerProfile, error: null }),
+            }),
+          }),
+        };
+      }
+      if (table === 'stores') {
+        return {
+          select: vi.fn().mockReturnValue({
+            limit: vi.fn().mockResolvedValue({ data: [{ id: STORE_1_ID }], error: null }),
+          }),
+        };
+      }
+      if (table === 'staff_members') {
+        return {
+          select: vi.fn().mockReturnValue({
+            eq: vi.fn().mockResolvedValue({ data: [], error: null }),
+          }),
+          insert: insertMock,
+        };
+      }
+      return {};
+    });
+
+    const res = await createStaffMemberAction({
+      fullName: 'Aarav Patel',
+      cashierCode: 'c07',
+      pin: '4829',
+    });
+
+    expect(res.success).toBe(true);
+    expect(res.data?.store_id).toBe(STORE_1_ID);
+    expect(res.data?.has_pin).toBe(true);
+
+    expect(mockRpc).toHaveBeenCalledWith(
+      'set_staff_member_pin',
+      expect.objectContaining({
+        p_staff_member_id: EMP_1_ID,
+        p_pin_hash: expect.stringMatching(/^scrypt\$16384\$8\$1\$[0-9a-f]{32}\$[0-9a-f]{128}$/),
+      })
+    );
+
+    const passedHash = mockRpc.mock.calls[0][1].p_pin_hash as string;
+    expect(passedHash).not.toContain('4829');
+    expect(verifyPin('4829', passedHash)).toBe(true);
+    expect(verifyPin('1111', passedHash)).toBe(false);
+
+    const serialized = JSON.stringify(res);
+    expect(serialized).not.toContain('4829');
+    expect(serialized).not.toContain('scrypt$');
+    expect(serialized).not.toContain('pin_hash');
+  });
+
+  it('9. Add Employee modal creates an employee without store selection and displays the server-assigned store', async () => {
+    const ownerProfile = mockOwnerAuth();
+    let employeesState: any[] = [];
+    const insertMock = vi.fn().mockImplementation((row: any) => {
+      const created = {
+        id: EMP_1_ID,
+        ...row,
+        pin_updated_at: null,
+        last_login_at: null,
+        created_at: '2026-11-30T10:00:00Z',
+        updated_at: '2026-11-30T10:00:00Z',
+      };
+      employeesState = [created];
+      return {
+        select: vi.fn().mockReturnValue({
+          single: vi.fn().mockResolvedValue({ data: created, error: null }),
+        }),
+      };
+    });
+
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'profiles') {
+        return {
+          select: vi.fn().mockReturnValue({
+            eq: vi.fn().mockReturnValue({
+              maybeSingle: vi.fn().mockResolvedValue({ data: ownerProfile, error: null }),
+            }),
+          }),
+        };
+      }
+      if (table === 'stores') {
+        return {
+          select: vi.fn().mockImplementation((cols: string) => {
+            if (cols === 'id') {
+              return {
+                limit: vi.fn().mockResolvedValue({
+                  data: [{ id: STORE_1_ID }],
+                  error: null,
+                }),
+              };
+            }
+            return {
+              order: vi.fn().mockResolvedValue({
+                data: [{ id: STORE_1_ID, name: 'Everytime Creamery' }],
+                error: null,
+              }),
+            };
+          }),
+        };
+      }
+      if (table === 'staff_members') {
+        return {
+          select: vi.fn().mockImplementation((cols: string) => {
+            if (cols.includes('created_at')) {
+              return {
+                order: vi.fn().mockReturnValue({
+                  order: vi.fn().mockResolvedValue({ data: employeesState, error: null }),
+                }),
+              };
+            }
+            return {
+              eq: vi.fn().mockResolvedValue({ data: [], error: null }),
+            };
+          }),
+          insert: insertMock,
+        };
+      }
+      return {};
+    });
+
+    render(<StaffManagementView />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/No employees added yet/i)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getAllByRole('button', { name: /Add Employee/i })[0]);
+    const dialog = screen.getByRole('dialog', { name: /Add Employee/i });
+
+    expect(within(dialog).queryByLabelText(/Assigned Store/i)).not.toBeInTheDocument();
+    expect(within(dialog).queryByText(/No stores available/i)).not.toBeInTheDocument();
+
+    fireEvent.change(within(dialog).getByLabelText(/Full Name/i), {
+      target: { value: 'Meera Nair' },
+    });
+    fireEvent.change(within(dialog).getByLabelText(/Unique Cashier Code/i), {
+      target: { value: 'c10' },
+    });
+    fireEvent.change(within(dialog).getByLabelText(/Employee Email/i), {
+      target: { value: 'meera@everytimecreamery.com' },
+    });
+    fireEvent.change(within(dialog).getByLabelText(/Contact Number/i), {
+      target: { value: '+91 98765 11111' },
+    });
+
+    // Auth for createStaffMemberAction and subsequent reload listStaffManagementDataAction
+    mockOwnerAuth();
+    mockOwnerAuth();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: /^Add Employee$/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Added employee Meera Nair \(C10\)/i)).toBeInTheDocument();
+    });
+
+    expect(insertMock).toHaveBeenCalledWith({
+      full_name: 'Meera Nair',
+      email: 'meera@everytimecreamery.com',
+      phone: '+91 98765 11111',
+      store_id: STORE_1_ID,
+      cashier_code: 'C10',
+      is_active: true,
+    });
+    expect(screen.getByText('Meera Nair')).toBeInTheDocument();
+    expect(screen.getByText('Everytime Creamery')).toBeInTheDocument();
+  });
+
+  it('10. Add Employee modal does not show "No stores available" when store list is empty and surfaces server-side error', async () => {
+    const ownerProfile = mockOwnerAuth();
+
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'profiles') {
+        return {
+          select: vi.fn().mockReturnValue({
+            eq: vi.fn().mockReturnValue({
+              maybeSingle: vi.fn().mockResolvedValue({ data: ownerProfile, error: null }),
+            }),
+          }),
+        };
+      }
+      if (table === 'stores') {
+        return {
+          select: vi.fn().mockImplementation((cols: string) => {
+            if (cols === 'id') {
+              return {
+                limit: vi.fn().mockResolvedValue({ data: [], error: null }),
+              };
+            }
+            return {
+              order: vi.fn().mockResolvedValue({ data: [], error: null }),
+            };
+          }),
+        };
+      }
+      if (table === 'staff_members') {
+        return {
+          select: vi.fn().mockReturnValue({
+            order: vi.fn().mockReturnValue({
+              order: vi.fn().mockResolvedValue({ data: [], error: null }),
+            }),
+          }),
+        };
+      }
+      return {};
+    });
+
+    render(<StaffManagementView />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/No employees added yet/i)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getAllByRole('button', { name: /Add Employee/i })[0]);
+    const dialog = screen.getByRole('dialog', { name: /Add Employee/i });
+
+    expect(within(dialog).queryByText(/No stores available/i)).not.toBeInTheDocument();
+    expect(within(dialog).queryByText(/Assigned Store/i)).not.toBeInTheDocument();
+
+    fireEvent.change(within(dialog).getByLabelText(/Full Name/i), {
+      target: { value: 'Kiran Rao' },
+    });
+    fireEvent.change(within(dialog).getByLabelText(/Unique Cashier Code/i), {
+      target: { value: 'C11' },
+    });
+
+    mockOwnerAuth();
+    fireEvent.click(within(dialog).getByRole('button', { name: /^Add Employee$/i }));
+
+    await waitFor(() => {
+      expect(within(dialog).getByRole('alert')).toHaveTextContent(/No eligible store/i);
+    });
+    expect(within(dialog).getByRole('alert')).not.toHaveTextContent(
+      /Please select an assigned store/i
+    );
+  });
+
+  it('11. Cashier-code uniqueness query failure logs diagnostics only in development, never leaks secrets/PINs, and preserves safe user error', async () => {
+    const ownerProfile = mockOwnerAuth();
+    const insertMock = vi.fn();
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    let uniquenessQueryResult: { data: any; error: any } = {
+      data: null,
+      error: {
+        code: 'PGRST205',
+        message: "Could not find the table 'public.staff_members' in the schema cache",
+        details: null,
+        hint: "Perhaps you meant the table 'public.profiles'",
+      },
+    };
+
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'profiles') {
+        return {
+          select: vi.fn().mockReturnValue({
+            eq: vi.fn().mockReturnValue({
+              maybeSingle: vi.fn().mockResolvedValue({ data: ownerProfile, error: null }),
+            }),
+          }),
+        };
+      }
+      if (table === 'stores') {
+        return {
+          select: vi.fn().mockReturnValue({
+            limit: vi.fn().mockResolvedValue({ data: [{ id: STORE_1_ID }], error: null }),
+          }),
+        };
+      }
+      if (table === 'staff_members') {
+        return {
+          select: vi.fn().mockReturnValue({
+            eq: vi.fn().mockResolvedValue(uniquenessQueryResult),
+          }),
+          insert: insertMock,
+        };
+      }
+      return {};
+    });
+
+    try {
+      // Development mode: logs structured Supabase diagnostic metadata without PIN/hash/secrets
+      vi.stubEnv('NODE_ENV', 'development');
+      const devRes = await createStaffMemberAction({
+        fullName: 'Dev Diag Cashier',
+        cashierCode: 'C02',
+        pin: '9371',
+      });
+
+      expect(devRes.success).toBe(false);
+      expect(devRes.error).toBe(
+        'Unable to verify cashier code uniqueness. Please try again.'
+      );
+      expect(insertMock).not.toHaveBeenCalled();
+      expect(consoleErrorSpy).toHaveBeenCalledTimes(1);
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
+        '[staff-actions:checkDuplicateCashierCode] Supabase error',
+        expect.objectContaining({
+          code: 'PGRST205',
+          message: "Could not find the table 'public.staff_members' in the schema cache",
+          details: null,
+          hint: "Perhaps you meant the table 'public.profiles'",
+        })
+      );
+      const loggedPayload = JSON.stringify(consoleErrorSpy.mock.calls[0]);
+      expect(loggedPayload).not.toContain('9371');
+      expect(loggedPayload).not.toContain('scrypt$');
+
+      // Production mode: preserves same safe user-facing message and suppresses diagnostic logging
+      consoleErrorSpy.mockClear();
+      vi.stubEnv('NODE_ENV', 'production');
+      mockOwnerAuth();
+      uniquenessQueryResult = {
+        data: null,
+        error: {
+          code: '42501',
+          message: 'permission denied for table staff_members',
+          details: null,
+          hint: 'Grant the required privileges to the current role',
+        },
+      };
+
+      const prodRes = await createStaffMemberAction({
+        fullName: 'Prod Safe Cashier',
+        cashierCode: 'C02',
+        pin: '9371',
+      });
+
+      expect(prodRes.success).toBe(false);
+      expect(prodRes.error).toBe(
+        'Unable to verify cashier code uniqueness. Please try again.'
+      );
+      expect(prodRes.error).not.toContain('42501');
+      expect(prodRes.error).not.toContain('permission denied');
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
+      expect(insertMock).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+      consoleErrorSpy.mockRestore();
+    }
+  });
+
+  it('12. Cashier-code uniqueness check succeeds for unique code C02 and rejects existing C02 via authenticated owner client', async () => {
+    const ownerProfile = mockOwnerAuth();
+    const selectSpy = vi.fn();
+    const eqSpy = vi.fn();
+    const insertSingleMock = vi.fn().mockResolvedValue({
+      data: {
+        id: EMP_2_ID,
+        full_name: 'Rohan Verma',
+        email: null,
+        phone: null,
+        store_id: STORE_1_ID,
+        cashier_code: 'C02',
+        is_active: true,
+        pin_updated_at: null,
+        last_login_at: null,
+        created_at: '2026-11-30T12:00:00Z',
+        updated_at: '2026-11-30T12:00:00Z',
+      },
+      error: null,
+    });
+    const insertMock = vi.fn().mockReturnValue({
+      select: vi.fn().mockReturnValue({ single: insertSingleMock }),
+    });
+
+    let existingRows: Array<{ id: string; cashier_code: string }> = [];
+
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'profiles') {
+        return {
+          select: vi.fn().mockReturnValue({
+            eq: vi.fn().mockReturnValue({
+              maybeSingle: vi.fn().mockResolvedValue({ data: ownerProfile, error: null }),
+            }),
+          }),
+        };
+      }
+      if (table === 'stores') {
+        return {
+          select: vi.fn().mockReturnValue({
+            limit: vi.fn().mockResolvedValue({ data: [{ id: STORE_1_ID }], error: null }),
+          }),
+        };
+      }
+      if (table === 'staff_members') {
+        return {
+          select: selectSpy.mockImplementation(() => ({
+            eq: eqSpy.mockImplementation(async () => ({
+              data: existingRows,
+              error: null,
+            })),
+          })),
+          insert: insertMock,
+        };
+      }
+      return {};
+    });
+
+    // Unique cashier code C02 succeeds
+    const createdRes = await createStaffMemberAction({
+      fullName: 'Rohan Verma',
+      cashierCode: 'c02',
+    });
+
+    expect(createdRes.success).toBe(true);
+    expect(createdRes.data?.cashier_code).toBe('C02');
+    expect(selectSpy).toHaveBeenCalledWith('id, cashier_code');
+    expect(eqSpy).toHaveBeenCalledWith('cashier_code', 'C02');
+    expect(insertMock).toHaveBeenCalledTimes(1);
+
+    // Subsequent duplicate attempt for C02 fails cleanly without inserting
+    mockOwnerAuth();
+    existingRows = [{ id: EMP_2_ID, cashier_code: 'C02' }];
+    const duplicateRes = await createStaffMemberAction({
+      fullName: 'Another Cashier',
+      cashierCode: 'C02',
+    });
+
+    expect(duplicateRes.success).toBe(false);
+    expect(duplicateRes.error).toBe(
+      'Cashier code "C02" is already assigned to another employee.'
+    );
+    expect(insertMock).toHaveBeenCalledTimes(1);
   });
 });

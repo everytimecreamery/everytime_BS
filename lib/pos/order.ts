@@ -23,8 +23,10 @@ import {
   calculateTaxPreviewPaise,
   calculateFinalPayablePaise,
   calculateTaxSplitPaise,
+  calculateCashChangePaise,
   validateDiscountPercent,
 } from './calculations';
+import { resolveBusinessDate } from '@/lib/business-day';
 import { formatOrderToken, formatTerminalToken, generateUUID } from '@/lib/utils';
 
 export type OrderStatus = 'PROCESSING' | 'COMPLETED';
@@ -217,11 +219,12 @@ export function recalculateOrderTotals(
 
 /**
  * Creates a brand new empty working order in PROCESSING status.
+ * Draft tickets intentionally do NOT carry a businessDate; business date is
+ * resolved strictly at actual payment completion time (Asia/Kolkata 4 AM cutoff).
  */
 export function createNewPosOrder(customToken?: string, timestamp?: string): PosOrder {
   const token = customToken ?? getNextToken().tokenDisplay;
   const now = timestamp ?? new Date().toISOString();
-  const businessDate = now.split('T')[0];
 
   return {
     id: generateUniqueOrderId(),
@@ -243,8 +246,25 @@ export function createNewPosOrder(customToken?: string, timestamp?: string): Pos
     createdAt: now,
     updatedAt: now,
     completedAt: null,
-    businessDate,
+    businessDate: undefined,
   };
+}
+
+/**
+ * Sanitizes restored PROCESSING draft tickets (e.g. from localStorage the next morning)
+ * so overnight drafts never preserve a stale businessDate from a previous business day.
+ */
+export function sanitizeRestoredDraftOrders(tickets: PosOrder[]): PosOrder[] {
+  return tickets.map((ticket) => {
+    if (ticket.status !== 'PROCESSING') {
+      return ticket;
+    }
+    return {
+      ...ticket,
+      completedAt: null,
+      businessDate: undefined,
+    };
+  });
 }
 
 /**
@@ -441,12 +461,15 @@ export function transitionOrderToProcessing(order: PosOrder): PosOrder {
 /**
  * Completes payment for an order and transitions it to COMPLETED.
  * Requires order to have items and not be already completed.
+ * Business date is always computed at actual payment completion time using
+ * Asia/Kolkata timezone and the 4 AM business-day cutoff (never from stale draft state).
  */
 export function completeOrderPayment(
   order: PosOrder,
   method: PaymentMethod,
   tenderedPaise?: number,
-  changePaise?: number
+  changePaise?: number,
+  completedAtOverride?: Date | string
 ): PosOrder {
   if (order.items.length === 0) {
     throw new Error('Cannot complete payment for an empty order');
@@ -460,8 +483,41 @@ export function completeOrderPayment(
     return order;
   }
 
-  const now = new Date().toISOString();
-  const businessDate = order.businessDate || now.split('T')[0];
+  let validatedTenderedPaise: number | undefined = undefined;
+  let validatedChangePaise: number | undefined = undefined;
+
+  if (method === 'CASH') {
+    if (tenderedPaise !== undefined) {
+      if (
+        typeof tenderedPaise !== 'number' ||
+        !Number.isInteger(tenderedPaise) ||
+        tenderedPaise < 0
+      ) {
+        throw new Error('Cash tendered amount must be a valid non-negative integer in paise.');
+      }
+      if (tenderedPaise < order.totalPaise) {
+        throw new Error(
+          `Insufficient cash tendered: received ${tenderedPaise} paise for payable total ${order.totalPaise} paise.`
+        );
+      }
+      validatedTenderedPaise = tenderedPaise;
+      validatedChangePaise = calculateCashChangePaise(tenderedPaise, order.totalPaise);
+    } else if (changePaise !== undefined) {
+      validatedChangePaise = changePaise;
+    }
+  }
+
+  const completedDate =
+    completedAtOverride !== undefined
+      ? completedAtOverride instanceof Date
+        ? completedAtOverride
+        : new Date(completedAtOverride)
+      : new Date();
+  const safeCompletedDate = Number.isFinite(completedDate.getTime())
+    ? completedDate
+    : new Date();
+  const now = safeCompletedDate.toISOString();
+  const businessDate = resolveBusinessDate(safeCompletedDate);
   const { cgstPaise, sgstPaise } = calculateTaxSplitPaise(order.taxPreviewPaise);
 
   return {
@@ -469,8 +525,8 @@ export function completeOrderPayment(
     status: 'COMPLETED',
     paymentStatus: 'PAID',
     paymentMethod: method,
-    tenderedPaise: method === 'CASH' ? tenderedPaise : undefined,
-    changePaise: method === 'CASH' ? changePaise : undefined,
+    tenderedPaise: method === 'CASH' ? validatedTenderedPaise : undefined,
+    changePaise: method === 'CASH' ? validatedChangePaise : undefined,
     completedAt: now,
     updatedAt: now,
     cgstPaise,
@@ -479,8 +535,8 @@ export function completeOrderPayment(
     originalPayment: {
       totalPaise: order.totalPaise,
       method,
-      tenderedPaise: method === 'CASH' ? tenderedPaise : undefined,
-      changePaise: method === 'CASH' ? changePaise : undefined,
+      tenderedPaise: method === 'CASH' ? validatedTenderedPaise : undefined,
+      changePaise: method === 'CASH' ? validatedChangePaise : undefined,
       paidAt: now,
     },
   };

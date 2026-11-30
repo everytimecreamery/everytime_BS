@@ -50,6 +50,7 @@ import { StaffPOSWorkspace } from '@/components/staff/pos/StaffPOSWorkspace';
 import {
   clearOrderHistory,
   loadOrderHistory,
+  addOrderToHistory,
   mergeDatabaseAndLocalOrders,
 } from '@/lib/pos/orderHistory';
 import {
@@ -283,6 +284,17 @@ describe('Offline POS Reconciliation, Local Order History & Cloud Sync Recovery'
       const payDialog = screen.getByRole('dialog');
       fireEvent.click(within(payDialog).getByRole('button', { name: /Confirm Payment Received/i }));
 
+      // On genuine network disconnect, cart stays preserved and payment dialog offers Retry or Queue Offline
+      await waitFor(() => {
+        expect(within(payDialog).getByText(/Connection Interrupted/i)).toBeInTheDocument();
+        expect(within(payDialog).getByRole('button', { name: /Queue Offline & Continue/i })).toBeInTheDocument();
+      });
+      expect(within(cart).getByText('Hot Chocolate Fudge')).toBeInTheDocument();
+      expect(loadOrderHistory()).toHaveLength(0);
+
+      // Cashier explicitly queues the offline order to continue serving customers
+      fireEvent.click(within(payDialog).getByRole('button', { name: /Queue Offline & Continue/i }));
+
       await waitFor(() => {
         const stored = loadOrderHistory();
         expect(stored).toHaveLength(1);
@@ -357,15 +369,18 @@ describe('Offline POS Reconciliation, Local Order History & Cloud Sync Recovery'
 
       const cart = screen.getByLabelText('Order Cart');
       fireEvent.click(within(cart).getByRole('button', { name: /PROCEED TO PAYMENT/i }));
-      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /Confirm Payment Received/i }));
+      const payDialog = screen.getByRole('dialog');
+      fireEvent.click(within(payDialog).getByRole('button', { name: /Confirm Payment Received/i }));
 
+      // Auth expiry must preserve the cart, keep payment dialog open, and surface sign-in recovery prompt
       await waitFor(() => {
-        const stored = loadOrderHistory();
-        expect(stored).toHaveLength(1);
-        expect(stored[0].syncStatus).toBe('SYNC_FAILED');
-        expect(stored[0].syncRequiresAuth).toBe(true);
-        expect(screen.getByRole('alert')).toHaveTextContent(/Session expired|Authentication required/i);
+        expect(within(payDialog).getByRole('alert', { name: /Checkout Error/i })).toHaveTextContent(
+          /Session Expired|sign in again/i
+        );
       });
+      expect(within(cart).getByText('Hot Chocolate Fudge')).toBeInTheDocument();
+      expect(loadOrderHistory()).toHaveLength(0);
+      expect(within(payDialog).queryByRole('button', { name: /Queue Offline/i })).not.toBeInTheDocument();
     });
 
     it('handles lost HTTP response after server commit and deduplicates via same order.id on retry', async () => {
@@ -400,17 +415,21 @@ describe('Offline POS Reconciliation, Local Order History & Cloud Sync Recovery'
 
       const cart = screen.getByLabelText('Order Cart');
       fireEvent.click(within(cart).getByRole('button', { name: /PROCEED TO PAYMENT/i }));
-      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /Confirm Payment Received/i }));
+      const payDialog = screen.getByRole('dialog');
+      fireEvent.click(within(payDialog).getByRole('button', { name: /Confirm Payment Received/i }));
 
+      // Lost HTTP response keeps cart intact and offers idempotent Retry Confirmation
       await waitFor(() => {
-        expect(loadOrderHistory()[0]?.syncStatus).toBe('SYNC_FAILED');
+        expect(within(payDialog).getByText(/Connection Interrupted/i)).toBeInTheDocument();
+        expect(within(payDialog).getByRole('button', { name: /Retry Confirmation/i })).toBeInTheDocument();
       });
+      expect(within(cart).getByText('Hot Chocolate Fudge')).toBeInTheDocument();
+      expect(loadOrderHistory()).toHaveLength(0);
 
-      const firstOrderId = loadOrderHistory()[0].id;
+      const firstOrderId = mockPushOrderToDatabase.mock.calls[0][0].id;
 
-      // Trigger retry via banner button
-      const retryBannerBtn = screen.getByRole('button', { name: /Retry Sync/i });
-      fireEvent.click(retryBannerBtn);
+      // Retry confirmation with exact same order.id -> server returns idempotent: true
+      fireEvent.click(within(payDialog).getByRole('button', { name: /Retry Confirmation/i }));
 
       await waitFor(() => {
         const stored = loadOrderHistory();
@@ -418,6 +437,7 @@ describe('Offline POS Reconciliation, Local Order History & Cloud Sync Recovery'
         expect(stored[0].id).toBe(firstOrderId);
         expect(stored[0].syncStatus).toBe('SYNCED');
         expect(stored[0].token).toBe('T1-012');
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
       });
 
       // Both attempts used the exact same order.id
@@ -459,11 +479,17 @@ describe('Offline POS Reconciliation, Local Order History & Cloud Sync Recovery'
 
       const cart = screen.getByLabelText('Order Cart');
       fireEvent.click(within(cart).getByRole('button', { name: /PROCEED TO PAYMENT/i }));
+      const payDialog = screen.getByRole('dialog');
       fireEvent.click(
-        within(screen.getByRole('dialog')).getByRole('button', {
+        within(payDialog).getByRole('button', {
           name: /Confirm Payment Received/i,
         })
       );
+
+      await waitFor(() => {
+        expect(within(payDialog).getByRole('button', { name: /Queue Offline & Continue/i })).toBeInTheDocument();
+      });
+      fireEvent.click(within(payDialog).getByRole('button', { name: /Queue Offline & Continue/i }));
 
       await waitFor(() => {
         const stored = loadOrderHistory();
@@ -529,11 +555,17 @@ describe('Offline POS Reconciliation, Local Order History & Cloud Sync Recovery'
 
       const cart = screen.getByLabelText('Order Cart');
       fireEvent.click(within(cart).getByRole('button', { name: /PROCEED TO PAYMENT/i }));
+      const payDialog = screen.getByRole('dialog');
       fireEvent.click(
-        within(screen.getByRole('dialog')).getByRole('button', {
+        within(payDialog).getByRole('button', {
           name: /Confirm Payment Received/i,
         })
       );
+
+      await waitFor(() => {
+        expect(within(payDialog).getByRole('button', { name: /Queue Offline & Continue/i })).toBeInTheDocument();
+      });
+      fireEvent.click(within(payDialog).getByRole('button', { name: /Queue Offline & Continue/i }));
 
       await waitFor(() => {
         const stored = loadOrderHistory();
@@ -582,9 +614,7 @@ describe('Offline POS Reconciliation, Local Order History & Cloud Sync Recovery'
       fireEvent.click(screen.getByRole('button', { name: /Order History/i }));
       const historyDialog = screen.getByRole('dialog', { name: /Order History/i });
       expect(within(historyDialog).queryByText('Database')).not.toBeInTheDocument();
-      expect(
-        within(historyDialog).getAllByText(/Awaiting Owner Review/i).length
-      ).toBeGreaterThanOrEqual(1);
+      expect(within(historyDialog).getByText(/Awaiting Owner Review/i)).toBeInTheDocument();
 
       // Receipt shows DELAYED SYNC — AWAITING OWNER REVIEW
       fireEvent.click(

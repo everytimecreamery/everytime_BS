@@ -113,13 +113,44 @@ export async function submitOrderAction(payload: {
       };
     }
 
+    if (method === 'CASH' && payload.tenderedPaise !== undefined) {
+      if (
+        typeof payload.tenderedPaise !== 'number' ||
+        !Number.isInteger(payload.tenderedPaise) ||
+        payload.tenderedPaise < 0
+      ) {
+        return {
+          success: false,
+          error: 'Cash tendered amount must be a valid non-negative integer in paise.',
+        };
+      }
+      if (payload.tenderedPaise < order.totalPaise) {
+        return {
+          success: false,
+          error: `Insufficient cash tendered (${payload.tenderedPaise} paise) for order total (${order.totalPaise} paise).`,
+        };
+      }
+      if (payload.changePaise !== undefined) {
+        const expectedChangePaise = payload.tenderedPaise - order.totalPaise;
+        if (
+          typeof payload.changePaise !== 'number' ||
+          !Number.isInteger(payload.changePaise) ||
+          payload.changePaise !== expectedChangePaise
+        ) {
+          return {
+            success: false,
+            error: `Cash change mismatch: expected ${expectedChangePaise} paise.`,
+          };
+        }
+      }
+    }
+
     const seqParts = (order.token || '').split('-');
     const seqNum = parseInt(
       seqParts.length > 1 ? seqParts[1] : (order.token || '').replace(/\D/g, '') || '1',
       10
     );
     const completedAt = order.completedAt || new Date().toISOString();
-    const businessDate = order.businessDate || completedAt.split('T')[0];
 
     const rpcItems = order.items.map((it) => ({
       menu_item_id: it.productId,
@@ -156,7 +187,8 @@ export async function submitOrderAction(payload: {
         p_discount_reason: null,
         p_payments: normalizedPayments,
         p_client_completed_at: completedAt,
-        p_business_date: businessDate,
+        // Never forward client/draft businessDate; PostgreSQL resolves authoritatively via resolve_business_date()
+        p_business_date: null,
         p_expected_subtotal_paise: order.subtotalPaise,
         p_expected_total_paise: order.totalPaise,
         p_staff_member_id: effectiveStaffMemberId ?? null,
@@ -196,7 +228,8 @@ export async function submitOrderAction(payload: {
       p_discount_reason: null,
       p_payments: normalizedPayments,
       p_client_completed_at: completedAt,
-      p_business_date: businessDate,
+      // Never forward client/draft businessDate; PostgreSQL resolves authoritatively via resolve_business_date()
+      p_business_date: null,
       p_cashier_id: user.id,
       p_expected_subtotal_paise: order.subtotalPaise,
       p_expected_total_paise: order.totalPaise,

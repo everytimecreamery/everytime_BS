@@ -464,17 +464,21 @@ export function useStaffMenuCatalog() {
   // Sync catalog from Supabase
   const syncFromSupabase = useCallback(async () => {
     setIsLoading(true);
-    const result = await fetchCatalogFromSupabase();
-    if (result) {
-      if (result.categories && result.categories.length > 0) {
-        setCategories(result.categories);
+    try {
+      const result = await fetchCatalogFromSupabase();
+      if (result) {
+        if (result.categories && result.categories.length > 0) {
+          setCategories(result.categories);
+        }
+        if (result.items && result.items.length > 0) {
+          setItems(result.items);
+          setCatalogSource('supabase');
+        }
       }
-      if (result.items && result.items.length > 0) {
-        setItems(result.items);
-        setCatalogSource('supabase');
-      }
+      return result;
+    } finally {
+      setIsLoading(false);
     }
-    setIsLoading(false);
   }, []);
 
   // Online / offline listeners & Initial load

@@ -386,4 +386,40 @@ describe('Staff PIN Authentication & Store Isolation — Isolated PostgreSQL (Mi
     const restoredTbl = await db.query<any>(`SELECT to_regclass('public.staff_sessions') AS tbl;`);
     expect(restoredTbl.rows[0].tbl).toBe('staff_sessions');
   });
+
+  it('5. Authenticated owner cashier-code uniqueness query succeeds under Migration 12 column ACLs and RLS', async () => {
+    // Owner querying unused cashier code C03 -> 0 rows, no permission error
+    await setSession('authenticated', OWNER_USER_ID);
+    const unusedCode = await db.query<any>(
+      `SELECT id, cashier_code FROM public.staff_members WHERE cashier_code = $1;`,
+      ['C03']
+    );
+    expect(unusedCode.rows).toHaveLength(0);
+
+    // Owner querying existing cashier code C02 -> returns matching row across stores (matching global unique index)
+    const existingCode = await db.query<any>(
+      `SELECT id, cashier_code FROM public.staff_members WHERE cashier_code = $1;`,
+      ['C02']
+    );
+    expect(existingCode.rows).toHaveLength(1);
+    expect(existingCode.rows[0].id).toBe(staff2Store2Id);
+    expect(existingCode.rows[0].cashier_code).toBe('C02');
+
+    // Non-owner authenticated staff sees 0 rows (owner-only RLS enforced)
+    await setSession('authenticated', SUPABASE_STAFF_ID);
+    const staffCheck = await db.query<any>(
+      `SELECT id, cashier_code FROM public.staff_members WHERE cashier_code = $1;`,
+      ['C02']
+    );
+    expect(staffCheck.rows).toHaveLength(0);
+
+    // Unauthenticated anon role receives permission denied (42501)
+    await setSession('anon');
+    await expect(
+      db.query(
+        `SELECT id, cashier_code FROM public.staff_members WHERE cashier_code = $1;`,
+        ['C02']
+      )
+    ).rejects.toThrow(/permission denied/i);
+  });
 });

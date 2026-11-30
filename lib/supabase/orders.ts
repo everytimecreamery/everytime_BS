@@ -49,33 +49,63 @@ export function classifySyncError(errorMessage?: string): OrderSyncErrorKind {
     return 'validation';
   }
   if (
+    msg.includes('validation') ||
+    msg.includes('price manipulation') ||
+    msg.includes('total manipulation') ||
+    msg.includes('price mismatch') ||
+    msg.includes('price changed') ||
+    msg.includes('archived') ||
+    msg.includes('currently unavailable') ||
+    msg.includes('sold out') ||
+    msg.includes('does not exist') ||
+    msg.includes('payment validation') ||
+    msg.includes('insufficient cash') ||
+    msg.includes('cash tendered') ||
+    msg.includes('cash change mismatch') ||
+    msg.includes('100% discount') ||
+    msg.includes('complimentary') ||
+    msg.includes('discount percentage') ||
+    msg.includes('financial audit violation') ||
+    msg.includes('order total must be greater') ||
+    msg.includes('at least one order item') ||
+    msg.includes('invalid payment method') ||
+    msg.includes('invalid catalog price') ||
+    msg.includes('variant selection is required') ||
+    msg.includes('not valid for') ||
+    msg.includes('belongs to a different menu item')
+  ) {
+    return 'validation';
+  }
+  if (
     msg.includes('authentication required') ||
     msg.includes('unauthorized') ||
     msg.includes('session') ||
     msg.includes('jwt') ||
-    msg.includes('not signed in')
+    msg.includes('not signed in') ||
+    msg.includes('login required')
   ) {
     return 'auth_expired';
   }
   if (
     msg.includes('failed to fetch') ||
+    msg.includes('fetch failed') ||
     msg.includes('network') ||
     msg.includes('offline') ||
     msg.includes('timeout') ||
     msg.includes('timed out') ||
-    msg.includes('connection')
+    msg.includes('connection') ||
+    msg.includes('econnrefused') ||
+    msg.includes('econnreset') ||
+    msg.includes('enotfound') ||
+    msg.includes('load failed') ||
+    msg.includes('socket') ||
+    msg.includes('bad gateway') ||
+    msg.includes('gateway timeout') ||
+    msg.includes('service unavailable')
   ) {
     return 'network';
   }
-  if (
-    msg.includes('validation') ||
-    msg.includes('price manipulation') ||
-    msg.includes('total manipulation') ||
-    msg.includes('archived') ||
-    msg.includes('unavailable') ||
-    msg.includes('does not exist') ||
-    msg.includes('payment validation')
-  ) {
+  if (msg.includes('unavailable')) {
     return 'validation';
   }
   return 'unknown';

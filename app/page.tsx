@@ -84,6 +84,7 @@ export default function HomePage() {
             <div className="mt-8 pt-5 border-t border-[#E8E3C3]">
               <Link
                 href="/staff"
+                prefetch={false}
                 className="w-full h-12 rounded-xl bg-[#C43C1E] text-white font-bold text-sm flex items-center justify-center gap-2 hover:bg-[#AB3419] transition-colors shadow-xs group/btn"
               >
                 <span>Launch Staff Portal</span>
@@ -133,6 +134,7 @@ export default function HomePage() {
             <div className="mt-8 pt-5 border-t border-[#E8E3C3]">
               <Link
                 href="/owner"
+                prefetch={false}
                 className="w-full h-12 rounded-xl bg-[#222222] text-white font-bold text-sm flex items-center justify-center gap-2 hover:bg-[#333333] transition-colors shadow-xs group/btn"
               >
                 <span>Enter Owner Portal</span>

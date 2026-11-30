@@ -11,12 +11,14 @@ vi.mock('@/app/owner/login/actions', () => ({
 
 // Mock next/navigation
 const mockPush = vi.fn();
+const mockReplace = vi.fn();
 const mockRefresh = vi.fn();
 let mockSearchParamsGet = vi.fn((key: string) => null as string | null);
 
 vi.mock('next/navigation', () => ({
   useRouter: () => ({
     push: mockPush,
+    replace: mockReplace,
     refresh: mockRefresh,
   }),
   useSearchParams: () => ({
@@ -141,8 +143,10 @@ describe('OwnerLoginForm UI Component Tests', () => {
       expect(screen.getByRole('status')).toHaveTextContent(
         /Credentials verified! Loading Owner Portal/i
       );
-      expect(mockPush).toHaveBeenCalledWith('/owner');
-      expect(mockRefresh).toHaveBeenCalled();
+      expect(mockReplace).toHaveBeenCalledTimes(1);
+      expect(mockReplace).toHaveBeenCalledWith('/owner');
+      expect(mockPush).not.toHaveBeenCalled();
+      expect(mockRefresh).not.toHaveBeenCalled();
     });
   });
 });

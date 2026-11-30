@@ -15,7 +15,9 @@ async function StaffContent() {
     storeId: auth.profile.store_id ?? null,
   };
 
-  return <StaffPOS authenticatedActor={authenticatedActor} />;
+  const actorKey = `${authenticatedActor.authType}:${authenticatedActor.staffMemberId ?? auth.user.id}:${authenticatedActor.role}`;
+
+  return <StaffPOS key={actorKey} authenticatedActor={authenticatedActor} />;
 }
 
 export default function StaffPage() {

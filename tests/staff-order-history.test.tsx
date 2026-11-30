@@ -25,6 +25,19 @@ vi.mock('@/lib/supabase/client', () => {
   };
 });
 
+const mockPushOrderToDatabase = vi.fn();
+
+vi.mock('@/lib/supabase/orders', async () => {
+  const actual = await vi.importActual<typeof import('@/lib/supabase/orders')>(
+    '@/lib/supabase/orders'
+  );
+  return {
+    ...actual,
+    pushOrderToDatabase: (...args: any[]) => mockPushOrderToDatabase(...args),
+    fetchOrdersFromDatabaseWithStatus: vi.fn(async () => ({ orders: [] })),
+  };
+});
+
 vi.mock('@/app/actions/billing-sessions', () => ({
   getCurrentBillingSessionAction: vi.fn(async () => ({
     success: true,
@@ -84,8 +97,27 @@ import { resetSessionTokenCounter, createNewPosOrder, addItemToOrder, completeOr
 
 describe('Staff POS Order History Feature Tests', () => {
   beforeEach(() => {
+    vi.clearAllMocks();
     clearOrderHistory();
+    localStorage.clear();
     resetSessionTokenCounter(1);
+    let seq = 1;
+    mockPushOrderToDatabase.mockImplementation(async (order: any) => ({
+      success: true,
+      orderId: order.id,
+      data: {
+        order_id: order.id,
+        token_terminal: 'T1',
+        token_seq: seq++,
+        subtotal_paise: order.subtotalPaise,
+        discount_paise: order.discountPaise,
+        tax_paise: order.taxPreviewPaise,
+        cgst_paise: order.cgstPaise ?? 0,
+        sgst_paise: order.sgstPaise ?? 0,
+        total_paise: order.totalPaise,
+        idempotent: false,
+      },
+    }));
     vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
   });
 
@@ -124,14 +156,20 @@ describe('Staff POS Order History Feature Tests', () => {
     fireEvent.click(within(payDialog).getByRole('button', { name: /Cash/i }));
     fireEvent.click(within(payDialog).getByRole('button', { name: /Confirm Payment Received/i }));
 
+    // Wait for server confirmation before order clears from active queue and enters Order History
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      expect(loadOrderHistory()).toHaveLength(1);
+    });
+
     // Order #001 is removed from active queue since only processing orders are active
     expect(screen.queryByRole('button', { name: /Order #001/i })).not.toBeInTheDocument();
     expect(screen.queryByText('Completed')).not.toBeInTheDocument();
 
-    // Verify stored in permanent order history
+    // Verify stored in permanent order history with server-confirmed token
     const stored = loadOrderHistory();
     expect(stored).toHaveLength(1);
-    expect(stored[0].token).toBe('#001');
+    expect(stored[0].token).toBe('T1-001');
     expect(stored[0].paymentMethod).toBe('CASH');
 
     // Click Order History button in header to verify modal displays it
@@ -140,7 +178,7 @@ describe('Staff POS Order History Feature Tests', () => {
 
     const historyDialog = screen.getByRole('dialog', { name: /Order History/i });
     expect(historyDialog).toBeInTheDocument();
-    expect(within(historyDialog).getByText('#001')).toBeInTheDocument();
+    expect(within(historyDialog).getByText('T1-001')).toBeInTheDocument();
     expect(within(historyDialog).getByText(/Hot Chocolate Fudge/i)).toBeInTheDocument();
   });
 
@@ -172,16 +210,21 @@ describe('Staff POS Order History Feature Tests', () => {
     fireEvent.click(within(payDialog).getByRole('button', { name: /Cash/i }));
     fireEvent.click(within(payDialog).getByRole('button', { name: /Confirm Payment Received/i }));
 
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      expect(loadOrderHistory()).toHaveLength(1);
+    });
+
     // Open Order History
     const historyBtn = screen.getByRole('button', { name: /Order History/i });
     fireEvent.click(historyBtn);
 
     const historyDialog = screen.getByRole('dialog', { name: /Order History/i });
-    const orderRow = within(historyDialog).getByRole('button', { name: /View receipt for order #001/i });
+    const orderRow = within(historyDialog).getByRole('button', { name: /View receipt for order T1-001/i });
     fireEvent.click(orderRow);
 
-    // Verify receipt view elements (honestly indicates local unconfirmed status when unauthenticated)
-    expect(within(historyDialog).getByText(/NOT YET CONFIRMED IN DATABASE|SAVED LOCALLY/i)).toBeInTheDocument();
+    // Verify receipt view elements after server confirmation
+    expect(within(historyDialog).getByText(/ORDER CONFIRMED & PAID/i)).toBeInTheDocument();
     expect(within(historyDialog).getByText('Classic Vanilla')).toBeInTheDocument();
     expect(within(historyDialog).getByText('85ml')).toBeInTheDocument();
     expect(within(historyDialog).getAllByText('₹169').length).toBeGreaterThanOrEqual(1);

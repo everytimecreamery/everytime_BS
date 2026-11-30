@@ -2,7 +2,7 @@
 
 import { cookies } from 'next/headers';
 import { createClient } from '@/utils/supabase/server';
-import { requireOwner } from '@/lib/auth/rbac';
+import { AuthError, requireOwner } from '@/lib/auth/rbac';
 import { hashPin, validatePinFormat } from '@/lib/auth/pin';
 
 export interface StaffMemberRecord {
@@ -31,13 +31,16 @@ export interface StaffActionResult<T = any> {
   data?: T;
 }
 
-export interface SaveStaffMemberInput {
+export interface CreateStaffMemberInput {
   fullName: string;
   email?: string | null;
   phone?: string | null;
-  storeId: string;
   cashierCode: string;
   pin?: string | null;
+}
+
+export interface SaveStaffMemberInput extends CreateStaffMemberInput {
+  storeId?: string | null;
 }
 
 const UUID_REGEX =
@@ -48,6 +51,53 @@ const PHONE_ALLOWED_REGEX = /^[0-9+\-()\s]{7,30}$/;
 
 const STAFF_MEMBER_COLUMNS =
   'id, full_name, email, phone, store_id, cashier_code, is_active, pin_updated_at, last_login_at, created_at, updated_at';
+
+interface SupabaseDiagnosticError {
+  code?: string | null;
+  message?: string | null;
+  details?: string | null;
+  hint?: string | null;
+}
+
+function sanitizeDiagnosticField(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  // Redact any accidental hash or JWT/token material before dev logging
+  return value
+    .replace(/scrypt\$[^\s'"`]+/gi, '[REDACTED_HASH]')
+    .replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, '[REDACTED_TOKEN]')
+    .replace(/sb_(?:secret|publishable)_[A-Za-z0-9_-]+/g, '[REDACTED_KEY]');
+}
+
+function getConfiguredSupabaseOrigin(): string | null {
+  const rawUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  if (!rawUrl) return null;
+  try {
+    return new URL(rawUrl).origin;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Temporary development-only diagnostic logger for Supabase errors.
+ * Records only error code, message, details, hint, and Supabase origin.
+ * Never logs passwords, PINs, tokens, hashes, or secrets.
+ */
+function logStaffSupabaseErrorDev(
+  operation: string,
+  error: SupabaseDiagnosticError | null | undefined
+): void {
+  if (process.env.NODE_ENV !== 'development' || !error) {
+    return;
+  }
+  console.error(`[staff-actions:${operation}] Supabase error`, {
+    code: typeof error.code === 'string' ? error.code : null,
+    message: sanitizeDiagnosticField(error.message),
+    details: sanitizeDiagnosticField(error.details),
+    hint: sanitizeDiagnosticField(error.hint),
+    supabaseOrigin: getConfiguredSupabaseOrigin(),
+  });
+}
 
 function sanitizeStaffRecord(
   row: Record<string, any>,
@@ -73,14 +123,13 @@ function sanitizeStaffRecord(
   };
 }
 
-function validateAndNormalizeStaffInput(input: SaveStaffMemberInput):
+function validateAndNormalizeStaffInput(input: CreateStaffMemberInput):
   | {
     ok: true;
     value: {
       full_name: string;
       email: string | null;
       phone: string | null;
-      store_id: string;
       cashier_code: string;
     };
   }
@@ -115,14 +164,6 @@ function validateAndNormalizeStaffInput(input: SaveStaffMemberInput):
     normalizedPhone = rawPhone;
   }
 
-  const storeId = typeof input.storeId === 'string' ? input.storeId.trim() : '';
-  if (!storeId) {
-    return { ok: false, error: 'Assigned store is required.' };
-  }
-  if (!UUID_REGEX.test(storeId)) {
-    return { ok: false, error: 'Assigned store selection is invalid.' };
-  }
-
   const rawCode = typeof input.cashierCode === 'string' ? input.cashierCode.trim() : '';
   if (!rawCode) {
     return { ok: false, error: 'Cashier code is required.' };
@@ -142,10 +183,74 @@ function validateAndNormalizeStaffInput(input: SaveStaffMemberInput):
       full_name: fullName,
       email: normalizedEmail,
       phone: normalizedPhone,
-      store_id: storeId,
       cashier_code: normalizedCode,
     },
   };
+}
+
+/**
+ * Resolves the single eligible shop store strictly on the server.
+ * Validates that exactly one store exists and aligns with the authenticated
+ * owner's store association when present.
+ */
+async function resolveSingleStoreId(
+  supabase: any,
+  ownerStoreId?: string | null
+): Promise<{ ok: true; storeId: string } | { ok: false; error: string }> {
+  const { data: stores, error } = await supabase
+    .from('stores')
+    .select('id')
+    .limit(2);
+
+  if (error) {
+    logStaffSupabaseErrorDev('resolveSingleStoreId', error);
+    return {
+      ok: false,
+      error: 'Unable to verify store configuration. Please try again.',
+    };
+  }
+
+  const eligibleStores = Array.isArray(stores)
+    ? stores.filter(
+        (store: { id?: unknown }) =>
+          typeof store?.id === 'string' && UUID_REGEX.test(store.id.trim())
+      )
+    : [];
+
+  if (eligibleStores.length === 0) {
+    return {
+      ok: false,
+      error:
+        'No eligible store is configured. Please configure the shop store before adding employees.',
+    };
+  }
+
+  if (eligibleStores.length > 1) {
+    return {
+      ok: false,
+      error:
+        'Multiple eligible stores are configured. Unable to automatically assign a store in single-store mode.',
+    };
+  }
+
+  const resolvedStoreId = eligibleStores[0].id.trim();
+
+  if (ownerStoreId) {
+    const normalizedOwnerStoreId = ownerStoreId.trim();
+    if (
+      !UUID_REGEX.test(normalizedOwnerStoreId) ||
+      normalizedOwnerStoreId !== resolvedStoreId
+    ) {
+      return {
+        ok: false,
+        error:
+          'Your owner account is not associated with the configured store. Please contact administration.',
+      };
+    }
+    return { ok: true, storeId: normalizedOwnerStoreId };
+  }
+
+  return { ok: true, storeId: resolvedStoreId };
 }
 
 async function verifyStoreExists(supabase: any, storeId: string): Promise<string | null> {
@@ -156,7 +261,7 @@ async function verifyStoreExists(supabase: any, storeId: string): Promise<string
     .maybeSingle();
 
   if (error) {
-    return error.message;
+    return 'Unable to verify store configuration. Please try again.';
   }
   if (!data) {
     return 'Assigned store does not exist.';
@@ -180,7 +285,8 @@ async function checkDuplicateCashierCode(
 
   const { data, error } = await query;
   if (error) {
-    return error.message;
+    logStaffSupabaseErrorDev('checkDuplicateCashierCode', error);
+    return 'Unable to verify cashier code uniqueness. Please try again.';
   }
   const conflict = (data || []).find(
     (row: { id: string; cashier_code: string }) =>
@@ -203,9 +309,19 @@ function mapStaffDbError(error: any, fallback: string): string {
     return 'This cashier code is already assigned to another employee.';
   }
   if (error?.code === '23503' || /foreign key constraint/i.test(error?.message || '')) {
-    return 'Assigned store does not exist.';
+    return 'The configured store could not be found. Please contact administration.';
   }
-  return error?.message || fallback;
+  if (error?.code === '23514' || /check constraint/i.test(error?.message || '')) {
+    return 'Invalid employee information provided. Please check your inputs and try again.';
+  }
+  return fallback;
+}
+
+function mapUnexpectedActionError(err: unknown, fallback: string): string {
+  if (err instanceof AuthError) {
+    return err.message;
+  }
+  return fallback;
 }
 
 /**
@@ -235,10 +351,12 @@ export async function listStaffManagementDataAction(): Promise<
     ]);
 
     if (storesRes.error) {
-      return { success: false, error: storesRes.error.message };
+      logStaffSupabaseErrorDev('listStaffManagementData.stores', storesRes.error);
+      return { success: false, error: 'Failed to load store configuration.' };
     }
     if (staffRes.error) {
-      return { success: false, error: staffRes.error.message };
+      logStaffSupabaseErrorDev('listStaffManagementData.staffMembers', staffRes.error);
+      return { success: false, error: 'Failed to load employee records.' };
     }
 
     return {
@@ -250,22 +368,24 @@ export async function listStaffManagementDataAction(): Promise<
         ),
       },
     };
-  } catch (err: any) {
+  } catch (err: unknown) {
     return {
       success: false,
-      error: err?.message || 'Failed to load employee records.',
+      error: mapUnexpectedActionError(err, 'Failed to load employee records.'),
     };
   }
 }
 
 /**
  * Owner-only Server Action to create a new employee record (with optional initial PIN).
+ * Automatically resolves and validates the single configured shop store on the server;
+ * any client-supplied store ID is ignored.
  */
 export async function createStaffMemberAction(
-  input: SaveStaffMemberInput
+  input: CreateStaffMemberInput
 ): Promise<StaffActionResult<StaffMemberRecord>> {
   try {
-    await requireOwner();
+    const { profile: ownerProfile } = await requireOwner();
 
     const parsed = validateAndNormalizeStaffInput(input);
     if (!parsed.ok) {
@@ -285,9 +405,12 @@ export async function createStaffMemberAction(
     const cookieStore = await cookies();
     const supabase = createClient(cookieStore) as any;
 
-    const storeError = await verifyStoreExists(supabase, parsed.value.store_id);
-    if (storeError) {
-      return { success: false, error: storeError };
+    const storeResolution = await resolveSingleStoreId(
+      supabase,
+      ownerProfile.store_id
+    );
+    if (!storeResolution.ok) {
+      return { success: false, error: storeResolution.error };
     }
 
     const dupError = await checkDuplicateCashierCode(supabase, parsed.value.cashier_code);
@@ -299,12 +422,14 @@ export async function createStaffMemberAction(
       .from('staff_members')
       .insert({
         ...parsed.value,
+        store_id: storeResolution.storeId,
         is_active: true,
       })
       .select(STAFF_MEMBER_COLUMNS)
       .single();
 
     if (error || !data) {
+      logStaffSupabaseErrorDev('createStaffMember.insert', error);
       return {
         success: false,
         error: mapStaffDbError(error, 'Failed to add employee record.'),
@@ -322,11 +447,11 @@ export async function createStaffMemberAction(
       );
 
       if (pinErr) {
+        logStaffSupabaseErrorDev('createStaffMember.setPin', pinErr);
         return {
           success: false,
           error:
-            pinErr.message ||
-            'Employee created, but failed to initialize POS PIN.',
+            'Employee created, but failed to initialize POS PIN. Please set the PIN from the employee list.',
         };
       }
       pinUpdatedAt = pinData?.pin_updated_at || new Date().toISOString();
@@ -336,16 +461,17 @@ export async function createStaffMemberAction(
       success: true,
       data: sanitizeStaffRecord(data, pinUpdatedAt),
     };
-  } catch (err: any) {
+  } catch (err: unknown) {
     return {
       success: false,
-      error: err?.message || 'Failed to add employee record.',
+      error: mapUnexpectedActionError(err, 'Failed to add employee record.'),
     };
   }
 }
 
 /**
  * Owner-only Server Action to update an existing employee record.
+ * Preserves the employee's existing store_id unless an explicit storeId is supplied.
  */
 export async function updateStaffMemberAction(
   employeeId: string,
@@ -364,6 +490,12 @@ export async function updateStaffMemberAction(
       return { success: false, error: parsed.error };
     }
 
+    const explicitStoreId =
+      typeof input.storeId === 'string' ? input.storeId.trim() : '';
+    if (explicitStoreId && !UUID_REGEX.test(explicitStoreId)) {
+      return { success: false, error: 'Assigned store selection is invalid.' };
+    }
+
     const cookieStore = await cookies();
     const supabase = createClient(cookieStore) as any;
 
@@ -374,15 +506,17 @@ export async function updateStaffMemberAction(
       .maybeSingle();
 
     if (lookupError) {
-      return { success: false, error: lookupError.message };
+      return { success: false, error: 'Failed to load employee record.' };
     }
     if (!existing) {
       return { success: false, error: 'Employee record not found.' };
     }
 
-    const storeError = await verifyStoreExists(supabase, parsed.value.store_id);
-    if (storeError) {
-      return { success: false, error: storeError };
+    if (explicitStoreId) {
+      const storeError = await verifyStoreExists(supabase, explicitStoreId);
+      if (storeError) {
+        return { success: false, error: storeError };
+      }
     }
 
     const dupError = await checkDuplicateCashierCode(
@@ -394,12 +528,15 @@ export async function updateStaffMemberAction(
       return { success: false, error: dupError };
     }
 
+    const updatePayload: Record<string, unknown> = {
+      ...parsed.value,
+      ...(explicitStoreId ? { store_id: explicitStoreId } : {}),
+      updated_at: new Date().toISOString(),
+    };
+
     const { data, error } = await supabase
       .from('staff_members')
-      .update({
-        ...parsed.value,
-        updated_at: new Date().toISOString(),
-      })
+      .update(updatePayload)
       .eq('id', targetId)
       .select(STAFF_MEMBER_COLUMNS)
       .single();
@@ -412,10 +549,10 @@ export async function updateStaffMemberAction(
     }
 
     return { success: true, data: sanitizeStaffRecord(data) };
-  } catch (err: any) {
+  } catch (err: unknown) {
     return {
       success: false,
-      error: err?.message || 'Failed to update employee record.',
+      error: mapUnexpectedActionError(err, 'Failed to update employee record.'),
     };
   }
 }
@@ -448,7 +585,7 @@ export async function setStaffMemberActiveAction(
       .maybeSingle();
 
     if (lookupError) {
-      return { success: false, error: lookupError.message };
+      return { success: false, error: 'Failed to load employee record.' };
     }
     if (!existing) {
       return { success: false, error: 'Employee record not found.' };
@@ -467,15 +604,15 @@ export async function setStaffMemberActiveAction(
     if (error || !data) {
       return {
         success: false,
-        error: error?.message || 'Failed to update employee status.',
+        error: 'Failed to update employee status.',
       };
     }
 
     return { success: true, data: sanitizeStaffRecord(data) };
-  } catch (err: any) {
+  } catch (err: unknown) {
     return {
       success: false,
-      error: err?.message || 'Failed to update employee status.',
+      error: mapUnexpectedActionError(err, 'Failed to update employee status.'),
     };
   }
 }
@@ -515,7 +652,7 @@ export async function setStaffMemberPinAction(
     if (error) {
       return {
         success: false,
-        error: error.message || 'Failed to update employee PIN.',
+        error: 'Failed to update employee PIN.',
       };
     }
 
@@ -526,10 +663,10 @@ export async function setStaffMemberPinAction(
         pin_updated_at: data?.pin_updated_at || new Date().toISOString(),
       },
     };
-  } catch (err: any) {
+  } catch (err: unknown) {
     return {
       success: false,
-      error: err?.message || 'Failed to update employee PIN.',
+      error: mapUnexpectedActionError(err, 'Failed to update employee PIN.'),
     };
   }
 }

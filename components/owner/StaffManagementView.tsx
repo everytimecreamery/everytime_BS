@@ -45,7 +45,6 @@ export function StaffManagementView() {
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
-  const [storeId, setStoreId] = useState('');
   const [cashierCode, setCashierCode] = useState('');
   const [initialPin, setInitialPin] = useState('');
   const [showInitialPin, setShowInitialPin] = useState(false);
@@ -77,9 +76,6 @@ export function StaffManagementView() {
       const loadedStores = res.data.stores || [];
       setStores(loadedStores);
       setEmployees(res.data.staffMembers || []);
-      if (loadedStores.length > 0) {
-        setStoreId((prev) => prev || loadedStores[0].id);
-      }
     } catch (err: any) {
       setErrorMessage(err?.message || 'Unable to load employee records.');
     } finally {
@@ -109,7 +105,6 @@ export function StaffManagementView() {
     setFullName('');
     setEmail('');
     setPhone('');
-    setStoreId(stores[0]?.id || '');
     setCashierCode('');
     setInitialPin('');
     setShowInitialPin(false);
@@ -122,7 +117,6 @@ export function StaffManagementView() {
     setFullName(employee.full_name);
     setEmail(employee.email || '');
     setPhone(employee.phone || '');
-    setStoreId(employee.store_id);
     setCashierCode(employee.cashier_code);
     setInitialPin('');
     setShowInitialPin(false);
@@ -176,10 +170,6 @@ export function StaffManagementView() {
       }
     }
 
-    if (!storeId) {
-      return 'Please select an assigned store.';
-    }
-
     const trimmedCode = cashierCode.trim();
     if (!trimmedCode) {
       return 'Unique cashier code is required.';
@@ -213,7 +203,6 @@ export function StaffManagementView() {
         fullName: fullName.trim(),
         email: email.trim() || null,
         phone: phone.trim() || null,
-        storeId,
         cashierCode: cashierCode.trim().toUpperCase(),
       };
 
@@ -392,7 +381,7 @@ export function StaffManagementView() {
             <div>
               <h3 className="text-sm font-bold text-[#222222]">No employees added yet</h3>
               <p className="text-xs text-[#777777] max-w-sm mx-auto mt-1">
-                Add your store employees with their assigned store, unique cashier code, and POS login PIN.
+                Add your store employees with their unique cashier code and POS login PIN.
               </p>
             </div>
             <button
@@ -600,46 +589,20 @@ export function StaffManagementView() {
                 />
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label htmlFor="employee-cashier-code" className="block text-xs font-bold text-[#222222] mb-1">
-                    Unique Cashier Code <span className="text-[#C43C1E]">*</span>
-                  </label>
-                  <input
-                    id="employee-cashier-code"
-                    type="text"
-                    required
-                    placeholder="e.g. C01"
-                    value={cashierCode}
-                    onChange={(e) => setCashierCode(e.target.value)}
-                    disabled={isSaving}
-                    className="w-full h-9 px-3 rounded-xl border border-[#E8E3C3] text-xs text-[#222222] uppercase focus:outline-none focus:border-[#C43C1E]"
-                  />
-                </div>
-
-                <div>
-                  <label htmlFor="employee-store" className="block text-xs font-bold text-[#222222] mb-1">
-                    Assigned Store <span className="text-[#C43C1E]">*</span>
-                  </label>
-                  <select
-                    id="employee-store"
-                    required
-                    value={storeId}
-                    onChange={(e) => setStoreId(e.target.value)}
-                    disabled={isSaving || stores.length === 0}
-                    className="w-full h-9 px-2.5 rounded-xl border border-[#E8E3C3] bg-white text-xs text-[#222222] focus:outline-none focus:border-[#C43C1E]"
-                  >
-                    {stores.length === 0 ? (
-                      <option value="">No stores available</option>
-                    ) : (
-                      stores.map((store) => (
-                        <option key={store.id} value={store.id}>
-                          {store.name}
-                        </option>
-                      ))
-                    )}
-                  </select>
-                </div>
+              <div>
+                <label htmlFor="employee-cashier-code" className="block text-xs font-bold text-[#222222] mb-1">
+                  Unique Cashier Code <span className="text-[#C43C1E]">*</span>
+                </label>
+                <input
+                  id="employee-cashier-code"
+                  type="text"
+                  required
+                  placeholder="e.g. C01"
+                  value={cashierCode}
+                  onChange={(e) => setCashierCode(e.target.value)}
+                  disabled={isSaving}
+                  className="w-full h-9 px-3 rounded-xl border border-[#E8E3C3] text-xs text-[#222222] uppercase focus:outline-none focus:border-[#C43C1E]"
+                />
               </div>
 
               {!editingEmployee && (

@@ -3,12 +3,14 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 
 const mockPush = vi.fn();
+const mockReplace = vi.fn();
 const mockRefresh = vi.fn();
 let mockSearchParamsGet = vi.fn((_key: string) => null as string | null);
 
 vi.mock('next/navigation', () => ({
   useRouter: () => ({
     push: mockPush,
+    replace: mockReplace,
     refresh: mockRefresh,
   }),
   useSearchParams: () => ({
@@ -128,8 +130,10 @@ describe('Dual-Mode Login Portal UI (Owner Email/Password & Staff Code/PIN)', ()
     fireEvent.submit(screen.getByRole('form', { name: /Staff Login Form/i }));
 
     await waitFor(() => {
-      expect(mockPush).toHaveBeenCalledWith('/staff');
-      expect(mockRefresh).toHaveBeenCalled();
+      expect(mockReplace).toHaveBeenCalledTimes(1);
+      expect(mockReplace).toHaveBeenCalledWith('/staff');
+      expect(mockPush).not.toHaveBeenCalled();
+      expect(mockRefresh).not.toHaveBeenCalled();
     });
   });
 
@@ -148,8 +152,10 @@ describe('Dual-Mode Login Portal UI (Owner Email/Password & Staff Code/PIN)', ()
 
     await waitFor(() => {
       expect(mockLoginOwnerAction).toHaveBeenCalled();
-      expect(mockPush).toHaveBeenCalledWith('/owner');
-      expect(mockRefresh).toHaveBeenCalled();
+      expect(mockReplace).toHaveBeenCalledTimes(1);
+      expect(mockReplace).toHaveBeenCalledWith('/owner');
+      expect(mockPush).not.toHaveBeenCalled();
+      expect(mockRefresh).not.toHaveBeenCalled();
     });
   });
 });

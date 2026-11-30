@@ -25,6 +25,7 @@ Forward migrations remain exclusively in `supabase/migrations/`, and rollback sc
 | 10 | `20261128000010_checkout_integrity_hardening.sql` | `20261128000010_checkout_integrity_hardening_rollback.sql` |
 | 11 | `20261129000011_business_operations_financials.sql` | `20261129000011_business_operations_financials_rollback.sql` |
 | 12 | `20261129000012_staff_pin_authentication.sql` | `20261129000012_staff_pin_authentication_rollback.sql` |
+| 13 | `20261130000013_checkout_authoritative_business_date.sql` | `20261130000013_checkout_authoritative_business_date_rollback.sql` |
 
 ## Manual Rollback Procedure
 

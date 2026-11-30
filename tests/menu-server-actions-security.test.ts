@@ -419,11 +419,9 @@ describe('Final Security Hardening — Menu Server Actions & Browser Write Elimi
       if (table === 'stores') {
         return {
           select: vi.fn().mockReturnValue({
-            eq: vi.fn().mockReturnValue({
-              maybeSingle: vi.fn().mockResolvedValue({
-                data: { id: '00000000-0000-0000-0000-000000000001' },
-                error: null,
-              }),
+            limit: vi.fn().mockResolvedValue({
+              data: [{ id: '00000000-0000-0000-0000-000000000001' }],
+              error: null,
             }),
           }),
         };
@@ -462,7 +460,6 @@ describe('Final Security Hardening — Menu Server Actions & Browser Write Elimi
     mockStaffAuth();
     const staffCreateRes = await staffActions.createStaffMemberAction({
       fullName: 'Buddy',
-      storeId: '00000000-0000-0000-0000-000000000001',
       cashierCode: 'C99',
     });
     expect(staffCreateRes.success).toBe(false);
@@ -473,7 +470,6 @@ describe('Final Security Hardening — Menu Server Actions & Browser Write Elimi
     const ownerCreateRes = await staffActions.createStaffMemberAction({
       fullName: 'New Cashier',
       email: 'NewStaff@EverytimeCreamery.com ',
-      storeId: '00000000-0000-0000-0000-000000000001',
       cashierCode: 'c05',
     });
     expect(ownerCreateRes.success).toBe(true);

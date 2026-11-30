@@ -7,8 +7,13 @@ import {
 } from '@/lib/mock/menu';
 import {
   useStaffMenuCatalog,
-  reconcileCartItemsWithCatalog,
 } from '@/lib/pos/menuCatalog';
+import {
+  analyzeCartCatalogReconciliation,
+  formatCheckoutError,
+  type CartCatalogReconciliation,
+  type FormattedCheckoutError,
+} from '@/lib/pos/checkout';
 import {
   PosOrder,
   PaymentMethod,
@@ -21,6 +26,7 @@ import {
   completeOrderPayment,
   purgeExpiredCompletedOrders,
   recalculateOrderTotals,
+  sanitizeRestoredDraftOrders,
   syncSessionTokenCounterFromOrders,
 } from '@/lib/pos/order';
 import { pushOrderToDatabase, classifySyncError } from '@/lib/supabase/orders';
@@ -78,6 +84,32 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
 
   const [isOrderHistoryOpen, setIsOrderHistoryOpen] = useState(false);
   const inFlightSyncIdsRef = useRef<Set<string>>(new Set());
+  const ordersRef = useRef<PosOrder[]>(orders);
+  ordersRef.current = orders;
+
+  // Server-confirmed checkout submission lock, error, and pre-payment catalog diff state
+  const [isCheckoutSubmitting, setIsCheckoutSubmitting] = useState(false);
+  const checkoutSubmittingRef = useRef(false);
+  const [checkoutError, setCheckoutErrorState] = useState<FormattedCheckoutError | null>(null);
+  const checkoutErrorRef = useRef<FormattedCheckoutError | null>(null);
+  const setCheckoutError = useCallback((next: FormattedCheckoutError | null) => {
+    checkoutErrorRef.current = next;
+    setCheckoutErrorState(next);
+  }, []);
+  const [catalogReconciliation, setCatalogReconciliation] =
+    useState<CartCatalogReconciliation | null>(null);
+  const pendingCheckoutAttemptRef = useRef<
+    Map<
+      string,
+      {
+        completedAt: string;
+        terminalId: string | null;
+        billingSessionId: string | null;
+        staffMemberId: string | null;
+        staffMemberName: string | null;
+      }
+    >
+  >(new Map());
 
   // Manual Billing Session & Sticky Cashier Operational Attribution State
   const [billingStatus, setBillingStatus] =
@@ -94,7 +126,7 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
   } | null>(null);
   const isPinAuthenticatedStaff = Boolean(
     authenticatedActor?.authType === 'staff_pin' &&
-      authenticatedActor.staffMemberId
+    authenticatedActor.staffMemberId
   );
 
   const [selectedStaffMemberId, setSelectedStaffMemberId] = useState<string>(
@@ -150,7 +182,9 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
         setBillingStatusLoaded(true);
         setBillingStatusError(null);
         if (!snapshot.active || !snapshot.active_session) {
-          setIsPaymentPreviewOpen(false);
+          if (!checkoutSubmittingRef.current && !checkoutErrorRef.current) {
+            setIsPaymentPreviewOpen(false);
+          }
         }
 
         const cashiers = snapshot.active_cashiers || [];
@@ -185,7 +219,9 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
         setBillingStatusError(
           res?.error || 'Unable to verify billing session status from server.'
         );
-        setIsPaymentPreviewOpen(false);
+        if (!checkoutSubmittingRef.current && !checkoutErrorRef.current) {
+          setIsPaymentPreviewOpen(false);
+        }
       }
     } catch (err: any) {
       setBillingStatus((prev) =>
@@ -195,7 +231,9 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
       setBillingStatusError(
         err?.message || 'Unable to verify billing session status from server.'
       );
-      setIsPaymentPreviewOpen(false);
+      if (!checkoutSubmittingRef.current && !checkoutErrorRef.current) {
+        setIsPaymentPreviewOpen(false);
+      }
     } finally {
       setIsBillingLoading(false);
     }
@@ -412,8 +450,9 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed.tickets) && parsed.tickets.length > 0) {
-          syncSessionTokenCounterFromOrders(parsed.tickets);
-          setOrders(parsed.tickets);
+          const sanitizedTickets = sanitizeRestoredDraftOrders(parsed.tickets);
+          syncSessionTokenCounterFromOrders(sanitizedTickets);
+          setOrders(sanitizedTickets);
           if (parsed.activeOrderId) {
             setActiveOrderId(parsed.activeOrderId);
           }
@@ -486,31 +525,46 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
     setSyncRequiresAuth(unsynced.some((o) => o.syncRequiresAuth));
   }, []);
 
-  // Reconcile active PROCESSING drafts whenever authoritative Supabase catalog arrives
+  // Reconcile active PROCESSING drafts when authoritative Supabase catalog arrives:
+  // - Only silently map exact legacy mock-to-DB ID aliases when prices are unchanged.
+  // - Never silently alter item prices or totals; surface price/availability changes explicitly in Payment Preview.
   useEffect(() => {
     if (catalogSource !== 'supabase' || catalogItems.length === 0) return;
+
     setOrders((prev) =>
       prev.map((order) => {
         if (order.status !== 'PROCESSING' || order.items.length === 0) return order;
-        const { reconciledItems, unresolvedItems, changed } = reconcileCartItemsWithCatalog(
-          order.items,
-          catalogItems
-        );
-        if (unresolvedItems.length > 0) {
-          setCloudSyncError(unresolvedItems[0].reason);
+        const analysis = analyzeCartCatalogReconciliation(order, catalogItems);
+        if (analysis.hasBlockingIssues || !analysis.changed) {
           return order;
         }
-        if (!changed) return order;
-        const totals = recalculateOrderTotals(reconciledItems, order.discount, order.taxConfig);
+        const totals = recalculateOrderTotals(
+          analysis.reconciledItems,
+          order.discount,
+          order.taxConfig
+        );
         return {
           ...order,
-          items: reconciledItems,
+          items: analysis.reconciledItems,
           ...totals,
           updatedAt: new Date().toISOString(),
         };
       })
     );
   }, [catalogSource, catalogItems]);
+
+  // Keep pre-payment catalog reconciliation synchronized with the live active order and catalog
+  useEffect(() => {
+    if (!isPaymentPreviewOpen || checkoutSubmittingRef.current) return;
+    if (catalogSource !== 'supabase' || catalogItems.length === 0) return;
+
+    if (activeOrder && activeOrder.status === 'PROCESSING' && activeOrder.items.length > 0) {
+      const analysis = analyzeCartCatalogReconciliation(activeOrder, catalogItems);
+      setCatalogReconciliation(analysis.hasBlockingIssues ? analysis : null);
+    } else {
+      setCatalogReconciliation(null);
+    }
+  }, [catalogSource, catalogItems, isPaymentPreviewOpen, activeOrder]);
 
   const syncSingleOrderToCloud = useCallback(
     async (
@@ -527,27 +581,39 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
       try {
         let preparedOrder = orderToSync;
         if (catalogSource === 'supabase' && catalogItems.length > 0) {
-          const { reconciledItems, unresolvedItems, changed } = reconcileCartItemsWithCatalog(
-            orderToSync.items,
-            catalogItems
-          );
-          if (unresolvedItems.length > 0) {
-            const msg = unresolvedItems.map((u) => u.reason).join(' ');
+          const analysis = analyzeCartCatalogReconciliation(orderToSync, catalogItems);
+          if (analysis.unresolvedItems.length > 0) {
+            const msg = analysis.unresolvedItems.map((u) => u.reason).join(' ');
             markOrderSyncFailedInHistory(orderToSync.id, msg, 'validation');
             setCloudSyncError(msg);
             setSyncRequiresAuth(false);
             refreshSyncCounters();
             return false;
           }
-          if (changed) {
+          if (analysis.hasPriceChanges) {
+            // Never silently change the amount after the customer has already paid
+            const diffSummary = analysis.priceChanges
+              .map(
+                (c) =>
+                  `"${c.productName}" (${formatPaise(c.previousUnitPricePaise)} → ${formatPaise(c.currentUnitPricePaise)})`
+              )
+              .join(', ');
+            const msg = `Price changed after payment for ${diffSummary}. Cannot silently alter paid order total.`;
+            markOrderSyncFailedInHistory(orderToSync.id, msg, 'validation');
+            setCloudSyncError(msg);
+            setSyncRequiresAuth(false);
+            refreshSyncCounters();
+            return false;
+          }
+          if (analysis.changed) {
             const totals = recalculateOrderTotals(
-              reconciledItems,
+              analysis.reconciledItems,
               orderToSync.discount,
               orderToSync.taxConfig
             );
             preparedOrder = {
               ...orderToSync,
-              items: reconciledItems,
+              items: analysis.reconciledItems,
               ...totals,
             };
           }
@@ -738,6 +804,7 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
 
   // New Order Handler
   const handleNewOrder = () => {
+    if (checkoutSubmittingRef.current) return;
     // If the active order is currently empty and in PROCESSING, do not create duplicate empty order
     if (activeOrder.status === 'PROCESSING' && activeOrder.items.length === 0) {
       return;
@@ -748,25 +815,32 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
       (o) => o.status === 'PROCESSING' && o.items.length === 0
     );
     if (existingEmptyProcessing) {
+      setCheckoutError(null);
+      setCatalogReconciliation(null);
       setActiveOrderId(existingEmptyProcessing.id);
       return;
     }
 
     // Create a new independent working order with next sequential token
     const newOrder = createNewPosOrder();
+    setCheckoutError(null);
+    setCatalogReconciliation(null);
     setOrders((prev) => [...prev, newOrder]);
     setActiveOrderId(newOrder.id);
   };
 
   // Order Selection
   const handleSelectOrder = (orderId: string) => {
+    if (checkoutSubmittingRef.current) return;
+    setCheckoutError(null);
+    setCatalogReconciliation(null);
     setActiveOrderId(orderId);
   };
 
   // Product Selection Router
   const handleSelectProduct = (item: MenuItem) => {
-    // Completed orders are read-only
-    if (activeOrder.status === 'COMPLETED') {
+    // Completed orders are read-only; block mutations while checkout is submitting
+    if (activeOrder.status === 'COMPLETED' || checkoutSubmittingRef.current) {
       return;
     }
 
@@ -776,6 +850,7 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
         setGelatoItem(item);
       } else {
         // Gelato (and Frequent): counter cups are strictly single 85ml — do NOT pop up!
+        pendingCheckoutAttemptRef.current.delete(activeOrder.id);
         setOrders((prev) =>
           prev.map((o) =>
             o.id === activeOrder.id
@@ -797,6 +872,7 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
       setHotChocItem(item);
     } else {
       // Direct add to active order
+      pendingCheckoutAttemptRef.current.delete(activeOrder.id);
       setOrders((prev) =>
         prev.map((o) =>
           o.id === activeOrder.id
@@ -819,7 +895,8 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
     variantLabel: string,
     pricePaise: number
   ) => {
-    if (activeOrder.status === 'COMPLETED') return;
+    if (activeOrder.status === 'COMPLETED' || checkoutSubmittingRef.current) return;
+    pendingCheckoutAttemptRef.current.delete(activeOrder.id);
 
     setOrders((prev) =>
       prev.map((o) =>
@@ -844,7 +921,8 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
     addOnLabel: string,
     totalPricePaise: number
   ) => {
-    if (activeOrder.status === 'COMPLETED') return;
+    if (activeOrder.status === 'COMPLETED' || checkoutSubmittingRef.current) return;
+    pendingCheckoutAttemptRef.current.delete(activeOrder.id);
 
     setOrders((prev) =>
       prev.map((o) =>
@@ -869,7 +947,8 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
     variantLabel: string,
     pricePaise: number
   ) => {
-    if (activeOrder.status === 'COMPLETED') return;
+    if (activeOrder.status === 'COMPLETED' || checkoutSubmittingRef.current) return;
+    pendingCheckoutAttemptRef.current.delete(activeOrder.id);
 
     setOrders((prev) =>
       prev.map((o) =>
@@ -889,9 +968,10 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
 
   // Quantity Steppers
   const handleIncreaseQuantity = (lineId: string) => {
-    if (activeOrder.status === 'COMPLETED') return;
+    if (activeOrder.status === 'COMPLETED' || checkoutSubmittingRef.current) return;
     const item = activeOrder.items.find((i) => i.lineId === lineId);
     if (!item) return;
+    pendingCheckoutAttemptRef.current.delete(activeOrder.id);
 
     setOrders((prev) =>
       prev.map((o) =>
@@ -903,9 +983,10 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
   };
 
   const handleDecreaseQuantity = (lineId: string) => {
-    if (activeOrder.status === 'COMPLETED') return;
+    if (activeOrder.status === 'COMPLETED' || checkoutSubmittingRef.current) return;
     const item = activeOrder.items.find((i) => i.lineId === lineId);
     if (!item) return;
+    pendingCheckoutAttemptRef.current.delete(activeOrder.id);
 
     setOrders((prev) =>
       prev.map((o) =>
@@ -917,34 +998,135 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
   };
 
   const handleRemoveItem = (lineId: string) => {
-    if (activeOrder.status === 'COMPLETED') return;
+    if (activeOrder.status === 'COMPLETED' || checkoutSubmittingRef.current) return;
+    pendingCheckoutAttemptRef.current.delete(activeOrder.id);
     setOrders((prev) =>
       prev.map((o) => (o.id === activeOrder.id ? removeOrderItem(o, lineId) : o))
     );
   };
 
   const handleClearCart = () => {
-    if (activeOrder.status === 'COMPLETED') return;
+    if (activeOrder.status === 'COMPLETED' || checkoutSubmittingRef.current) return;
+    pendingCheckoutAttemptRef.current.delete(activeOrder.id);
     setOrders((prev) =>
       prev.map((o) => (o.id === activeOrder.id ? clearOrderItems(o) : o))
     );
   };
 
   const handleApplyDiscount = (discount: DiscountConfig) => {
-    if (activeOrder.status === 'COMPLETED') return;
+    if (activeOrder.status === 'COMPLETED' || checkoutSubmittingRef.current) return;
+    pendingCheckoutAttemptRef.current.delete(activeOrder.id);
     setOrders((prev) =>
       prev.map((o) => (o.id === activeOrder.id ? applyOrderDiscount(o, discount) : o))
     );
   };
 
-  // Close payment preview dialog immediately if billing ceases to be confirmed ACTIVE
+  const selectedCashierObj = useMemo(() => {
+    const cashiers = billingStatus?.active_cashiers || [];
+    return cashiers.find((c) => c.id === selectedStaffMemberId) || null;
+  }, [billingStatus, selectedStaffMemberId]);
+
+  // Close payment preview dialog immediately if billing ceases to be confirmed ACTIVE,
+  // unless checkout is currently submitting or displaying a server rejection message.
   useEffect(() => {
-    if (!isBillingConfirmedActive && isPaymentPreviewOpen) {
+    if (
+      !isBillingConfirmedActive &&
+      isPaymentPreviewOpen &&
+      !isCheckoutSubmitting &&
+      !checkoutError
+    ) {
       setIsPaymentPreviewOpen(false);
     }
-  }, [isBillingConfirmedActive, isPaymentPreviewOpen]);
+  }, [isBillingConfirmedActive, isPaymentPreviewOpen, isCheckoutSubmitting, checkoutError]);
+
+  const finalizeTicketAndAdvance = useCallback((completedOrderId: string) => {
+    pendingCheckoutAttemptRef.current.delete(completedOrderId);
+    const otherProcessing = ordersRef.current.filter(
+      (o) => o.id !== completedOrderId && o.status === 'PROCESSING'
+    );
+    const existingEmpty = otherProcessing.find((o) => o.items.length === 0);
+    const nextOrder = existingEmpty ?? createNewPosOrder();
+
+    setOrders((prev) => {
+      const remaining = prev.filter(
+        (o) => o.id !== completedOrderId && o.status === 'PROCESSING'
+      );
+      if (remaining.some((o) => o.id === nextOrder.id)) {
+        return remaining;
+      }
+      return [...remaining, nextOrder];
+    });
+
+    setActiveOrderId(nextOrder.id);
+    setCheckoutError(null);
+    setCatalogReconciliation(null);
+    setIsPaymentPreviewOpen(false);
+  }, []);
+
+  const handleClosePaymentPreview = useCallback(() => {
+    if (checkoutSubmittingRef.current) return;
+    setIsPaymentPreviewOpen(false);
+    setCheckoutError(null);
+    setCatalogReconciliation(null);
+  }, []);
+
+  const handleAcceptPriceChanges = useCallback(() => {
+    if (checkoutSubmittingRef.current || !catalogReconciliation) return;
+    const targetOrderId = activeOrder.id;
+    const { reconciledItems } = catalogReconciliation;
+    pendingCheckoutAttemptRef.current.delete(targetOrderId);
+
+    setOrders((prev) =>
+      prev.map((o) => {
+        if (o.id !== targetOrderId || o.status === 'COMPLETED') return o;
+        const totals = recalculateOrderTotals(reconciledItems, o.discount, o.taxConfig);
+        return {
+          ...o,
+          items: reconciledItems,
+          ...totals,
+          updatedAt: new Date().toISOString(),
+        };
+      })
+    );
+    setCatalogReconciliation(null);
+    setCheckoutError(null);
+  }, [activeOrder.id, catalogReconciliation]);
+
+  const handleRemoveUnavailableItems = useCallback(() => {
+    if (checkoutSubmittingRef.current || !catalogReconciliation) return;
+    const targetOrderId = activeOrder.id;
+    const unresolvedLineIds = new Set(
+      catalogReconciliation.unresolvedItems.map((u) => u.item.lineId)
+    );
+    pendingCheckoutAttemptRef.current.delete(targetOrderId);
+
+    const currentOrder = ordersRef.current.find((o) => o.id === targetOrderId);
+    const remainingItems = (currentOrder?.items || []).filter(
+      (it) => !unresolvedLineIds.has(it.lineId)
+    );
+
+    setOrders((prev) =>
+      prev.map((o) => {
+        if (o.id !== targetOrderId || o.status === 'COMPLETED') return o;
+        const filtered = o.items.filter((it) => !unresolvedLineIds.has(it.lineId));
+        const totals = recalculateOrderTotals(filtered, o.discount, o.taxConfig);
+        return {
+          ...o,
+          items: filtered,
+          ...totals,
+          updatedAt: new Date().toISOString(),
+        };
+      })
+    );
+    setCatalogReconciliation(null);
+    setCheckoutError(null);
+    if (remainingItems.length === 0) {
+      setIsPaymentPreviewOpen(false);
+    }
+  }, [activeOrder.id, catalogReconciliation]);
 
   const handleOpenPaymentPreview = () => {
+    if (checkoutSubmittingRef.current) return;
     if (isBillingLoading) {
       setBillingFeedback({
         type: 'error',
@@ -970,34 +1152,304 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
       });
       return;
     }
+
+    setCheckoutError(null);
+    setCatalogReconciliation(null);
+
+    if (catalogSource === 'supabase' && catalogItems.length > 0) {
+      const analysis = analyzeCartCatalogReconciliation(activeOrder, catalogItems);
+      if (analysis.hasBlockingIssues) {
+        setCatalogReconciliation(analysis);
+      }
+    }
+
     setIsPaymentPreviewOpen(true);
+
+    // Trigger authoritative catalog verification in background so price/stock changes
+    // are surfaced before the cashier accepts payment from the customer.
+    if (typeof navigator === 'undefined' || navigator.onLine) {
+      void refreshCatalog();
+    }
   };
 
-  // Workflow: Payment Confirmation (Completes active order locally as PENDING_SYNC and pushes through secure server-side checkout)
-  const handleConfirmPayment = (
+  // Workflow: Server-Confirmed Payment Checkout
+  // Never clears the cart or closes the dialog before the server confirms completion.
+  const handleConfirmPayment = async (
+    method: PaymentMethod,
+    tenderedPaise?: number,
+    changePaise?: number
+  ): Promise<void> => {
+    // 1. Synchronous duplicate-submission lock (blocks rapid double-clicks even within the same tick)
+    if (checkoutSubmittingRef.current) return;
+
+    const targetOrder = ordersRef.current.find((o) => o.id === activeOrder.id) || activeOrder;
+    if (!targetOrder || targetOrder.items.length === 0) return;
+
+    if (!isBillingConfirmedActive) {
+      const errMsg = isBillingLoading
+        ? 'Checkout rejected: Billing status is still loading.'
+        : !billingStatusLoaded
+          ? billingStatusError ||
+          'Checkout rejected: Billing session status could not be verified from server.'
+          : 'Billing session inactive: Billing is currently STOPPED. Start a billing session first.';
+      setBillingFeedback({
+        type: 'error',
+        message: errMsg,
+      });
+      setCheckoutError(formatCheckoutError(errMsg, 'validation'));
+      return;
+    }
+
+    if (method === 'CASH') {
+      if (
+        typeof tenderedPaise !== 'number' ||
+        !Number.isInteger(tenderedPaise) ||
+        tenderedPaise < targetOrder.totalPaise
+      ) {
+        const errMsg = 'Cash tendered must be greater than or equal to the final payable amount.';
+        setCheckoutError(formatCheckoutError(errMsg, 'validation'));
+        return;
+      }
+    }
+
+    checkoutSubmittingRef.current = true;
+    setIsCheckoutSubmitting(true);
+    setCheckoutError(null);
+    setCatalogReconciliation(null);
+
+    const existingAttempt = pendingCheckoutAttemptRef.current.get(targetOrder.id);
+
+    try {
+      // 2. Validate prices & availability against the latest authoritative catalog before submitting
+      //    (Skip pre-check only on idempotent network retries of an already-attempted order so the
+      //     server can return the exact idempotent record if the first request already committed.)
+      let orderForSubmission = targetOrder;
+
+      if (!existingAttempt) {
+        let authoritativeCatalog: MenuItem[] | null =
+          catalogSource === 'supabase' && catalogItems.length > 0 ? catalogItems : null;
+
+        if (typeof navigator === 'undefined' || navigator.onLine) {
+          const refreshed = await refreshCatalog();
+          if (refreshed && refreshed.items.length > 0) {
+            authoritativeCatalog = refreshed.items;
+          }
+        }
+
+        if (authoritativeCatalog && authoritativeCatalog.length > 0) {
+          const analysis = analyzeCartCatalogReconciliation(targetOrder, authoritativeCatalog);
+          if (analysis.hasBlockingIssues) {
+            // Stop checkout and show the cashier the exact price/availability difference
+            setCatalogReconciliation(analysis);
+            return;
+          }
+          if (analysis.changed) {
+            // Legacy mock-to-DB ID alias with identical prices and total
+            const totals = recalculateOrderTotals(
+              analysis.reconciledItems,
+              targetOrder.discount,
+              targetOrder.taxConfig
+            );
+            orderForSubmission = {
+              ...targetOrder,
+              items: analysis.reconciledItems,
+              ...totals,
+            };
+          }
+        }
+      }
+
+      // 3. Build deterministic attempt metadata (reused across idempotent network retries)
+      const attemptMeta = existingAttempt ?? {
+        completedAt: new Date().toISOString(),
+        terminalId: billingStatus?.terminal?.id || null,
+        billingSessionId: billingStatus?.active_session?.session_id || null,
+        staffMemberId:
+          selectedStaffMemberId ||
+          billingStatus?.active_session?.staff_member_id ||
+          null,
+        staffMemberName:
+          selectedCashierObj?.full_name ||
+          billingStatus?.active_session?.staff_member_name ||
+          null,
+      };
+
+      const completedOrder = completeOrderPayment(
+        orderForSubmission,
+        method,
+        tenderedPaise,
+        changePaise,
+        attemptMeta.completedAt
+      );
+
+      const candidateOrder: PosOrder = {
+        ...completedOrder,
+        terminalId: attemptMeta.terminalId,
+        billingSessionId: attemptMeta.billingSessionId,
+        staffMemberId: attemptMeta.staffMemberId,
+        staffMemberName: attemptMeta.staffMemberName,
+        syncStatus: 'PENDING_SYNC',
+        syncError: null,
+        lastSyncAttemptAt: new Date().toISOString(),
+      };
+
+      // Record attempt metadata right before calling the server so thrown network timeouts preserve it
+      pendingCheckoutAttemptRef.current.set(targetOrder.id, attemptMeta);
+
+      const syncOptions =
+        attemptMeta.terminalId ||
+          attemptMeta.billingSessionId ||
+          attemptMeta.staffMemberId
+          ? {
+            ...(attemptMeta.terminalId ? { terminalId: attemptMeta.terminalId } : {}),
+            ...(attemptMeta.billingSessionId
+              ? { billingSessionId: attemptMeta.billingSessionId }
+              : {}),
+            ...(attemptMeta.staffMemberId
+              ? { staffMemberId: attemptMeta.staffMemberId }
+              : {}),
+          }
+          : undefined;
+
+      // 4. Await authoritative server confirmation via secure checkout RPC
+      const res = await pushOrderToDatabase(
+        candidateOrder,
+        method,
+        candidateOrder.tenderedPaise,
+        candidateOrder.changePaise,
+        undefined,
+        syncOptions
+      );
+
+      if (res.success) {
+        // 4A. Delayed Owner Review branch (original session stopped while order was in flight)
+        if (
+          res.delayedReview ||
+          res.data?.delayed_review === true ||
+          res.data?.status === 'PENDING_OWNER_REVIEW' ||
+          res.data?.review_status === 'PENDING_REVIEW' ||
+          res.data?.review_status === 'REJECTED'
+        ) {
+          addOrderToHistory(candidateOrder);
+          if (
+            res.reviewStatus === 'REJECTED' ||
+            res.data?.review_status === 'REJECTED'
+          ) {
+            const reason =
+              res.rejectionReason ||
+              res.data?.rejection_reason ||
+              'Rejected by owner during delayed offline order review.';
+            markOrderRejectedInHistory(candidateOrder.id, reason);
+            setCloudSyncError(`Order ${candidateOrder.token} rejected by owner: ${reason}`);
+          } else {
+            markOrderPendingOwnerReviewInHistory(candidateOrder.id, res.data);
+            setCloudSyncError(
+              `Order ${candidateOrder.token} awaits owner review because its original billing session was already stopped.`
+            );
+          }
+          setSyncRequiresAuth(false);
+          refreshSyncCounters();
+          if (billingStatusLoaded) {
+            void refreshBillingStatus();
+          }
+          finalizeTicketAndAdvance(targetOrder.id);
+          return;
+        }
+
+        // 4B. Server-confirmed COMPLETED checkout: only NOW save as SYNCED and reset the completed ticket
+        addOrderToHistory(candidateOrder);
+        markOrderSyncedInHistory(candidateOrder.id, res.data);
+        setCloudSyncError(null);
+        setSyncRequiresAuth(false);
+        refreshSyncCounters();
+        if (billingStatusLoaded) {
+          void refreshBillingStatus();
+        }
+        finalizeTicketAndAdvance(targetOrder.id);
+        return;
+      }
+
+      // 5. Server rejection or network failure — preserve cart and keep payment dialog open
+      const rawErr = res.error || 'Failed to confirm order on server.';
+      let kind = classifySyncError(rawErr);
+      if (kind === 'unknown' && typeof navigator !== 'undefined' && navigator.onLine === false) {
+        kind = 'network';
+      }
+
+      if (kind === 'network') {
+        setCheckoutError(formatCheckoutError(rawErr, 'network'));
+        setCloudSyncError(rawErr);
+        setSyncRequiresAuth(false);
+        return;
+      }
+
+      // Server validation or auth rejection — clear attempt metadata so cashier can correct cart & re-submit
+      pendingCheckoutAttemptRef.current.delete(targetOrder.id);
+      const formatted = formatCheckoutError(rawErr, kind);
+      setCheckoutError(formatted);
+      setCloudSyncError(rawErr);
+      setSyncRequiresAuth(kind === 'auth_expired');
+
+      if (formatted.isBillingStopped) {
+        setBillingFeedback({
+          type: 'error',
+          message: formatted.message,
+        });
+        void refreshBillingStatus();
+      }
+
+      if (
+        (formatted.isPriceMismatch || formatted.isAvailabilityIssue) &&
+        (typeof navigator === 'undefined' || navigator.onLine)
+      ) {
+        void refreshCatalog().then((refreshed) => {
+          if (!refreshed || refreshed.items.length === 0) return;
+          const latestOrder = ordersRef.current.find((o) => o.id === targetOrder.id);
+          if (!latestOrder || latestOrder.status !== 'PROCESSING') return;
+          const analysis = analyzeCartCatalogReconciliation(latestOrder, refreshed.items);
+          if (analysis.hasBlockingIssues) {
+            setCatalogReconciliation(analysis);
+          }
+        });
+      }
+    } catch (err: any) {
+      // Transport exception (e.g., lost HTTP response / request timeout after server commit)
+      const rawErr = err?.message || 'Unexpected network error while confirming checkout.';
+      let kind = classifySyncError(rawErr);
+      if (kind === 'unknown') {
+        kind = 'network';
+      }
+
+      if (kind === 'network') {
+        setCheckoutError(formatCheckoutError(rawErr, 'network'));
+        setCloudSyncError(rawErr);
+        setSyncRequiresAuth(false);
+      } else {
+        pendingCheckoutAttemptRef.current.delete(targetOrder.id);
+        setCheckoutError(formatCheckoutError(rawErr, kind));
+        setCloudSyncError(rawErr);
+        setSyncRequiresAuth(kind === 'auth_expired');
+      }
+    } finally {
+      checkoutSubmittingRef.current = false;
+      setIsCheckoutSubmitting(false);
+    }
+  };
+
+  // Explicit offline fallback action — ONLY permitted after a genuine network failure
+  const handleQueueOfflineOrder = (
     method: PaymentMethod,
     tenderedPaise?: number,
     changePaise?: number
   ) => {
-    if (activeOrder.items.length === 0) return;
+    if (checkoutSubmittingRef.current) return;
+    if (checkoutError?.kind !== 'network') return;
 
-    if (!isBillingConfirmedActive) {
-      setBillingFeedback({
-        type: 'error',
-        message: isBillingLoading
-          ? 'Checkout rejected: Billing status is still loading.'
-          : !billingStatusLoaded
-            ? billingStatusError ||
-            'Checkout rejected: Billing session status could not be verified from server.'
-            : 'Checkout rejected: Billing is currently stopped. Start a billing session first.',
-      });
-      setIsPaymentPreviewOpen(false);
-      return;
-    }
+    const targetOrder = ordersRef.current.find((o) => o.id === activeOrder.id) || activeOrder;
+    if (!targetOrder || targetOrder.items.length === 0) return;
 
-    const nowIso = new Date().toISOString();
-    const pendingOrder: PosOrder = {
-      ...completeOrderPayment(activeOrder, method, tenderedPaise, changePaise),
+    const attemptMeta = pendingCheckoutAttemptRef.current.get(targetOrder.id) ?? {
+      completedAt: new Date().toISOString(),
       terminalId: billingStatus?.terminal?.id || null,
       billingSessionId: billingStatus?.active_session?.session_id || null,
       staffMemberId:
@@ -1008,41 +1460,38 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
         selectedCashierObj?.full_name ||
         billingStatus?.active_session?.staff_member_name ||
         null,
-      syncStatus: 'PENDING_SYNC',
-      syncError: null,
-      lastSyncAttemptAt: nowIso,
     };
 
-    // 1. Persist locally with explicit PENDING_SYNC status (never falsely marked SYNCED before server confirmation)
-    addOrderToHistory(pendingOrder);
+    const completedOrder = completeOrderPayment(
+      targetOrder,
+      method,
+      tenderedPaise,
+      changePaise,
+      attemptMeta.completedAt
+    );
+
+    const offlineQueuedOrder: PosOrder = {
+      ...completedOrder,
+      terminalId: attemptMeta.terminalId,
+      billingSessionId: attemptMeta.billingSessionId,
+      staffMemberId: attemptMeta.staffMemberId,
+      staffMemberName: attemptMeta.staffMemberName,
+      syncStatus: 'SYNC_FAILED',
+      syncError: cloudSyncError || 'Queued offline while server connection was unavailable.',
+      syncErrorKind: 'network',
+      syncRequiresAuth: false,
+      lastSyncAttemptAt: new Date().toISOString(),
+    };
+
+    addOrderToHistory(offlineQueuedOrder);
     refreshSyncCounters();
-
-    // 2. Push completed order through authenticated server-side checkout RPC
-    setCloudSyncError(null);
-    void syncSingleOrderToCloud(pendingOrder, method, tenderedPaise, changePaise);
-
-    // 3. Clear from active queue and initialize next order token
-    const nextOrder = createNewPosOrder();
-
-    setOrders((prev) => {
-      const otherOrders = prev.filter((o) => o.id !== activeOrder.id && o.status === 'PROCESSING');
-      return [...otherOrders, nextOrder];
-    });
-
-    setActiveOrderId(nextOrder.id);
-    setIsPaymentPreviewOpen(false);
+    finalizeTicketAndAdvance(targetOrder.id);
   };
-
-  const selectedCashierObj = useMemo(() => {
-    const cashiers = billingStatus?.active_cashiers || [];
-    return cashiers.find((c) => c.id === selectedStaffMemberId) || null;
-  }, [billingStatus, selectedStaffMemberId]);
 
   const headerStaffName = useMemo(() => {
     if (isPinAuthenticatedStaff && authenticatedActor) {
-      return `${authenticatedActor.fullName}${
-        authenticatedActor.employeeCode ? ` (${authenticatedActor.employeeCode})` : ''
-      }`;
+      return `${authenticatedActor.fullName}${authenticatedActor.employeeCode ? ` (${authenticatedActor.employeeCode})` : ''
+        }`;
     }
     if (selectedCashierObj) {
       return `${selectedCashierObj.full_name} (${selectedCashierObj.cashier_code})`;
@@ -1283,8 +1732,14 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
       <PaymentPreviewDialog
         isOpen={isPaymentPreviewOpen}
         order={activeOrder}
-        onClose={() => setIsPaymentPreviewOpen(false)}
+        onClose={handleClosePaymentPreview}
         onConfirmPayment={handleConfirmPayment}
+        isSubmitting={isCheckoutSubmitting}
+        checkoutError={checkoutError}
+        catalogReconciliation={catalogReconciliation}
+        onAcceptPriceChanges={handleAcceptPriceChanges}
+        onRemoveUnavailableItems={handleRemoveUnavailableItems}
+        onQueueOffline={handleQueueOfflineOrder}
       />
 
       <OrderHistoryModal

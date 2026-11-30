@@ -1,6 +1,7 @@
 'use client';
 
 import React from 'react';
+import { useFormStatus } from 'react-dom';
 import Link from 'next/link';
 import { BrandLogo } from '@/components/shared/BrandLogo';
 import { StatusBadge } from '@/components/shared/StatusBadge';
@@ -16,6 +17,7 @@ import {
   Store,
   ExternalLink,
   LogOut,
+  Loader2,
   UserCheck,
   Clock,
 } from 'lucide-react';
@@ -35,6 +37,26 @@ interface OwnerSidebarProps {
   onSelectSection: (sectionId: string) => void;
   userEmail?: string | null;
   ownerName?: string | null;
+}
+
+function OwnerSignOutButton() {
+  const { pending } = useFormStatus();
+  return (
+    <button
+      type="submit"
+      disabled={pending}
+      aria-disabled={pending}
+      aria-label="Sign out of Owner Portal"
+      className="flex items-center justify-center gap-2 w-full px-3.5 py-2 rounded-lg bg-white border border-[#E8E3C3] text-xs font-semibold text-red-600 hover:bg-red-50 hover:border-red-200 transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+    >
+      {pending ? (
+        <Loader2 className="w-3.5 h-3.5 text-red-600 animate-spin" />
+      ) : (
+        <LogOut className="w-3.5 h-3.5 text-red-600" />
+      )}
+      <span>{pending ? 'Signing Out...' : 'Sign Out'}</span>
+    </button>
+  );
 }
 
 export function OwnerSidebar({
@@ -117,6 +139,7 @@ export function OwnerSidebar({
         {/* Switch to Staff Terminal */}
         <Link
           href="/staff"
+          prefetch={false}
           className="flex items-center justify-between w-full px-3.5 py-2 rounded-lg bg-white border border-[#E8E3C3] text-xs font-semibold text-[#222222] hover:bg-[#FAF8E8] transition-colors"
         >
           <span className="flex items-center gap-2">
@@ -128,14 +151,7 @@ export function OwnerSidebar({
 
         {/* Sign Out Button */}
         <form action={logoutOwnerAction}>
-          <button
-            type="submit"
-            aria-label="Sign out of Owner Portal"
-            className="flex items-center justify-center gap-2 w-full px-3.5 py-2 rounded-lg bg-white border border-[#E8E3C3] text-xs font-semibold text-red-600 hover:bg-red-50 hover:border-red-200 transition-colors cursor-pointer"
-          >
-            <LogOut className="w-3.5 h-3.5 text-red-600" />
-            <span>Sign Out</span>
-          </button>
+          <OwnerSignOutButton />
         </form>
 
         <div className="px-1 text-[10px] text-[#777777] leading-tight text-center">

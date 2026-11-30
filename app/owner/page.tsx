@@ -17,6 +17,7 @@ async function OwnerPortalContent() {
 
   return (
     <OwnerPortalClient
+      key={user.id}
       user={{ id: user.id, email: user.email }}
       profile={profile}
     />
