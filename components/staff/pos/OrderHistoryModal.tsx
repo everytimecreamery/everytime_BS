@@ -192,7 +192,10 @@ export function OrderHistoryModal({ isOpen, onClose, onRetryOrderSync }: OrderHi
             onBack={() => setSelectedOrder(null)}
             onClose={handleClose}
             onRetrySync={
-              onRetryOrderSync && selectedOrder.syncStatus !== 'SYNCED'
+              onRetryOrderSync &&
+                selectedOrder.syncStatus !== 'SYNCED' &&
+                selectedOrder.syncStatus !== 'PENDING_OWNER_REVIEW' &&
+                selectedOrder.syncStatus !== 'REJECTED'
                 ? () => handleRetrySync(selectedOrder.id)
                 : undefined
             }
@@ -329,11 +332,10 @@ export function OrderHistoryModal({ isOpen, onClose, onRetryOrderSync }: OrderHi
                     key={df.id}
                     type="button"
                     onClick={() => setDateFilter(df.id)}
-                    className={`px-3 py-1 rounded-lg font-bold text-xs shrink-0 transition-all cursor-pointer ${
-                      dateFilter === df.id
-                        ? 'bg-[#C43C1E] text-white shadow-xs'
-                        : 'bg-[#FAF8E8] text-[#777777] hover:bg-[#E8E3C3] hover:text-[#222222]'
-                    }`}
+                    className={`px-3 py-1 rounded-lg font-bold text-xs shrink-0 transition-all cursor-pointer ${dateFilter === df.id
+                      ? 'bg-[#C43C1E] text-white shadow-xs'
+                      : 'bg-[#FAF8E8] text-[#777777] hover:bg-[#E8E3C3] hover:text-[#222222]'
+                      }`}
                   >
                     {df.label}
                   </button>
@@ -357,86 +359,101 @@ export function OrderHistoryModal({ isOpen, onClose, onRetryOrderSync }: OrderHi
                 filteredOrders.map((order) => {
                   const isSynced = order.syncStatus === 'SYNCED';
                   const isPending = order.syncStatus === 'PENDING_SYNC';
-                  const isFailed = order.syncStatus === 'SYNC_FAILED' || order.syncStatus === 'LOCAL_ONLY' || !order.syncStatus;
+                  const isPendingReview = order.syncStatus === 'PENDING_OWNER_REVIEW';
+                  const isRejected = order.syncStatus === 'REJECTED';
+                  const isFailed =
+                    order.syncStatus === 'SYNC_FAILED' ||
+                    order.syncStatus === 'LOCAL_ONLY' ||
+                    !order.syncStatus;
 
                   return (
-                  <div
-                    key={order.id}
-                    className="w-full rounded-xl border border-[#E8E3C3] bg-white hover:bg-[#FAF8E8]/40 hover:border-[#C43C1E]/40 transition-all flex items-center justify-between gap-2 shadow-2xs group pr-2"
-                  >
-                  <button
-                    type="button"
-                    aria-label={`View receipt for order ${order.token}`}
-                    onClick={() => setSelectedOrder(order)}
-                    className="flex-1 text-left p-3.5 flex items-center justify-between gap-3 cursor-pointer"
-                  >
-                    <div className="flex items-center gap-3">
-                      <div className="w-10 h-10 rounded-xl bg-[#FAF8E8] border border-[#E8E3C3] flex items-center justify-center text-[#C43C1E] font-black text-xs shrink-0">
-                        {order.token}
-                      </div>
-
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <span className="font-bold text-xs text-[#222222]">
-                            {order.totalQuantity} {order.totalQuantity === 1 ? 'item' : 'items'}
-                          </span>
-                          <span className="text-[10px] text-[#777777]">
-                            {formatOrderDate(order.completedAt)} • {formatOrderTime(order.completedAt)}
-                          </span>
-                        </div>
-
-                        <div className="text-[11px] text-[#777777] truncate max-w-xs sm:max-w-md mt-0.5">
-                          {order.items.map((it) => `${it.quantity}x ${it.productName}`).join(', ')}
-                        </div>
-                        {order.syncError && !isSynced && (
-                          <div className="text-[10px] text-red-700 truncate max-w-xs sm:max-w-md mt-0.5">
-                            {order.syncError}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-3 shrink-0">
-                      {isSynced ? (
-                        <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full flex items-center gap-1">
-                          <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                          <span className="hidden sm:inline">Database</span>
-                        </span>
-                      ) : isPending ? (
-                        <span className="text-[10px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full flex items-center gap-1">
-                          <Clock className="w-3 h-3 text-amber-600" />
-                          <span>Pending Sync</span>
-                        </span>
-                      ) : (
-                        <span className="text-[10px] font-bold text-red-700 bg-red-50 border border-red-200 px-2 py-0.5 rounded-full flex items-center gap-1">
-                          <AlertCircle className="w-3 h-3 text-red-600" />
-                          <span>{order.syncStatus === 'SYNC_FAILED' ? 'Sync Failed' : 'Local Only'}</span>
-                        </span>
-                      )}
-
-                      <div className="text-right">
-                        <div className="text-sm font-black text-[#222222] tabular-nums">
-                          {formatPaise(order.totalPaise)}
-                        </div>
-                        <div className="text-[10px] font-bold text-[#777777] uppercase">
-                          {order.paymentMethod}
-                        </div>
-                      </div>
-
-                      <ChevronRight className="w-4 h-4 text-[#777777] group-hover:text-[#C43C1E] transition-colors" />
-                    </div>
-                  </button>
-                  {isFailed && onRetryOrderSync && (
-                    <button
-                      type="button"
-                      disabled={retryingOrderId === order.id}
-                      onClick={(e) => void handleRetrySync(order.id, e)}
-                      className="px-2.5 py-1.5 rounded-lg bg-[#C43C1E] text-white text-[10.5px] font-bold shrink-0 cursor-pointer disabled:opacity-50"
+                    <div
+                      key={order.id}
+                      className="w-full rounded-xl border border-[#E8E3C3] bg-white hover:bg-[#FAF8E8]/40 hover:border-[#C43C1E]/40 transition-all flex items-center justify-between gap-2 shadow-2xs group pr-2"
                     >
-                      {retryingOrderId === order.id ? 'Syncing...' : 'Retry Sync'}
-                    </button>
-                  )}
-                  </div>
+                      <button
+                        type="button"
+                        aria-label={`View receipt for order ${order.token}`}
+                        onClick={() => setSelectedOrder(order)}
+                        className="flex-1 text-left p-3.5 flex items-center justify-between gap-3 cursor-pointer"
+                      >
+                        <div className="flex items-center gap-3">
+                          <div className="w-10 h-10 rounded-xl bg-[#FAF8E8] border border-[#E8E3C3] flex items-center justify-center text-[#C43C1E] font-black text-xs shrink-0">
+                            {order.token}
+                          </div>
+
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span className="font-bold text-xs text-[#222222]">
+                                {order.totalQuantity} {order.totalQuantity === 1 ? 'item' : 'items'}
+                              </span>
+                              <span className="text-[10px] text-[#777777]">
+                                {formatOrderDate(order.completedAt)} • {formatOrderTime(order.completedAt)}
+                              </span>
+                            </div>
+
+                            <div className="text-[11px] text-[#777777] truncate max-w-xs sm:max-w-md mt-0.5">
+                              {order.items.map((it) => `${it.quantity}x ${it.productName}`).join(', ')}
+                            </div>
+                            {order.syncError && !isSynced && (
+                              <div className={`text-[10px] truncate max-w-xs sm:max-w-md mt-0.5 ${isPendingReview ? 'text-amber-800 font-semibold' : 'text-red-700'}`}>
+                                {order.syncError}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-3 shrink-0">
+                          {isSynced ? (
+                            <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full flex items-center gap-1">
+                              <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                              <span className="hidden sm:inline">Database</span>
+                            </span>
+                          ) : isPendingReview ? (
+                            <span className="text-[10px] font-bold text-amber-900 bg-amber-100 border border-amber-300 px-2 py-0.5 rounded-full flex items-center gap-1">
+                              <Clock className="w-3 h-3 text-amber-700" />
+                              <span>Awaiting Owner Review</span>
+                            </span>
+                          ) : isRejected ? (
+                            <span className="text-[10px] font-bold text-red-900 bg-red-100 border border-red-300 px-2 py-0.5 rounded-full flex items-center gap-1">
+                              <AlertCircle className="w-3 h-3 text-red-700" />
+                              <span>Owner Rejected</span>
+                            </span>
+                          ) : isPending ? (
+                            <span className="text-[10px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full flex items-center gap-1">
+                              <Clock className="w-3 h-3 text-amber-600" />
+                              <span>Pending Sync</span>
+                            </span>
+                          ) : (
+                            <span className="text-[10px] font-bold text-red-700 bg-red-50 border border-red-200 px-2 py-0.5 rounded-full flex items-center gap-1">
+                              <AlertCircle className="w-3 h-3 text-red-600" />
+                              <span>{order.syncStatus === 'SYNC_FAILED' ? 'Sync Failed' : 'Local Only'}</span>
+                            </span>
+                          )}
+
+                          <div className="text-right">
+                            <div className="text-sm font-black text-[#222222] tabular-nums">
+                              {formatPaise(order.totalPaise)}
+                            </div>
+                            <div className="text-[10px] font-bold text-[#777777] uppercase">
+                              {order.paymentMethod}
+                            </div>
+                          </div>
+
+                          <ChevronRight className="w-4 h-4 text-[#777777] group-hover:text-[#C43C1E] transition-colors" />
+                        </div>
+                      </button>
+                      {isFailed && onRetryOrderSync && (
+                        <button
+                          type="button"
+                          disabled={retryingOrderId === order.id}
+                          onClick={(e) => void handleRetrySync(order.id, e)}
+                          className="px-2.5 py-1.5 rounded-lg bg-[#C43C1E] text-white text-[10.5px] font-bold shrink-0 cursor-pointer disabled:opacity-50"
+                        >
+                          {retryingOrderId === order.id ? 'Syncing...' : 'Retry Sync'}
+                        </button>
+                      )}
+                    </div>
                   );
                 })
               )}

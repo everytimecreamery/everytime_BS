@@ -1,7 +1,13 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { OwnerLoginForm } from '@/app/owner/login/OwnerLoginForm';
+
+const mockLoginOwnerAction = vi.fn();
+vi.mock('@/app/owner/login/actions', () => ({
+  loginOwnerAction: (...args: unknown[]) => mockLoginOwnerAction(...args),
+  loginStaffPinAction: vi.fn(),
+}));
 
 // Mock next/navigation
 const mockPush = vi.fn();
@@ -107,5 +113,36 @@ describe('OwnerLoginForm UI Component Tests', () => {
 
     const staffLink = screen.getByRole('link', { name: /Staff Member\? Go to Counter POS/i });
     expect(staffLink).toHaveAttribute('href', '/staff');
+  });
+
+  it('8. Submits only email and password and redirects to /owner on successful authentication', async () => {
+    mockLoginOwnerAction.mockResolvedValueOnce({ success: true });
+
+    render(<OwnerLoginForm />);
+
+    fireEvent.change(screen.getByLabelText(/Owner Email Address/i), {
+      target: { value: 'jaasir.mohamed05@gmail.com' },
+    });
+    fireEvent.change(screen.getByLabelText(/^Password/i), {
+      target: { value: 'ValidOwnerPass123!' },
+    });
+
+    fireEvent.submit(screen.getByRole('form', { name: /Owner Login Form/i }));
+
+    await waitFor(() => {
+      expect(mockLoginOwnerAction).toHaveBeenCalledTimes(1);
+    });
+
+    const submittedFormData = mockLoginOwnerAction.mock.calls[0][1] as FormData;
+    expect(Array.from(submittedFormData.keys()).sort()).toEqual(['email', 'password']);
+    expect(submittedFormData.get('email')).toBe('jaasir.mohamed05@gmail.com');
+
+    await waitFor(() => {
+      expect(screen.getByRole('status')).toHaveTextContent(
+        /Credentials verified! Loading Owner Portal/i
+      );
+      expect(mockPush).toHaveBeenCalledWith('/owner');
+      expect(mockRefresh).toHaveBeenCalled();
+    });
   });
 });

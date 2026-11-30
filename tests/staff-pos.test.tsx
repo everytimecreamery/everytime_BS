@@ -1,6 +1,59 @@
 import React from 'react';
-import { describe, it, expect, beforeEach } from 'vitest';
-import { render, screen, fireEvent, within } from '@testing-library/react';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { render, screen, fireEvent, within, waitFor } from '@testing-library/react';
+
+vi.mock('@/app/actions/billing-sessions', () => ({
+  getCurrentBillingSessionAction: vi.fn(async () => ({
+    success: true,
+    data: {
+      server_now: '2026-11-28T12:00:00.000Z',
+      store: {
+        id: '00000000-0000-0000-0000-000000000001',
+        name: 'Everytime Creamery',
+      },
+      terminal: {
+        id: '00000000-0000-0000-0000-000000000002',
+        store_id: '00000000-0000-0000-0000-000000000001',
+        terminal_number: '01',
+        device_name: 'Counter Terminal #01',
+      },
+      actor: {
+        id: '22222222-2222-2222-2222-222222222222',
+        full_name: 'Rohan Sharma',
+        role: 'staff',
+        cashier_code: 'ROHAN-01',
+      },
+      active: true,
+      active_session: {
+        session_id: '55555555-5555-5555-5555-555555555551',
+        store_id: '00000000-0000-0000-0000-000000000001',
+        terminal_id: '00000000-0000-0000-0000-000000000002',
+        staff_member_id: '44444444-4444-4444-4444-444444444441',
+        staff_member_name: 'Rohan Sharma',
+        cashier_code: 'ROHAN-01',
+        started_at: '2026-11-28T11:00:00.000Z',
+        started_by: '22222222-2222-2222-2222-222222222222',
+        started_by_name: 'Rohan Sharma',
+        status: 'ACTIVE',
+        order_count: 0,
+        sales_total_paise: 0,
+      },
+      previous_session: null,
+      active_cashiers: [
+        {
+          id: '44444444-4444-4444-4444-444444444441',
+          full_name: 'Rohan Sharma',
+          cashier_code: 'ROHAN-01',
+          store_id: '00000000-0000-0000-0000-000000000001',
+          is_active: true,
+        },
+      ],
+    },
+  })),
+  startBillingSessionAction: vi.fn(),
+  stopBillingSessionAction: vi.fn(),
+}));
+
 import { StaffPOS } from '@/components/staff/StaffPOS';
 import { resetSessionTokenCounter } from '@/lib/pos/order';
 
@@ -252,8 +305,12 @@ import { resetSessionTokenCounter } from '@/lib/pos/order';
         expect(within(cart).getByText(/Discount \(10% applied\)/i)).toBeInTheDocument();
       });
 
-        it('11. Payment preview displays breakdown, method selection, and complete order completes order (Phase 1.1)', () => {
+        it('11. Payment preview displays breakdown, method selection, and complete order completes order (Phase 1.1)', async () => {
           render(<StaffPOS />);
+
+          await waitFor(() => {
+            expect(screen.getByText('BILLING ON')).toBeInTheDocument();
+          });
 
           // Add Oreo Sundae (₹149)
           fireEvent.click(screen.getByRole('button', { name: /Sundaes/i }));
@@ -347,8 +404,12 @@ import { resetSessionTokenCounter } from '@/lib/pos/order';
           expect(within(cart).queryByText('Classic Vanilla')).not.toBeInTheDocument();
         });
 
-        it('13. Order status lifecycle and per-order payment isolation', () => {
+        it('13. Order status lifecycle and per-order payment isolation', async () => {
           render(<StaffPOS />);
+
+          await waitFor(() => {
+            expect(screen.getByText('BILLING ON')).toBeInTheDocument();
+          });
 
           // Order #001: Add Classic Vanilla (85ml direct add)
           fireEvent.click(screen.getByRole('button', { name: /Gelato/i }));

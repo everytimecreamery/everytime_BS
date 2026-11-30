@@ -1,4 +1,5 @@
 import React, { Suspense } from 'react';
+import { connection } from 'next/server';
 import { requireOwner } from '@/lib/auth/rbac';
 import { OwnerPortalClient } from '@/components/owner/OwnerPortalClient';
 
@@ -8,6 +9,7 @@ export const metadata = {
 };
 
 async function OwnerPortalContent() {
+  await connection();
   const { user, profile } = await requireOwner({
     redirectUrl: '/owner/login',
     unauthorizedRedirectUrl: '/owner/login?error=unauthorized',

@@ -12,6 +12,7 @@
 
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { supabase } from '@/lib/supabase/client';
+import { getStaffMenuCatalogAction } from '@/app/actions/catalog';
 import {
   CategoryId,
   MenuItem,
@@ -345,23 +346,43 @@ export async function fetchCatalogFromSupabase(): Promise<{
   items: MenuItem[];
 } | null> {
   try {
-    // 1. Fetch categories
-    const { data: dbCategories, error: catErr } = await supabase
-      .from('categories')
-      .select('*')
-      .eq('is_archived', false)
-      .order('sort_order', { ascending: true });
+    let dbCategories: any[] | null = null;
+    let dbItems: any[] | null = null;
 
-    if (catErr) throw catErr;
+    if (typeof getStaffMenuCatalogAction === 'function') {
+      try {
+        const actionRes = await getStaffMenuCatalogAction();
+        if (actionRes?.success && actionRes.data) {
+          dbCategories = actionRes.data.categories;
+          dbItems = actionRes.data.items;
+        }
+      } catch {
+        // Fallback to direct client query in unit tests or non-request contexts
+      }
+    }
 
-    // 2. Fetch items with variants
-    const { data: dbItems, error: itemsErr } = await supabase
-      .from('menu_items')
-      .select('*, menu_variants(*)')
-      .eq('is_archived', false)
-      .order('name', { ascending: true });
+    if (!dbCategories || !dbItems) {
+      // 1. Fetch categories
+      const { data: fetchedCategories, error: catErr } = await supabase
+        .from('categories')
+        .select('*')
+        .eq('is_archived', false)
+        .order('sort_order', { ascending: true });
 
-    if (itemsErr) throw itemsErr;
+      if (catErr) throw catErr;
+
+      // 2. Fetch items with variants
+      const { data: fetchedItems, error: itemsErr } = await supabase
+        .from('menu_items')
+        .select('*, menu_variants(*)')
+        .eq('is_archived', false)
+        .order('name', { ascending: true });
+
+      if (itemsErr) throw itemsErr;
+
+      dbCategories = fetchedCategories || [];
+      dbItems = fetchedItems || [];
+    }
 
     const categories: MenuCategory[] = (dbCategories || []).map((c: any) => ({
       id: c.id as CategoryId,

@@ -14,8 +14,6 @@ import {
   Calendar,
   Clock,
   Printer,
-  Pencil,
-  History,
   AlertCircle,
 } from 'lucide-react';
 import { BrandLogo } from '@/components/shared/BrandLogo';
@@ -57,8 +55,7 @@ export function OrderReceiptView({
 }: OrderReceiptViewProps) {
   const { dateStr, timeStr } = formatFullDateTime(order.completedAt || order.createdAt);
   const paymentDiff = calculatePaymentDifference(order);
-  const hasBeenModified =
-    (order.modifications && order.modifications.length > 0) || paymentDiff.differencePaise !== 0;
+  const hasPaymentDiscrepancy = paymentDiff.differencePaise !== 0;
 
   const paymentIcon = {
     CASH: <Banknote className="w-3.5 h-3.5" />,
@@ -129,6 +126,29 @@ export function OrderReceiptView({
                 <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
                 <span>ORDER CONFIRMED & PAID</span>
               </span>
+            ) : order.syncStatus === 'PENDING_OWNER_REVIEW' ? (
+              <div className="flex flex-col items-center gap-1.5">
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-xs font-black tracking-wide uppercase">
+                  <Clock className="w-3.5 h-3.5 text-amber-700" />
+                  <span>DELAYED SYNC — AWAITING OWNER REVIEW</span>
+                </span>
+                <p className="text-[11px] text-amber-900 font-medium max-w-md">
+                  {order.syncError ||
+                    'Original billing session was already stopped when this order synchronized. Requires explicit Owner approval before finalizing.'}
+                </p>
+              </div>
+            ) : order.syncStatus === 'REJECTED' ? (
+              <div className="flex flex-col items-center gap-1.5">
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-red-100 text-red-900 border border-red-300 text-xs font-black tracking-wide uppercase">
+                  <AlertCircle className="w-3.5 h-3.5 text-red-700" />
+                  <span>DELAYED ORDER REJECTED BY OWNER</span>
+                </span>
+                <p className="text-[11px] text-red-800 font-semibold max-w-md">
+                  {order.rejectionReason
+                    ? `Rejection reason: ${order.rejectionReason}`
+                    : order.syncError || 'Excluded from finalized sales.'}
+                </p>
+              </div>
             ) : order.syncStatus === 'PENDING_SYNC' ? (
               <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-50 text-amber-800 border border-amber-200 text-xs font-black tracking-wide uppercase">
                 <Clock className="w-3.5 h-3.5 text-amber-600" />
@@ -266,122 +286,53 @@ export function OrderReceiptView({
           )}
         </div>
 
-        {/* Payment Difference Reconciliation Banner */}
-        {hasBeenModified && (
+        {/* Payment Discrepancy Reporting Banner (No Refunds Workflow) */}
+        {hasPaymentDiscrepancy && (
           <div
-            aria-label="Payment Reconciliation"
+            aria-label="Payment Discrepancy Notice"
             className="p-3.5 rounded-xl border border-amber-200 bg-amber-50/80 text-xs space-y-2"
           >
             <div className="flex items-center gap-1.5 font-bold text-amber-950">
               <AlertCircle className="w-4 h-4 text-amber-700 shrink-0" />
-              <span>Payment Reconciliation</span>
+              <span>Payment Discrepancy Notice</span>
             </div>
             <div className="grid grid-cols-2 gap-2 text-[11.5px]">
               <div>
-                <span className="text-[#777777] block">Original Amount Paid:</span>
+                <span className="text-[#777777] block">Recorded Payment Amount:</span>
                 <span className="font-bold text-[#222222] tabular-nums">
                   {formatPaise(paymentDiff.originalTotalPaise)}
                 </span>
               </div>
               <div className="text-right">
-                <span className="text-[#777777] block">Updated Order Total:</span>
+                <span className="text-[#777777] block">Authoritative Order Total:</span>
                 <span className="font-bold text-[#222222] tabular-nums">
                   {formatPaise(paymentDiff.currentTotalPaise)}
                 </span>
               </div>
             </div>
             <div className="pt-2 border-t border-amber-200/80 flex items-center justify-between text-xs font-black">
-              <span>Difference:</span>
+              <span>Discrepancy:</span>
               <span
                 className={
                   paymentDiff.differencePaise > 0
                     ? 'text-[#C43C1E]'
-                    : paymentDiff.differencePaise < 0
-                    ? 'text-blue-700'
-                    : 'text-emerald-700'
+                    : 'text-amber-900'
                 }
               >
                 {paymentDiff.differencePaise > 0
-                  ? `+${formatPaise(paymentDiff.differencePaise)} (Additional Amount Due)`
-                  : paymentDiff.differencePaise < 0
-                  ? `-${formatPaise(Math.abs(paymentDiff.differencePaise))} (Amount Requiring Refund)`
-                  : `₹0.00 (No Price Difference)`}
+                  ? `+${formatPaise(paymentDiff.differencePaise)} (Underpaid Discrepancy)`
+                  : `-${formatPaise(Math.abs(paymentDiff.differencePaise))} (Overpayment Discrepancy)`}
               </span>
             </div>
             <p className="text-[10px] text-amber-900/80 italic pt-0.5">
-              Original payment method ({order.paymentMethod || 'CASH'}) and initial transaction record remain preserved.
+              Completed orders are immutable and no refunds are permitted. Original payment method ({order.paymentMethod || 'CASH'}) and transaction record remain preserved.
             </p>
-          </div>
-        )}
-
-        {/* Modification History / Audit Trail Section */}
-        {order.modifications && order.modifications.length > 0 && (
-          <div
-            aria-label="Modification History"
-            className="p-3.5 bg-[#FAF8E8]/90 rounded-xl border border-[#E8E3C3] space-y-2.5 text-xs"
-          >
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-1.5 font-bold text-[#222222]">
-                <History className="w-3.5 h-3.5 text-[#C43C1E]" />
-                <span>Modification History ({order.modifications.length})</span>
-              </div>
-              <span className="text-[9.5px] font-black px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 uppercase">
-                {order.modifications.length} {order.modifications.length === 1 ? 'Edit' : 'Edits'}
-              </span>
-            </div>
-
-            <div className="space-y-2">
-              {order.modifications.map((mod, index) => {
-                const { dateStr: modDate, timeStr: modTime } = formatFullDateTime(mod.modifiedAt);
-                return (
-                  <div
-                    key={mod.id || index}
-                    className="p-2.5 bg-white rounded-lg border border-[#E8E3C3] text-[11px] space-y-1"
-                  >
-                    <div className="flex justify-between items-center font-bold">
-                      <span className="text-[#222222]">Modification #{index + 1}</span>
-                      <span className="text-[#777777] font-semibold text-[10.5px]">
-                        {modDate} · {modTime}
-                      </span>
-                    </div>
-                    <div className="flex justify-between text-[#777777]">
-                      <span>
-                        Previous: <span className="line-through">{formatPaise(mod.previousTotalPaise)}</span>
-                      </span>
-                      <span>
-                        Updated: <span className="font-bold text-[#222222]">{formatPaise(mod.newTotalPaise)}</span>
-                      </span>
-                    </div>
-                    <div className="flex justify-between text-[10.5px] pt-0.5 border-t border-[#FAF8E8]">
-                      <span>Difference:</span>
-                      <span
-                        className={
-                          mod.differencePaise > 0
-                            ? 'font-bold text-[#C43C1E]'
-                            : mod.differencePaise < 0
-                            ? 'font-bold text-blue-700'
-                            : 'font-bold text-emerald-700'
-                        }
-                      >
-                        {mod.differencePaise > 0
-                          ? `+${formatPaise(mod.differencePaise)} (Due)`
-                          : mod.differencePaise < 0
-                          ? `-${formatPaise(Math.abs(mod.differencePaise))} (Refund)`
-                          : '₹0.00'}
-                      </span>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
           </div>
         )}
 
         {/* Read-Only Notice */}
         <div className="text-center text-[10.5px] text-[#777777] italic pb-2">
-          {hasBeenModified
-            ? 'Historical transaction audit trail is permanently maintained.'
-            : 'Historical records are permanently locked and immutable.'}
+          Historical records are permanently locked and immutable. No refunds are permitted.
         </div>
       </div>
     </div>

@@ -5,7 +5,8 @@ import Link from 'next/link';
 import { BrandLogo } from '@/components/shared/BrandLogo';
 import { StatusBadge } from '@/components/shared/StatusBadge';
 import { OrderStatus } from '@/lib/pos/order';
-import { Plus, ArrowLeftRight, History } from 'lucide-react';
+import { logoutStaffAction } from '@/app/owner/login/actions';
+import { Plus, ArrowLeftRight, History, LogOut } from 'lucide-react';
 
 interface PosHeaderProps {
   activeOrderToken: string;
@@ -13,6 +14,7 @@ interface PosHeaderProps {
   onNewOrder: () => void;
   onOpenOrderHistory?: () => void;
   staffName?: string;
+  terminalNumber?: string;
 }
 
 export function PosHeader({
@@ -20,7 +22,8 @@ export function PosHeader({
   activeOrderStatus,
   onNewOrder,
   onOpenOrderHistory,
-  staffName = 'Alex M.',
+  staffName = 'Counter Staff',
+  terminalNumber = '01',
 }: PosHeaderProps) {
   // Status visual badge styling (Only Processing and Completed)
   const statusConfig = {
@@ -49,7 +52,7 @@ export function PosHeader({
               <div className="hidden lg:flex items-center gap-2">
                 <StatusBadge label="Staff Counter Terminal" variant="brand" />
                 <span className="text-xs text-[#777777] font-semibold">
-                  Terminal #01 · {staffName}
+                  Terminal #{terminalNumber} · {staffName}
                 </span>
               </div>
           </div>
@@ -107,6 +110,18 @@ export function PosHeader({
                   <ArrowLeftRight className="w-3.5 h-3.5 text-[#777777]" />
                   <span className="hidden xl:inline">Portals</span>
                 </Link>
+
+                <form action={logoutStaffAction}>
+                  <button
+                    type="submit"
+                    aria-label="Sign out of Staff POS"
+                    title="Sign Out"
+                    className="h-9 px-2.5 rounded-xl bg-white hover:bg-red-50 border border-[#E8E3C3] hover:border-red-200 text-red-700 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500 shrink-0"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span className="hidden xl:inline">Sign Out</span>
+                  </button>
+                </form>
               </div>
             </header>
             );

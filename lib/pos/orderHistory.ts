@@ -9,23 +9,12 @@
 
 import {
   PosOrder,
-  OrderModification,
   OriginalPaymentInfo,
   OrderSyncErrorKind,
-  recalculateOrderTotals,
 } from './order';
 import { formatTerminalToken } from '@/lib/utils';
-import {
-  POSCartItem,
-  AddItemToCartInput,
-  generatePOSCartLineId,
-} from './cart';
-import {
-  DiscountConfig,
-  calculateLineTotalPaise,
-} from './calculations';
 
-export type { OrderModification, OriginalPaymentInfo };
+export type { OriginalPaymentInfo };
 
 export const ORDER_HISTORY_STORAGE_KEY = 'everytime_creamery_order_history_v1';
 
@@ -170,6 +159,8 @@ export function markOrderSyncedInHistory(
       totalPaise,
       totalPayablePaise: totalPaise,
       syncStatus: 'SYNCED' as const,
+      delayedReviewStatus: undefined,
+      rejectionReason: null,
       syncError: null,
       syncErrorKind: undefined,
       syncRequiresAuth: false,
@@ -182,8 +173,97 @@ export function markOrderSyncedInHistory(
 }
 
 /**
+ * Updates a locally stored order to PENDING_OWNER_REVIEW when the server confirms
+ * that the order's original billing session was already STOPPED and queued the order
+ * for explicit owner review. Never falsely marks the order as SYNCED.
+ */
+export function markOrderPendingOwnerReviewInHistory(
+  orderId: string,
+  serverData?: {
+    billing_session_id?: string | null;
+    terminal_id?: string | null;
+    staff_member_id?: string | null;
+    server_received_at?: string | null;
+    subtotal_paise?: number;
+    discount_paise?: number;
+    tax_paise?: number;
+    cgst_paise?: number;
+    sgst_paise?: number;
+    total_paise?: number;
+  }
+): PosOrder[] {
+  const current = loadOrderHistory();
+  const now = new Date().toISOString();
+  const updated = current.map((o) => {
+    if (o.id !== orderId || o.syncStatus === 'SYNCED') return o;
+    const totalPaise =
+      typeof serverData?.total_paise === 'number' ? serverData.total_paise : o.totalPaise;
+    return {
+      ...o,
+      billingSessionId: serverData?.billing_session_id ?? o.billingSessionId,
+      terminalId: serverData?.terminal_id ?? o.terminalId,
+      staffMemberId: serverData?.staff_member_id ?? o.staffMemberId,
+      subtotalPaise:
+        typeof serverData?.subtotal_paise === 'number'
+          ? serverData.subtotal_paise
+          : o.subtotalPaise,
+      discountPaise:
+        typeof serverData?.discount_paise === 'number'
+          ? serverData.discount_paise
+          : o.discountPaise,
+      taxPreviewPaise:
+        typeof serverData?.tax_paise === 'number' ? serverData.tax_paise : o.taxPreviewPaise,
+      cgstPaise:
+        typeof serverData?.cgst_paise === 'number' ? serverData.cgst_paise : o.cgstPaise,
+      sgstPaise:
+        typeof serverData?.sgst_paise === 'number' ? serverData.sgst_paise : o.sgstPaise,
+      totalPaise,
+      totalPayablePaise: totalPaise,
+      syncStatus: 'PENDING_OWNER_REVIEW' as const,
+      delayedReviewStatus: 'PENDING_REVIEW' as const,
+      syncError:
+        'Awaiting Owner Review: Original billing session was already stopped when this offline order synchronized.',
+      syncErrorKind: 'delayed_review' as const,
+      syncRequiresAuth: false,
+      lastSyncAttemptAt: serverData?.server_received_at || now,
+    };
+  });
+  saveOrderHistory(updated);
+  return updated;
+}
+
+/**
+ * Updates a locally stored order to REJECTED when an owner explicitly rejects
+ * a delayed offline order. Prevents automatic retries while preserving the local record.
+ */
+export function markOrderRejectedInHistory(
+  orderId: string,
+  rejectionReason?: string | null
+): PosOrder[] {
+  const current = loadOrderHistory();
+  const now = new Date().toISOString();
+  const reasonText =
+    rejectionReason?.trim() || 'Rejected by owner during delayed offline order review.';
+  const updated = current.map((o) => {
+    if (o.id !== orderId || o.syncStatus === 'SYNCED') return o;
+    return {
+      ...o,
+      syncStatus: 'REJECTED' as const,
+      delayedReviewStatus: 'REJECTED' as const,
+      rejectionReason: reasonText,
+      syncError: `Owner Rejected: ${reasonText}`,
+      syncErrorKind: 'rejected' as const,
+      syncRequiresAuth: false,
+      lastSyncAttemptAt: now,
+    };
+  });
+  saveOrderHistory(updated);
+  return updated;
+}
+
+/**
  * Records a cloud synchronization failure on a local order without downgrading
- * any order already confirmed in the database.
+ * any order already confirmed in the database or already queued/decided in owner review.
  */
 export function markOrderSyncFailedInHistory(
   orderId: string,
@@ -193,7 +273,13 @@ export function markOrderSyncFailedInHistory(
   const current = loadOrderHistory();
   const now = new Date().toISOString();
   const updated = current.map((o) => {
-    if (o.id !== orderId || o.syncStatus === 'SYNCED') return o;
+    if (
+      o.id !== orderId ||
+      o.syncStatus === 'SYNCED' ||
+      o.syncStatus === 'REJECTED'
+    ) {
+      return o;
+    }
     return {
       ...o,
       syncStatus: 'SYNC_FAILED' as const,
@@ -264,23 +350,24 @@ export function clearOrderHistory(): void {
 }
 
 /**
- * Calculates the difference between an order's current total and its original paid total.
+ * Calculates any payment discrepancy between an order's authoritative total and its recorded payment total.
+ * Note: Refunds and post-completion order edits are strictly prohibited by business rules.
  */
 export function calculatePaymentDifference(order: PosOrder): {
   originalTotalPaise: number;
   currentTotalPaise: number;
   differencePaise: number;
-  status: 'due' | 'refund' | 'exact';
+  status: 'due' | 'overpaid' | 'exact';
 } {
   const originalTotalPaise = order.originalPayment?.totalPaise ?? order.totalPaise;
   const currentTotalPaise = order.totalPaise;
   const differencePaise = currentTotalPaise - originalTotalPaise;
 
-  let status: 'due' | 'refund' | 'exact' = 'exact';
+  let status: 'due' | 'overpaid' | 'exact' = 'exact';
   if (differencePaise > 0) {
     status = 'due';
   } else if (differencePaise < 0) {
-    status = 'refund';
+    status = 'overpaid';
   }
 
   return {
@@ -289,193 +376,6 @@ export function calculatePaymentDifference(order: PosOrder): {
     differencePaise,
     status,
   };
-}
-
-/**
- * Adds an item to a draft historical order and recalculates totals.
- */
-export function addItemToHistoricalOrder(
-  order: PosOrder,
-  input: AddItemToCartInput
-): PosOrder {
-  const quantityToAdd = Math.max(1, input.quantity ?? 1);
-  const lineId = generatePOSCartLineId(input.productId, input.variantId, input.addOnId);
-
-  const existingIndex = order.items.findIndex((item) => item.lineId === lineId);
-  let updatedItems: POSCartItem[];
-
-  if (existingIndex >= 0) {
-    const existing = order.items[existingIndex];
-    const newQuantity = existing.quantity + quantityToAdd;
-    updatedItems = [
-      ...order.items.slice(0, existingIndex),
-      {
-        ...existing,
-        quantity: newQuantity,
-        lineTotalPaise: calculateLineTotalPaise(existing.unitPricePaise, newQuantity),
-      },
-      ...order.items.slice(existingIndex + 1),
-    ];
-  } else {
-    const newItem: POSCartItem = {
-      lineId,
-      productId: input.productId,
-      productName: input.productName,
-      unitPricePaise: input.unitPricePaise,
-      quantity: quantityToAdd,
-      lineTotalPaise: calculateLineTotalPaise(input.unitPricePaise, quantityToAdd),
-      variantId: input.variantId,
-      variantLabel: input.variantLabel,
-      addOnId: input.addOnId,
-      addOnLabel: input.addOnLabel,
-    };
-    updatedItems = [...order.items, newItem];
-  }
-
-  const totals = recalculateOrderTotals(updatedItems, order.discount, order.taxConfig);
-
-  return {
-    ...order,
-    items: updatedItems,
-    ...totals,
-    updatedAt: new Date().toISOString(),
-  };
-}
-
-/**
- * Updates item quantity in a draft historical order.
- */
-export function updateHistoricalOrderItemQuantity(
-  order: PosOrder,
-  lineId: string,
-  newQuantity: number
-): PosOrder {
-  if (newQuantity <= 0) {
-    return removeHistoricalOrderItem(order, lineId);
-  }
-
-  const updatedItems = order.items.map((item) => {
-    if (item.lineId !== lineId) return item;
-    return {
-      ...item,
-      quantity: newQuantity,
-      lineTotalPaise: calculateLineTotalPaise(item.unitPricePaise, newQuantity),
-    };
-  });
-
-  const totals = recalculateOrderTotals(updatedItems, order.discount, order.taxConfig);
-
-  return {
-    ...order,
-    items: updatedItems,
-    ...totals,
-    updatedAt: new Date().toISOString(),
-  };
-}
-
-/**
- * Removes an item from a draft historical order.
- */
-export function removeHistoricalOrderItem(order: PosOrder, lineId: string): PosOrder {
-  const updatedItems = order.items.filter((item) => item.lineId !== lineId);
-  const totals = recalculateOrderTotals(updatedItems, order.discount, order.taxConfig);
-
-  return {
-    ...order,
-    items: updatedItems,
-    ...totals,
-    updatedAt: new Date().toISOString(),
-  };
-}
-
-/**
- * Applies a discount to a draft historical order.
- */
-export function applyHistoricalOrderDiscount(
-  order: PosOrder,
-  discount: DiscountConfig
-): PosOrder {
-  const totals = recalculateOrderTotals(order.items, discount, order.taxConfig);
-
-  return {
-    ...order,
-    discount,
-    ...totals,
-    updatedAt: new Date().toISOString(),
-  };
-}
-
-/**
- * Saves modifications to a historical order:
- * - Preserves original payment information (method, amount, timestamp, cash tendered/change)
- * - Records audit trail in `modifications`
- * - Saves updated order into permanent history
- */
-export function updateHistoricalOrder(
-  orderId: string,
-  updatedOrder: PosOrder,
-  reason: string = 'Staff modification'
-): { updatedOrders: PosOrder[]; savedOrder: PosOrder } {
-  const currentHistory = loadOrderHistory();
-  const existingOrder = currentHistory.find((o) => o.id === orderId);
-
-  if (!existingOrder) {
-    throw new Error(`Cannot update historical order: Order with ID ${orderId} not found in history`);
-  }
-
-  if (updatedOrder.items.length === 0) {
-    throw new Error('Cannot save an edited order with 0 items. At least one item is required.');
-  }
-
-  // Preserve original payment information
-  const originalPayment: OriginalPaymentInfo = existingOrder.originalPayment || {
-    totalPaise: existingOrder.totalPaise,
-    method: existingOrder.paymentMethod || 'CASH',
-    tenderedPaise: existingOrder.tenderedPaise,
-    changePaise: existingOrder.changePaise,
-    paidAt: existingOrder.completedAt || existingOrder.createdAt,
-  };
-
-  const now = new Date().toISOString();
-  const previousTotalPaise = existingOrder.totalPaise;
-  const newTotalPaise = updatedOrder.totalPaise;
-  const differencePaise = newTotalPaise - previousTotalPaise;
-
-  const modification: OrderModification = {
-    id: `mod_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-    modifiedAt: now,
-    previousTotalPaise,
-    newTotalPaise,
-    differencePaise,
-    previousItems: [...existingOrder.items],
-    newItems: [...updatedOrder.items],
-    previousDiscount: { ...existingOrder.discount },
-    newDiscount: { ...updatedOrder.discount },
-    reason,
-  };
-
-  const savedOrder: PosOrder = {
-    ...updatedOrder,
-    id: existingOrder.id,
-    token: existingOrder.token,
-    status: 'COMPLETED',
-    paymentStatus: 'PAID',
-    paymentMethod: existingOrder.paymentMethod, // Strictly preserve original payment method
-    tenderedPaise: existingOrder.tenderedPaise,
-    changePaise: existingOrder.changePaise,
-    createdAt: existingOrder.createdAt,
-    completedAt: existingOrder.completedAt,
-    originalPayment,
-    modifications: [...(existingOrder.modifications || []), modification],
-    modificationCount: (existingOrder.modificationCount || 0) + 1,
-    lastModifiedAt: now,
-    updatedAt: now,
-  };
-
-  const updatedOrders = currentHistory.map((o) => (o.id === orderId ? savedOrder : o));
-  saveOrderHistory(updatedOrders);
-
-  return { updatedOrders, savedOrder };
 }
 
 /**

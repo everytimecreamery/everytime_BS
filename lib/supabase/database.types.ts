@@ -164,6 +164,11 @@ export interface Database {
           store_id: string;
           cashier_code: string;
           is_active: boolean;
+          pin_hash: string | null;
+          pin_updated_at: string | null;
+          failed_pin_attempts: number;
+          locked_until: string | null;
+          last_login_at: string | null;
           created_at: string;
           updated_at: string;
         };
@@ -175,6 +180,11 @@ export interface Database {
           store_id: string;
           cashier_code: string;
           is_active?: boolean;
+          pin_hash?: string | null;
+          pin_updated_at?: string | null;
+          failed_pin_attempts?: number;
+          locked_until?: string | null;
+          last_login_at?: string | null;
           created_at?: string;
           updated_at?: string;
         };
@@ -186,8 +196,74 @@ export interface Database {
           store_id?: string;
           cashier_code?: string;
           is_active?: boolean;
+          pin_hash?: string | null;
+          pin_updated_at?: string | null;
+          failed_pin_attempts?: number;
+          locked_until?: string | null;
+          last_login_at?: string | null;
           created_at?: string;
           updated_at?: string;
+        };
+      };
+      staff_sessions: {
+        Row: {
+          id: string;
+          staff_member_id: string;
+          store_id: string;
+          token_hash: string;
+          expires_at: string;
+          revoked_at: string | null;
+          revoked_reason: string | null;
+          last_seen_at: string;
+          ip_address: string | null;
+          user_agent: string | null;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          staff_member_id: string;
+          store_id: string;
+          token_hash: string;
+          expires_at: string;
+          revoked_at?: string | null;
+          revoked_reason?: string | null;
+          last_seen_at?: string;
+          ip_address?: string | null;
+          user_agent?: string | null;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          staff_member_id?: string;
+          store_id?: string;
+          token_hash?: string;
+          expires_at?: string;
+          revoked_at?: string | null;
+          revoked_reason?: string | null;
+          last_seen_at?: string;
+          ip_address?: string | null;
+          user_agent?: string | null;
+          created_at?: string;
+        };
+      };
+      staff_auth_attempts: {
+        Row: {
+          id: string;
+          identifier: string;
+          attempted_at: string;
+          succeeded: boolean;
+        };
+        Insert: {
+          id?: string;
+          identifier: string;
+          attempted_at?: string;
+          succeeded?: boolean;
+        };
+        Update: {
+          id?: string;
+          identifier?: string;
+          attempted_at?: string;
+          succeeded?: boolean;
         };
       };
       shifts: {
@@ -450,8 +526,9 @@ export interface Database {
           staff_member_id: string | null;
           started_at: string;
           stopped_at: string | null;
-          started_by: string;
+          started_by: string | null;
           stopped_by: string | null;
+          stopped_by_staff_member_id: string | null;
           status: 'ACTIVE' | 'STOPPED';
           stop_reason: string | null;
           created_at: string;
@@ -464,8 +541,9 @@ export interface Database {
           staff_member_id?: string | null;
           started_at?: string;
           stopped_at?: string | null;
-          started_by: string;
+          started_by?: string | null;
           stopped_by?: string | null;
+          stopped_by_staff_member_id?: string | null;
           status?: 'ACTIVE' | 'STOPPED';
           stop_reason?: string | null;
           created_at?: string;
@@ -478,8 +556,9 @@ export interface Database {
           staff_member_id?: string | null;
           started_at?: string;
           stopped_at?: string | null;
-          started_by?: string;
+          started_by?: string | null;
           stopped_by?: string | null;
+          stopped_by_staff_member_id?: string | null;
           status?: 'ACTIVE' | 'STOPPED';
           stop_reason?: string | null;
           created_at?: string;
@@ -493,7 +572,7 @@ export interface Database {
           store_id: string;
           terminal_id: string;
           event_type: 'SESSION_STARTED' | 'SESSION_STOPPED';
-          actor_id: string;
+          actor_id: string | null;
           staff_member_id: string | null;
           reason: string | null;
           metadata: Json;
@@ -505,7 +584,7 @@ export interface Database {
           store_id: string;
           terminal_id: string;
           event_type: 'SESSION_STARTED' | 'SESSION_STOPPED';
-          actor_id: string;
+          actor_id?: string | null;
           staff_member_id?: string | null;
           reason?: string | null;
           metadata?: Json;
@@ -517,7 +596,7 @@ export interface Database {
           store_id?: string;
           terminal_id?: string;
           event_type?: 'SESSION_STARTED' | 'SESSION_STOPPED';
-          actor_id?: string;
+          actor_id?: string | null;
           staff_member_id?: string | null;
           reason?: string | null;
           metadata?: Json;
@@ -715,6 +794,15 @@ export interface Database {
           p_expected_subtotal_paise?: number | null;
           p_expected_total_paise?: number | null;
           p_staff_member_id?: string | null;
+          p_billing_session_id?: string | null;
+        };
+        Returns: Json;
+      };
+      review_delayed_offline_order: {
+        Args: {
+          p_delayed_order_id: string;
+          p_decision: string;
+          p_reason?: string | null;
         };
         Returns: Json;
       };
@@ -758,6 +846,68 @@ export interface Database {
           p_reason: string;
         };
         Returns: Database['public']['Tables']['payment_corrections']['Row'];
+      };
+      set_staff_member_pin: {
+        Args: {
+          p_staff_member_id: string;
+          p_pin_hash: string;
+        };
+        Returns: Json;
+      };
+      verify_staff_session_token: {
+        Args: {
+          p_session_token_hash: string;
+        };
+        Returns: Json;
+      };
+      list_store_active_cashiers_as_staff: {
+        Args: {
+          p_session_token_hash: string;
+        };
+        Returns: Json;
+      };
+      start_billing_session_as_staff: {
+        Args: {
+          p_session_token_hash: string;
+          p_terminal_id?: string | null;
+        };
+        Returns: Json;
+      };
+      stop_billing_session_as_staff: {
+        Args: {
+          p_session_token_hash: string;
+          p_session_id: string;
+          p_stop_reason?: string | null;
+        };
+        Returns: Json;
+      };
+      get_terminal_billing_status_as_staff: {
+        Args: {
+          p_session_token_hash: string;
+          p_terminal_id?: string | null;
+        };
+        Returns: Json;
+      };
+      complete_pos_checkout_as_staff: {
+        Args: {
+          p_session_token_hash: string;
+          p_order_id: string;
+          p_terminal_id?: string | null;
+          p_token_terminal?: string;
+          p_token_seq?: number | null;
+          p_items: Json;
+          p_discount_percent?: number;
+          p_discount_type?: string | null;
+          p_discount_reason?: string | null;
+          p_payments: Json;
+          p_client_completed_at?: string | null;
+          p_business_date?: string | null;
+          p_expected_subtotal_paise?: number | null;
+          p_expected_total_paise?: number | null;
+          p_staff_member_id?: string | null;
+          p_billing_session_id?: string | null;
+        };
+        Returns: Json;
       };
     };
   };

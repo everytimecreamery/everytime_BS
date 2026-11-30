@@ -25,10 +25,9 @@ import {
   startBillingSessionAction,
   stopBillingSessionAction,
   getCurrentBillingSessionAction,
-  listActiveStaffMembersAction,
-  getBillingSessionHistoryAction,
   getBillingSessionDetailsAction,
   getOwnerBillingMonitoringAction,
+  reviewDelayedOfflineOrderAction,
 } from '@/app/actions/billing-sessions';
 import { submitOrderAction } from '@/app/actions/orders';
 import { createNewPosOrder, addItemToOrder } from '@/lib/pos/order';
@@ -434,6 +433,7 @@ describe('Manual Billing Sessions — Server Actions & Checkout Delegation (Stag
       order,
       method: 'CASH',
       terminalId: TERMINAL_1_ID,
+      billingSessionId: SESSION_1_ID,
       staffMemberId: EMP_1_ID,
     });
 
@@ -443,11 +443,85 @@ describe('Manual Billing Sessions — Server Actions & Checkout Delegation (Stag
       'complete_pos_checkout',
       expect.objectContaining({
         p_terminal_id: TERMINAL_1_ID,
+        p_billing_session_id: SESSION_1_ID,
         p_staff_member_id: EMP_1_ID,
       })
     );
 
     // Verify classifySyncError categorizes billing session inactive as validation (NOT auth_expired or network)
     expect(classifySyncError(res.error)).toBe('validation');
+  });
+
+  it('6. reviewDelayedOfflineOrderAction enforces owner-only RBAC, mandatory rejection reason, and calls review_delayed_offline_order RPC', async () => {
+    // 1. Staff blocked
+    const staffProfile = setupAuthenticatedUser('staff', STORE_1_ID);
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'profiles') {
+        return {
+          select: () => ({
+            eq: () => ({
+              single: async () => ({ data: staffProfile, error: null }),
+              maybeSingle: async () => ({ data: staffProfile, error: null }),
+            }),
+          }),
+        };
+      }
+      return {};
+    });
+
+    const staffAttempt = await reviewDelayedOfflineOrderAction({
+      delayedOrderId: 'a0000000-0000-0000-0000-000000000099',
+      decision: 'APPROVED',
+    });
+    expect(staffAttempt.success).toBe(false);
+    expect(staffAttempt.error).toMatch(/Forbidden/i);
+
+    // 2. Owner rejection requires reason
+    const ownerProfile = setupAuthenticatedUser('owner', STORE_1_ID);
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'profiles') {
+        return {
+          select: () => ({
+            eq: () => ({
+              single: async () => ({ data: ownerProfile, error: null }),
+              maybeSingle: async () => ({ data: ownerProfile, error: null }),
+            }),
+          }),
+        };
+      }
+      return {};
+    });
+
+    const blankReject = await reviewDelayedOfflineOrderAction({
+      delayedOrderId: 'a0000000-0000-0000-0000-000000000099',
+      decision: 'REJECTED',
+      reason: '   ',
+    });
+    expect(blankReject.success).toBe(false);
+    expect(blankReject.error).toMatch(/rejection reason is mandatory/i);
+
+    // 3. Owner approval calls review_delayed_offline_order RPC
+    mockRpc.mockResolvedValueOnce({
+      data: {
+        success: true,
+        delayed_order_id: 'a0000000-0000-0000-0000-000000000099',
+        order_id: 'a0000000-0000-0000-0000-000000000099',
+        billing_session_id: SESSION_1_ID,
+        review_status: 'APPROVED',
+      },
+      error: null,
+    });
+
+    const approveRes = await reviewDelayedOfflineOrderAction({
+      delayedOrderId: 'a0000000-0000-0000-0000-000000000099',
+      decision: 'APPROVED',
+      reason: 'Verified physical receipt',
+    });
+    expect(approveRes.success).toBe(true);
+    expect(mockRpc).toHaveBeenCalledWith('review_delayed_offline_order', {
+      p_delayed_order_id: 'a0000000-0000-0000-0000-000000000099',
+      p_decision: 'APPROVED',
+      p_reason: 'Verified physical receipt',
+    });
   });
 });

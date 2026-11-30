@@ -3,6 +3,7 @@
 import { cookies } from 'next/headers';
 import { createClient } from '@/utils/supabase/server';
 import { requireOwner } from '@/lib/auth/rbac';
+import { hashPin, validatePinFormat } from '@/lib/auth/pin';
 
 export interface StaffMemberRecord {
   id: string;
@@ -12,6 +13,9 @@ export interface StaffMemberRecord {
   store_id: string;
   cashier_code: string;
   is_active: boolean;
+  pin_updated_at?: string | null;
+  last_login_at?: string | null;
+  has_pin?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -33,6 +37,7 @@ export interface SaveStaffMemberInput {
   phone?: string | null;
   storeId: string;
   cashierCode: string;
+  pin?: string | null;
 }
 
 const UUID_REGEX =
@@ -42,7 +47,31 @@ const CASHIER_CODE_REGEX = /^[A-Za-z0-9_-]{1,20}$/;
 const PHONE_ALLOWED_REGEX = /^[0-9+\-()\s]{7,30}$/;
 
 const STAFF_MEMBER_COLUMNS =
-  'id, full_name, email, phone, store_id, cashier_code, is_active, created_at, updated_at';
+  'id, full_name, email, phone, store_id, cashier_code, is_active, pin_updated_at, last_login_at, created_at, updated_at';
+
+function sanitizeStaffRecord(
+  row: Record<string, any>,
+  pinUpdatedOverride?: string | null
+): StaffMemberRecord {
+  const pinUpdatedAt =
+    pinUpdatedOverride !== undefined
+      ? pinUpdatedOverride
+      : (row.pin_updated_at ?? null);
+  return {
+    id: row.id,
+    full_name: row.full_name,
+    email: row.email ?? null,
+    phone: row.phone ?? null,
+    store_id: row.store_id,
+    cashier_code: row.cashier_code,
+    is_active: Boolean(row.is_active),
+    pin_updated_at: pinUpdatedAt,
+    last_login_at: row.last_login_at ?? null,
+    has_pin: Boolean(pinUpdatedAt),
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
+}
 
 function validateAndNormalizeStaffInput(input: SaveStaffMemberInput):
   | {
@@ -216,7 +245,9 @@ export async function listStaffManagementDataAction(): Promise<
       success: true,
       data: {
         stores: storesRes.data || [],
-        staffMembers: staffRes.data || [],
+        staffMembers: (staffRes.data || []).map((row: Record<string, any>) =>
+          sanitizeStaffRecord(row)
+        ),
       },
     };
   } catch (err: any) {
@@ -228,7 +259,7 @@ export async function listStaffManagementDataAction(): Promise<
 }
 
 /**
- * Owner-only Server Action to create a new employee record.
+ * Owner-only Server Action to create a new employee record (with optional initial PIN).
  */
 export async function createStaffMemberAction(
   input: SaveStaffMemberInput
@@ -239,6 +270,16 @@ export async function createStaffMemberAction(
     const parsed = validateAndNormalizeStaffInput(input);
     if (!parsed.ok) {
       return { success: false, error: parsed.error };
+    }
+
+    const rawPin = typeof input.pin === 'string' ? input.pin : '';
+    let initialPinHash: string | null = null;
+    if (rawPin.length > 0) {
+      const pinCheck = validatePinFormat(rawPin);
+      if (!pinCheck.valid) {
+        return { success: false, error: pinCheck.error };
+      }
+      initialPinHash = hashPin(pinCheck.pin);
     }
 
     const cookieStore = await cookies();
@@ -270,7 +311,31 @@ export async function createStaffMemberAction(
       };
     }
 
-    return { success: true, data };
+    let pinUpdatedAt: string | null = data.pin_updated_at ?? null;
+    if (initialPinHash) {
+      const { data: pinData, error: pinErr } = await supabase.rpc(
+        'set_staff_member_pin',
+        {
+          p_staff_member_id: data.id,
+          p_pin_hash: initialPinHash,
+        }
+      );
+
+      if (pinErr) {
+        return {
+          success: false,
+          error:
+            pinErr.message ||
+            'Employee created, but failed to initialize POS PIN.',
+        };
+      }
+      pinUpdatedAt = pinData?.pin_updated_at || new Date().toISOString();
+    }
+
+    return {
+      success: true,
+      data: sanitizeStaffRecord(data, pinUpdatedAt),
+    };
   } catch (err: any) {
     return {
       success: false,
@@ -346,7 +411,7 @@ export async function updateStaffMemberAction(
       };
     }
 
-    return { success: true, data };
+    return { success: true, data: sanitizeStaffRecord(data) };
   } catch (err: any) {
     return {
       success: false,
@@ -406,11 +471,65 @@ export async function setStaffMemberActiveAction(
       };
     }
 
-    return { success: true, data };
+    return { success: true, data: sanitizeStaffRecord(data) };
   } catch (err: any) {
     return {
       success: false,
       error: err?.message || 'Failed to update employee status.',
+    };
+  }
+}
+
+/**
+ * Owner-only Server Action to securely set or rotate a staff member's POS PIN.
+ * Plaintext PIN is hashed via scrypt and sent to the owner-only set_staff_member_pin RPC.
+ * Never returns or exposes pin_hash.
+ */
+export async function setStaffMemberPinAction(
+  employeeId: string,
+  pin: string
+): Promise<StaffActionResult<{ staff_member_id: string; pin_updated_at: string }>> {
+  try {
+    await requireOwner();
+
+    const targetId = typeof employeeId === 'string' ? employeeId.trim() : '';
+    if (!targetId || !UUID_REGEX.test(targetId)) {
+      return { success: false, error: 'A valid employee ID is required.' };
+    }
+
+    const pinCheck = validatePinFormat(pin);
+    if (!pinCheck.valid) {
+      return { success: false, error: pinCheck.error };
+    }
+
+    const pinHash = hashPin(pinCheck.pin);
+
+    const cookieStore = await cookies();
+    const supabase = createClient(cookieStore) as any;
+
+    const { data, error } = await supabase.rpc('set_staff_member_pin', {
+      p_staff_member_id: targetId,
+      p_pin_hash: pinHash,
+    });
+
+    if (error) {
+      return {
+        success: false,
+        error: error.message || 'Failed to update employee PIN.',
+      };
+    }
+
+    return {
+      success: true,
+      data: {
+        staff_member_id: targetId,
+        pin_updated_at: data?.pin_updated_at || new Date().toISOString(),
+      },
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      error: err?.message || 'Failed to update employee PIN.',
     };
   }
 }

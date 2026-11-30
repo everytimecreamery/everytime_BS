@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { loginOwnerAction, logoutOwnerAction } from '@/app/owner/login/actions';
+import { getCurrentProfile, requireOwner } from '@/lib/auth/rbac';
 import { updateSession } from '@/utils/supabase/middleware';
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
 
 // Mock next/headers
 const mockCookieStore = {
@@ -21,6 +22,7 @@ vi.mock('next/navigation', () => ({
 }));
 
 // Mock @/utils/supabase/server
+const mockGetUser = vi.fn();
 const mockSignInWithPassword = vi.fn();
 const mockSignOut = vi.fn();
 const mockProfileSelect = vi.fn();
@@ -29,6 +31,7 @@ const mockProfileMaybeSingle = vi.fn();
 
 const mockServerSupabase = {
   auth: {
+    getUser: mockGetUser,
     signInWithPassword: mockSignInWithPassword,
     signOut: mockSignOut,
   },
@@ -281,6 +284,243 @@ describe('Phase 1: Owner Authentication Suite', () => {
 
       // Should not redirect
       expect(response.status).not.toBe(307);
+    });
+  });
+
+  describe('8. Legacy Schema Compatibility (Missing is_active), RLS Fail-Closed & Anti-Spoofing', () => {
+    it('falls back safely without is_active when production profiles table returns 42703 for is_active', async () => {
+      mockSignInWithPassword.mockResolvedValueOnce({
+        data: {
+          user: {
+            id: 'fd0bc5a6-133f-4e03-90bb-e4fa2496e540',
+            email: 'owner@everytimecreamery.com',
+          },
+        },
+        error: null,
+      });
+
+      mockProfileMaybeSingle
+        .mockResolvedValueOnce({
+          data: null,
+          error: {
+            code: '42703',
+            message: 'column profiles.is_active does not exist',
+          },
+        })
+        .mockResolvedValueOnce({
+          data: {
+            id: 'fd0bc5a6-133f-4e03-90bb-e4fa2496e540',
+            role: 'owner',
+            full_name: 'Store Owner',
+            store_id: '00000000-0000-0000-0000-000000000001',
+          },
+          error: null,
+        });
+
+      const formData = new FormData();
+      formData.append('email', 'owner@everytimecreamery.com');
+      formData.append('password', 'OwnerPassword123!');
+
+      const result = await loginOwnerAction(null, formData);
+      expect(result.success).toBe(true);
+      expect(result.error).toBeUndefined();
+      expect(mockSignOut).not.toHaveBeenCalled();
+      expect(mockProfileSelect).toHaveBeenNthCalledWith(
+        1,
+        'id, role, full_name, store_id, is_active'
+      );
+      expect(mockProfileSelect).toHaveBeenNthCalledWith(
+        2,
+        'id, role, full_name, store_id'
+      );
+    });
+
+    it('fails closed and signs out on RLS/permission errors (42501) without retrying', async () => {
+      const consoleErrSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      mockSignInWithPassword.mockResolvedValueOnce({
+        data: {
+          user: { id: 'owner-user-id', email: 'owner@everytimecreamery.com' },
+        },
+        error: null,
+      });
+
+      mockProfileMaybeSingle.mockResolvedValueOnce({
+        data: null,
+        error: {
+          code: '42501',
+          message: 'permission denied for table profiles',
+        },
+      });
+
+      const formData = new FormData();
+      formData.append('email', 'owner@everytimecreamery.com');
+      formData.append('password', 'OwnerPassword123!');
+
+      const result = await loginOwnerAction(null, formData);
+      expect(result.success).toBe(false);
+      expect(result.error).toMatch(/unable to verify account profile/i);
+      expect(mockProfileSelect).toHaveBeenCalledTimes(1);
+      expect(mockSignOut).toHaveBeenCalled();
+      consoleErrSpy.mockRestore();
+    });
+
+    it('rejects deactivated owner accounts when is_active column is present and false', async () => {
+      mockSignInWithPassword.mockResolvedValueOnce({
+        data: {
+          user: { id: 'owner-user-id', email: 'owner@everytimecreamery.com' },
+        },
+        error: null,
+      });
+
+      mockProfileMaybeSingle.mockResolvedValueOnce({
+        data: {
+          id: 'owner-user-id',
+          role: 'owner',
+          full_name: 'Deactivated Owner',
+          store_id: '00000000-0000-0000-0000-000000000001',
+          is_active: false,
+        },
+        error: null,
+      });
+
+      const formData = new FormData();
+      formData.append('email', 'owner@everytimecreamery.com');
+      formData.append('password', 'OwnerPassword123!');
+
+      const result = await loginOwnerAction(null, formData);
+      expect(result.success).toBe(false);
+      expect(result.error).toMatch(/deactivated/i);
+      expect(mockSignOut).toHaveBeenCalled();
+    });
+
+    it('ignores browser-forged role, store_id, is_active, and id fields in FormData', async () => {
+      mockSignInWithPassword.mockResolvedValueOnce({
+        data: {
+          user: { id: 'staff-user-id', email: 'staff@everytimecreamery.com' },
+        },
+        error: null,
+      });
+
+      mockProfileMaybeSingle.mockResolvedValueOnce({
+        data: {
+          id: 'staff-user-id',
+          role: 'staff',
+          full_name: 'Cashier Staff',
+          store_id: '00000000-0000-0000-0000-000000000001',
+          is_active: true,
+        },
+        error: null,
+      });
+
+      const tamperedForm = new FormData();
+      tamperedForm.append('email', 'staff@everytimecreamery.com');
+      tamperedForm.append('password', 'StaffPassword123!');
+      tamperedForm.append('role', 'owner');
+      tamperedForm.append('store_id', '00000000-0000-0000-0000-000000000001');
+      tamperedForm.append('is_active', 'true');
+      tamperedForm.append('id', 'fd0bc5a6-133f-4e03-90bb-e4fa2496e540');
+
+      const result = await loginOwnerAction(null, tamperedForm);
+      expect(result.success).toBe(false);
+      expect(result.error).toMatch(/reserved for Owners only/i);
+      expect(mockProfileEq).toHaveBeenCalledWith('id', 'staff-user-id');
+      expect(mockSignOut).toHaveBeenCalled();
+    });
+
+    it('allows middleware and requireOwner to resolve owner profile when profiles.is_active is absent (42703)', async () => {
+      // Middleware: /owner access allowed via legacy fallback
+      mockMiddlewareGetUser.mockResolvedValueOnce({
+        data: { user: { id: 'fd0bc5a6-133f-4e03-90bb-e4fa2496e540' } },
+      });
+      mockMiddlewareProfileMaybeSingle
+        .mockResolvedValueOnce({
+          data: null,
+          error: { code: '42703', message: 'column profiles.is_active does not exist' },
+        })
+        .mockResolvedValueOnce({
+          data: { role: 'owner' },
+          error: null,
+        });
+
+      const ownerRes = await updateSession(new NextRequest('http://localhost:3000/owner'));
+      expect(ownerRes.status).not.toBe(307);
+
+      // Middleware: /owner/login redirects authenticated owner to /owner via legacy fallback
+      mockMiddlewareGetUser.mockResolvedValueOnce({
+        data: { user: { id: 'fd0bc5a6-133f-4e03-90bb-e4fa2496e540' } },
+      });
+      mockMiddlewareProfileMaybeSingle
+        .mockResolvedValueOnce({
+          data: null,
+          error: { code: '42703', message: 'column profiles.is_active does not exist' },
+        })
+        .mockResolvedValueOnce({
+          data: { role: 'owner' },
+          error: null,
+        });
+
+      const loginRedirectRes = await updateSession(
+        new NextRequest('http://localhost:3000/owner/login')
+      );
+      expect(loginRedirectRes.status).toBe(307);
+      expect(loginRedirectRes.headers.get('location')).toBe('http://localhost:3000/owner');
+
+      // RBAC requireOwner & getCurrentProfile succeed via legacy fallback
+      mockGetUser.mockResolvedValueOnce({
+        data: {
+          user: {
+            id: 'fd0bc5a6-133f-4e03-90bb-e4fa2496e540',
+            email: 'owner@everytimecreamery.com',
+          },
+        },
+        error: null,
+      });
+      mockProfileMaybeSingle
+        .mockResolvedValueOnce({
+          data: null,
+          error: { code: '42703', message: 'column profiles.is_active does not exist' },
+        })
+        .mockResolvedValueOnce({
+          data: {
+            id: 'fd0bc5a6-133f-4e03-90bb-e4fa2496e540',
+            store_id: '00000000-0000-0000-0000-000000000001',
+            role: 'owner',
+            full_name: 'Store Owner',
+            cashier_code: 'C01',
+          },
+          error: null,
+        });
+
+      const auth = await requireOwner();
+      expect(auth.profile.role).toBe('owner');
+      expect(auth.profile.store_id).toBe('00000000-0000-0000-0000-000000000001');
+      expect(auth.profile.is_active).toBe(true);
+
+      mockGetUser.mockResolvedValueOnce({
+        data: {
+          user: { id: 'fd0bc5a6-133f-4e03-90bb-e4fa2496e540' },
+        },
+        error: null,
+      });
+      mockProfileMaybeSingle
+        .mockResolvedValueOnce({
+          data: null,
+          error: { code: 'PGRST204', message: "Could not find the 'is_active' column of 'profiles' in the schema cache" },
+        })
+        .mockResolvedValueOnce({
+          data: {
+            id: 'fd0bc5a6-133f-4e03-90bb-e4fa2496e540',
+            store_id: '00000000-0000-0000-0000-000000000001',
+            role: 'owner',
+            full_name: 'Store Owner',
+            cashier_code: 'C01',
+          },
+          error: null,
+        });
+
+      const profile = await getCurrentProfile();
+      expect(profile?.role).toBe('owner');
+      expect(profile?.is_active).toBe(true);
     });
   });
 });

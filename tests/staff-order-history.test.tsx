@@ -1,7 +1,84 @@
 import React from 'react';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen, fireEvent, within } from '@testing-library/react';
+import { render, screen, fireEvent, within, waitFor } from '@testing-library/react';
+
+vi.mock('@/lib/supabase/client', () => {
+  const mockChannel = {
+    on: vi.fn().mockReturnThis(),
+    subscribe: vi.fn().mockReturnThis(),
+  };
+  return {
+    supabase: {
+      from: vi.fn(() => ({
+        select: vi.fn().mockReturnValue({
+          eq: vi.fn().mockReturnValue({
+            order: vi.fn().mockResolvedValue({
+              data: null,
+              error: { message: 'mocked in test' },
+            }),
+          }),
+        }),
+      })),
+      channel: vi.fn(() => mockChannel),
+      removeChannel: vi.fn(),
+    },
+  };
+});
+
+vi.mock('@/app/actions/billing-sessions', () => ({
+  getCurrentBillingSessionAction: vi.fn(async () => ({
+    success: true,
+    data: {
+      server_now: '2026-11-28T12:00:00.000Z',
+      store: {
+        id: '00000000-0000-0000-0000-000000000001',
+        name: 'Everytime Creamery',
+      },
+      terminal: {
+        id: '00000000-0000-0000-0000-000000000002',
+        store_id: '00000000-0000-0000-0000-000000000001',
+        terminal_number: '01',
+        device_name: 'Counter Terminal #01',
+      },
+      actor: {
+        id: '22222222-2222-2222-2222-222222222222',
+        full_name: 'Rohan Sharma',
+        role: 'staff',
+        cashier_code: 'ROHAN-01',
+      },
+      active: true,
+      active_session: {
+        session_id: '55555555-5555-5555-5555-555555555551',
+        store_id: '00000000-0000-0000-0000-000000000001',
+        terminal_id: '00000000-0000-0000-0000-000000000002',
+        staff_member_id: '44444444-4444-4444-4444-444444444441',
+        staff_member_name: 'Rohan Sharma',
+        cashier_code: 'ROHAN-01',
+        started_at: '2026-11-28T11:00:00.000Z',
+        started_by: '22222222-2222-2222-2222-222222222222',
+        started_by_name: 'Rohan Sharma',
+        status: 'ACTIVE',
+        order_count: 0,
+        sales_total_paise: 0,
+      },
+      previous_session: null,
+      active_cashiers: [
+        {
+          id: '44444444-4444-4444-4444-444444444441',
+          full_name: 'Rohan Sharma',
+          cashier_code: 'ROHAN-01',
+          store_id: '00000000-0000-0000-0000-000000000001',
+          is_active: true,
+        },
+      ],
+    },
+  })),
+  startBillingSessionAction: vi.fn(),
+  stopBillingSessionAction: vi.fn(),
+}));
+
 import { StaffPOSWorkspace } from '@/components/staff/pos/StaffPOSWorkspace';
+import { OrderReceiptView } from '@/components/staff/pos/OrderReceiptView';
 import { clearOrderHistory, loadOrderHistory, addOrderToHistory } from '@/lib/pos/orderHistory';
 import { resetSessionTokenCounter, createNewPosOrder, addItemToOrder, completeOrderPayment } from '@/lib/pos/order';
 
@@ -9,7 +86,7 @@ describe('Staff POS Order History Feature Tests', () => {
   beforeEach(() => {
     clearOrderHistory();
     resetSessionTokenCounter(1);
-    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
   });
 
   afterEach(() => {
@@ -28,8 +105,12 @@ describe('Staff POS Order History Feature Tests', () => {
     expect(historyBtn).not.toHaveTextContent(/[0-9]/);
   });
 
-  it('2. Completing an order stores it in permanent Order History and clears it from active queue', () => {
+  it('2. Completing an order stores it in permanent Order History and clears it from active queue', async () => {
     render(<StaffPOSWorkspace />);
+
+    await waitFor(() => {
+      expect(screen.getByText('BILLING ON')).toBeInTheDocument();
+    });
 
     // Add Hot Chocolate Fudge (₹149)
     fireEvent.click(screen.getByRole('button', { name: /Sundaes/i }));
@@ -72,8 +153,12 @@ describe('Staff POS Order History Feature Tests', () => {
     expect(screen.queryByText('Refreshes in 1m')).not.toBeInTheDocument();
   });
 
-  it('4. Receipt Accuracy: Selecting a historical order displays full read-only receipt breakdown', () => {
+  it('4. Receipt Accuracy: Selecting a historical order displays full read-only receipt breakdown', async () => {
     render(<StaffPOSWorkspace />);
+
+    await waitFor(() => {
+      expect(screen.getByText('BILLING ON')).toBeInTheDocument();
+    });
 
     // Add Classic Vanilla (85ml, ₹169)
     fireEvent.click(screen.getByRole('button', { name: /Gelato/i }));
@@ -177,5 +262,31 @@ describe('Staff POS Order History Feature Tests', () => {
 
     // Verify Invariant 4: No post-completion edit button on staff terminal
     expect(within(historyDialog).queryByRole('button', { name: /Edit Order/i })).not.toBeInTheDocument();
+  });
+
+  it('8. No Refunds Business Rule: OrderReceiptView never displays refund copy even when a payment discrepancy exists', () => {
+    let order = createNewPosOrder('#001');
+    order = addItemToOrder(order, {
+      productId: 'gelato-classic-vanilla',
+      productName: 'Classic Vanilla',
+      unitPricePaise: 16900,
+    });
+    order = completeOrderPayment(order, 'CASH', 20000, 2255);
+    // Simulate a financial discrepancy where originalPayment total differs from current total
+    const discrepancyOrder = {
+      ...order,
+      totalPaise: order.totalPaise - 500,
+    };
+
+    render(<OrderReceiptView order={discrepancyOrder} />);
+
+    // Legitimate payment discrepancy is surfaced
+    expect(screen.getByLabelText('Payment Discrepancy Notice')).toBeInTheDocument();
+    expect(screen.getByText(/Overpayment Discrepancy/i)).toBeInTheDocument();
+
+    // Strictly NO refund workflow or "Amount Requiring Refund" copy
+    expect(screen.queryByText(/Amount Requiring Refund/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/\(Refund\)/i)).not.toBeInTheDocument();
+    expect(screen.getAllByText(/No refunds are permitted/i).length).toBeGreaterThanOrEqual(1);
   });
 });

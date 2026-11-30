@@ -22,12 +22,15 @@ Forward migrations remain exclusively in `supabase/migrations/`, and rollback sc
 | 07 | `20261122000007_staff_onboarding_and_discount_bounds.sql` | `20261122000007_staff_onboarding_and_discount_bounds_rollback.sql` |
 | 08 | `20261128000008_staff_members_employee_records.sql` | `20261128000008_staff_members_employee_records_rollback.sql` |
 | 09 | `20261128000009_manual_billing_sessions.sql` | `20261128000009_manual_billing_sessions_rollback.sql` |
+| 10 | `20261128000010_checkout_integrity_hardening.sql` | `20261128000010_checkout_integrity_hardening_rollback.sql` |
+| 11 | `20261129000011_business_operations_financials.sql` | `20261129000011_business_operations_financials_rollback.sql` |
+| 12 | `20261129000012_staff_pin_authentication.sql` | `20261129000012_staff_pin_authentication_rollback.sql` |
 
 ## Manual Rollback Procedure
 
 1. **Do not** move or copy rollback scripts back into `supabase/migrations/`.
 2. **Take a database backup/snapshot** before running any rollback against a non-ephemeral environment.
-3. **Read the header comments** in the rollback script(s) you plan to run. Several scripts intentionally preserve non-regressable security invariants (for example, `handle_new_user()` defaulting to `'staff'`, `ON DELETE RESTRICT` on financial tables, `payment_corrections` audit history, and `pin_hash` column restrictions).
+3. **Read the header comments** in the rollback script(s) you plan to run. Several scripts intentionally preserve non-regressable security invariants and irreversible financial audit history (for example, `handle_new_user()` defaulting to `'staff'`, `ON DELETE RESTRICT` on financial tables, `payment_corrections` audit history, `pin_hash` column restrictions, `public.refunds` NO REFUNDS write prohibition, `terminals.last_synced_at` direct client update prohibition, and `delayed_offline_orders` / `delayed_offline_order_events` when pending or decided delayed offline orders exist).
 4. **Apply rollbacks strictly in reverse order** (highest version down to the target version) using `psql` or the Supabase Dashboard SQL Editor:
    ```bash
    psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -f supabase/rollbacks/<version>_<name>_rollback.sql

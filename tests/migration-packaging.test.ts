@@ -27,6 +27,9 @@ describe('Supabase migration packaging safety', () => {
     '20261122000007_staff_onboarding_and_discount_bounds.sql',
     '20261128000008_staff_members_employee_records.sql',
     '20261128000009_manual_billing_sessions.sql',
+    '20261128000010_checkout_integrity_hardening.sql',
+    '20261129000011_business_operations_financials.sql',
+    '20261129000012_staff_pin_authentication.sql',
   ];
 
   const EXPECTED_ROLLBACK_SCRIPTS = [
@@ -37,9 +40,12 @@ describe('Supabase migration packaging safety', () => {
     '20261122000007_staff_onboarding_and_discount_bounds_rollback.sql',
     '20261128000008_staff_members_employee_records_rollback.sql',
     '20261128000009_manual_billing_sessions_rollback.sql',
+    '20261128000010_checkout_integrity_hardening_rollback.sql',
+    '20261129000011_business_operations_financials_rollback.sql',
+    '20261129000012_staff_pin_authentication_rollback.sql',
   ];
 
-  it('discovers only forward migrations 00-08 in supabase/migrations/ with no rollback scripts or extra files', () => {
+  it('discovers only forward migrations 00-12 in supabase/migrations/ with no rollback scripts or extra files', () => {
     const entries = fs.readdirSync(migrationsDir, { withFileTypes: true });
     expect(entries.every((e) => e.isFile())).toBe(true);
 

@@ -12,25 +12,19 @@ import { formatPaise } from '@/lib/pos/calculations';
 import {
   getOwnerBillingMonitoringAction,
   getBillingSessionDetailsAction,
+  reviewDelayedOfflineOrderAction,
   type OwnerBillingMonitoringPayload,
   type BillingSessionSummary,
   type BillingSessionDetailPayload,
-  type BillingSessionEventRecord,
+  type DelayedOfflineOrderReviewItem,
 } from '@/app/actions/billing-sessions';
 import {
   Clock,
   Store,
-  UserCheck,
-  ShoppingBag,
-  IndianRupee,
   RefreshCw,
   AlertCircle,
-  CheckCircle2,
   Eye,
   X,
-  Banknote,
-  QrCode,
-  CreditCard,
   Bell,
   History,
   Activity,
@@ -84,7 +78,7 @@ export function BillingMonitoringView({
   const [liveNotifications, setLiveNotifications] = useState<
     Array<{ id: string; message: string; timestamp: string; type: 'start' | 'stop' | 'order' }>
   >([]);
-  const [nowTickMs, setNowTickMs] = useState(() => Date.now());
+  const [nowTickMs, setNowTickMs] = useState<number | null>(null);
 
   // Detail inspection drawer/modal state
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(
@@ -94,6 +88,19 @@ export function BillingMonitoringView({
     useState<BillingSessionDetailPayload | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
+
+  // Delayed Offline Order Owner Review state
+  const [reviewActionOrderId, setReviewActionOrderId] = useState<string | null>(
+    null
+  );
+  const [rejectingOrderId, setRejectingOrderId] = useState<string | null>(null);
+  const [rejectionReasons, setRejectionReasons] = useState<
+    Record<string, string>
+  >({});
+  const [reviewFeedback, setReviewFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
 
   const prevSnapshotRef = useRef<OwnerBillingMonitoringPayload | null>(null);
   const selectedSessionIdRef = useRef<string | null>(null);
@@ -219,6 +226,7 @@ export function BillingMonitoringView({
         }
         detectAndEmitNotifications(res.data);
         setMonitoring(res.data);
+        setNowTickMs(Date.now());
         setError(null);
 
         if (selectedSessionIdRef.current) {
@@ -299,6 +307,13 @@ export function BillingMonitoringView({
           void fetchMonitoringSnapshot(true);
         }
       )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'delayed_offline_orders' },
+        () => {
+          void fetchMonitoringSnapshot(true);
+        }
+      )
       .subscribe();
 
     return () => {
@@ -331,6 +346,98 @@ export function BillingMonitoringView({
     setDetailError(null);
   };
 
+  const handleApproveDelayedOrder = async (orderId: string) => {
+    if (reviewActionOrderId) return;
+    setReviewActionOrderId(orderId);
+    setReviewFeedback(null);
+    try {
+      const res = await reviewDelayedOfflineOrderAction({
+        delayedOrderId: orderId,
+        decision: 'APPROVED',
+      });
+      if (!res.success) {
+        setReviewFeedback({
+          type: 'error',
+          message: res.error || 'Failed to approve delayed offline order.',
+        });
+        return;
+      }
+      setReviewFeedback({
+        type: 'success',
+        message: `Delayed order ${orderId} approved and included in finalized sales under its original billing session.`,
+      });
+      setRejectingOrderId(null);
+      await fetchMonitoringSnapshot(true);
+    } catch (err: unknown) {
+      setReviewFeedback({
+        type: 'error',
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Error approving delayed offline order.',
+      });
+    } finally {
+      setReviewActionOrderId(null);
+    }
+  };
+
+  const handleRejectDelayedOrder = async (orderId: string) => {
+    if (reviewActionOrderId) return;
+    const reason = (rejectionReasons[orderId] || '').trim();
+    if (!reason) {
+      setReviewFeedback({
+        type: 'error',
+        message: 'A rejection reason is required when rejecting a delayed offline order.',
+      });
+      return;
+    }
+
+    setReviewActionOrderId(orderId);
+    setReviewFeedback(null);
+    try {
+      const res = await reviewDelayedOfflineOrderAction({
+        delayedOrderId: orderId,
+        decision: 'REJECTED',
+        reason,
+      });
+      if (!res.success) {
+        setReviewFeedback({
+          type: 'error',
+          message: res.error || 'Failed to reject delayed offline order.',
+        });
+        return;
+      }
+      setReviewFeedback({
+        type: 'success',
+        message: `Delayed order ${orderId} rejected and excluded from finalized sales.`,
+      });
+      setRejectingOrderId(null);
+      await fetchMonitoringSnapshot(true);
+    } catch (err: unknown) {
+      setReviewFeedback({
+        type: 'error',
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Error rejecting delayed offline order.',
+      });
+    } finally {
+      setReviewActionOrderId(null);
+    }
+  };
+
+  const delayedOrders: DelayedOfflineOrderReviewItem[] = useMemo(
+    () => monitoring?.delayed_offline_orders || [],
+    [monitoring]
+  );
+
+  const pendingDelayedCount = useMemo(
+    () =>
+      monitoring?.pending_delayed_review_count ??
+      delayedOrders.filter((d) => d.review_status === 'PENDING_REVIEW').length,
+    [monitoring, delayedOrders]
+  );
+
   const filteredSessions = useMemo(() => {
     const all = monitoring?.historical_sessions || [];
     if (statusFilter === 'ALL') return all;
@@ -338,7 +445,7 @@ export function BillingMonitoringView({
   }, [monitoring, statusFilter]);
 
   const computeLiveDuration = (session: BillingSessionSummary): number => {
-    if (session.status === 'STOPPED' || session.stopped_at) {
+    if (session.status === 'STOPPED' || session.stopped_at || nowTickMs === null) {
       return session.duration_seconds;
     }
     const startMs = new Date(session.started_at).getTime();
@@ -475,6 +582,14 @@ export function BillingMonitoringView({
                         Terminal #{term.terminal_number} ·{' '}
                         {term.device_name || 'Counter Terminal'}
                       </h4>
+                      <div className="text-[11px] text-[#777777] mt-0.5">
+                        Last Synced:{' '}
+                        <span className="font-semibold text-[#222222]">
+                          {term.last_synced_at
+                            ? formatTimestampIST(term.last_synced_at)
+                            : 'Never synced'}
+                        </span>
+                      </div>
                     </div>
 
                     <span
@@ -501,7 +616,7 @@ export function BillingMonitoringView({
                       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                         <div className="p-2.5 rounded-lg bg-emerald-50/70 border border-emerald-200">
                           <span className="text-[10px] font-bold uppercase text-[#777777] block">
-                            Staff Member
+                            Session Starter
                           </span>
                           <span className="text-xs font-extrabold text-[#222222] mt-0.5 block">
                             {activeSess.staff_member_name ||
@@ -509,8 +624,17 @@ export function BillingMonitoringView({
                               'Counter Staff'}
                           </span>
                           {activeSess.cashier_code && (
-                            <span className="text-[10px] font-bold text-emerald-800">
+                            <span className="text-[10px] font-bold text-emerald-800 block">
                               {activeSess.cashier_code}
+                            </span>
+                          )}
+                          {activeSess.latest_order_cashier_name && (
+                            <span className="text-[10px] text-[#555555] mt-1 block">
+                              Order Cashier:{' '}
+                              <strong>{activeSess.latest_order_cashier_name}</strong>
+                              {activeSess.latest_order_cashier_code
+                                ? ` (${activeSess.latest_order_cashier_code})`
+                                : ''}
                             </span>
                           )}
                         </div>
@@ -640,6 +764,324 @@ export function BillingMonitoringView({
                       </span>
                       <span className="font-semibold">
                         {formatTimestampIST(lastEvent.created_at)}
+                      </span>
+                    </div>
+                  )}
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* 1B. Delayed Offline Order Owner Review Section */}
+      <section
+        aria-label="Delayed Offline Orders Review"
+        className="bg-white rounded-xl border border-[#E8E3C3] p-5 shadow-2xs space-y-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <h3 className="text-sm font-extrabold text-[#222222] uppercase tracking-wider flex items-center gap-2">
+                <Clock className="w-4 h-4 text-[#C43C1E]" />
+                <span>Delayed Offline Order Review</span>
+              </h3>
+              <span
+                aria-label="Pending delayed review count"
+                className={`px-2.5 py-0.5 rounded-full text-[11px] font-black uppercase border ${
+                  pendingDelayedCount > 0
+                    ? 'bg-amber-100 text-amber-950 border-amber-300'
+                    : 'bg-neutral-100 text-neutral-700 border-neutral-300'
+                }`}
+              >
+                {pendingDelayedCount} Pending Review
+              </span>
+            </div>
+            <p className="text-xs text-[#777777] mt-1">
+              Offline orders whose original billing session was already stopped before reconnection are held here and excluded from finalized financial totals until explicitly approved by the Owner.
+            </p>
+          </div>
+        </div>
+
+        {/* Explicit Security Limitation Warning Banner */}
+        <div
+          role="note"
+          aria-label="Untrusted Client Timestamp Security Warning"
+          className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 text-xs space-y-1"
+        >
+          <div className="font-extrabold flex items-center gap-1.5">
+            <AlertCircle className="w-4 h-4 text-amber-700 shrink-0" />
+            <span>
+              Security Warning — Client Completion Timestamp Is Unverified & Untrusted
+            </span>
+          </div>
+          <p className="text-[11px] text-amber-900 leading-relaxed">
+            A browser-generated <code>client_completed_at</code> timestamp is untrusted client input and cannot independently prove that payment occurred during the original billing session. Verify physical cash/UPI/card receipt and cashier shift records before approving any delayed offline order.
+          </p>
+        </div>
+
+        {reviewFeedback && (
+          <div
+            role="status"
+            className={`p-3 rounded-xl border text-xs font-bold flex items-center justify-between gap-2 ${
+              reviewFeedback.type === 'success'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                : 'bg-red-50 border-red-200 text-red-900'
+            }`}
+          >
+            <span>{reviewFeedback.message}</span>
+            <button
+              type="button"
+              onClick={() => setReviewFeedback(null)}
+              className="text-[11px] underline cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {delayedOrders.length === 0 ? (
+          <div className="p-6 text-center text-xs text-[#777777] bg-[#FAF8E8]/50 rounded-xl border border-[#E8E3C3]">
+            No delayed offline orders pending or recorded.
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {delayedOrders.map((item) => {
+              const isPending = item.review_status === 'PENDING_REVIEW';
+              const isApproved = item.review_status === 'APPROVED';
+              const isRejected = item.review_status === 'REJECTED';
+              const isActionBusy = reviewActionOrderId === item.id;
+
+              return (
+                <article
+                  key={item.id}
+                  aria-label={`Delayed Order ${item.id}`}
+                  className={`rounded-xl border p-4 space-y-3 ${
+                    isPending
+                      ? 'bg-amber-50/30 border-amber-300'
+                      : isApproved
+                        ? 'bg-emerald-50/20 border-emerald-200'
+                        : 'bg-rose-50/20 border-rose-200'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2 pb-2.5 border-b border-[#E8E3C3]">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs font-black text-[#222222]">
+                          Order ID: {item.id}
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-[#FAF8E8] border border-[#E8E3C3] text-[11px] font-bold text-[#222222]">
+                          Token {item.token}
+                        </span>
+                        <span
+                          className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase border ${
+                            isPending
+                              ? 'bg-amber-100 text-amber-950 border-amber-300'
+                              : isApproved
+                                ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                                : 'bg-rose-100 text-rose-900 border-rose-300'
+                          }`}
+                        >
+                          {item.review_status}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-[#555555] mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
+                        <span>
+                          <strong>Original Terminal:</strong> {item.store_name} · Terminal #{item.terminal_number}
+                        </span>
+                        <span>
+                          <strong>Original Billing Session:</strong>{' '}
+                          <code className="font-mono text-[10px]">
+                            {item.billing_session_id}
+                          </code>
+                          {item.session_started_at
+                            ? ` (${formatTimestampIST(item.session_started_at)} → ${
+                                item.session_stopped_at
+                                  ? formatTimestampIST(item.session_stopped_at)
+                                  : 'Stopped'
+                              })`
+                            : ''}
+                        </span>
+                        <span>
+                          <strong>Original Cashier:</strong>{' '}
+                          {item.staff_member_name ||
+                            item.cashier_profile_name ||
+                            'Staff'}
+                          {item.cashier_code ? ` (${item.cashier_code})` : ''}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="text-right">
+                      <div className="text-sm font-black text-[#C43C1E] tabular-nums">
+                        {formatPaise(item.total_paise)}
+                      </div>
+                      <div className="text-[10px] text-[#777777] tabular-nums">
+                        Subtotal {formatPaise(item.subtotal_paise)}
+                        {item.discount_paise > 0
+                          ? ` · Disc -${formatPaise(item.discount_paise)}`
+                          : ''}{' '}
+                        · GST {formatPaise(item.tax_paise)}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Timestamps & Payment Details */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+                    <div className="p-2.5 rounded-lg bg-white border border-[#E8E3C3]">
+                      <span className="text-[10px] font-bold uppercase text-amber-800 block">
+                        Client Completion Time (Unverified / Untrusted)
+                      </span>
+                      <span className="font-bold text-[#222222] mt-0.5 block">
+                        {formatTimestampIST(item.client_completed_at)}
+                      </span>
+                    </div>
+
+                    <div className="p-2.5 rounded-lg bg-white border border-[#E8E3C3]">
+                      <span className="text-[10px] font-bold uppercase text-[#777777] block">
+                        Server Receipt Timestamp (Authoritative)
+                      </span>
+                      <span className="font-bold text-[#222222] mt-0.5 block">
+                        {formatTimestampIST(item.server_received_at)}
+                      </span>
+                    </div>
+
+                    <div className="p-2.5 rounded-lg bg-white border border-[#E8E3C3]">
+                      <span className="text-[10px] font-bold uppercase text-[#777777] block">
+                        Payment Details
+                      </span>
+                      <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                        {item.payments.map((p, idx) => (
+                          <span
+                            key={`${item.id}-pay-${idx}`}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-950 font-bold uppercase text-[11px]"
+                          >
+                            <span>{p.method}</span>
+                            <span>{formatPaise(p.amount_paise)}</span>
+                            {p.upi_utr && (
+                              <span className="font-mono text-[10px]">
+                                (UTR: {p.upi_utr})
+                              </span>
+                            )}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Line Items Summary */}
+                  <div className="text-xs text-[#555555] bg-white p-2.5 rounded-lg border border-[#E8E3C3]">
+                    <span className="font-bold text-[#222222]">Items: </span>
+                    {item.items
+                      .map(
+                        (it) =>
+                          `${it.quantity}x ${it.product_name}${
+                            it.variant_label ? ` (${it.variant_label})` : ''
+                          }${it.addon_label ? ` + ${it.addon_label}` : ''} [${formatPaise(
+                            it.total_price_paise
+                          )}]`
+                      )
+                      .join(', ')}
+                  </div>
+
+                  {/* Decision & Audit Information or Action Controls */}
+                  {isPending ? (
+                    <div className="pt-2 flex flex-col gap-2">
+                      {rejectingOrderId === item.id ? (
+                        <div className="p-3 rounded-lg bg-white border border-rose-300 space-y-2">
+                          <label
+                            htmlFor={`reject-reason-${item.id}`}
+                            className="text-xs font-bold text-rose-900 block"
+                          >
+                            Mandatory Rejection Reason
+                          </label>
+                          <input
+                            id={`reject-reason-${item.id}`}
+                            type="text"
+                            value={rejectionReasons[item.id] || ''}
+                            onChange={(e) =>
+                              setRejectionReasons((prev) => ({
+                                ...prev,
+                                [item.id]: e.target.value,
+                              }))
+                            }
+                            placeholder="Explain why this delayed offline order is rejected..."
+                            className="w-full px-3 py-1.5 rounded-lg border border-[#E8E3C3] text-xs"
+                          />
+                          <div className="flex items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              disabled={isActionBusy}
+                              onClick={() => setRejectingOrderId(null)}
+                              className="px-3 py-1.5 rounded-lg bg-neutral-100 text-neutral-800 text-xs font-bold cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isActionBusy}
+                              onClick={() =>
+                                void handleRejectDelayedOrder(item.id)
+                              }
+                              className="px-3 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-800 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                            >
+                              {isActionBusy
+                                ? 'Rejecting...'
+                                : 'Confirm Rejection'}
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            disabled={isActionBusy}
+                            onClick={() => setRejectingOrderId(item.id)}
+                            aria-label={`Reject delayed order ${item.id}`}
+                            className="px-3 py-1.5 rounded-lg bg-white hover:bg-rose-50 border border-rose-300 text-rose-800 text-xs font-bold cursor-pointer disabled:opacity-50"
+                          >
+                            Reject Order
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isActionBusy}
+                            onClick={() =>
+                              void handleApproveDelayedOrder(item.id)
+                            }
+                            aria-label={`Approve delayed order ${item.id}`}
+                            className="px-3.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                          >
+                            {isActionBusy ? 'Approving...' : 'Approve Order'}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="pt-2 border-t border-[#E8E3C3] text-xs flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <strong>Owner Decision:</strong>{' '}
+                        <span
+                          className={
+                            isApproved
+                              ? 'text-emerald-800 font-bold'
+                              : 'text-rose-800 font-bold'
+                          }
+                        >
+                          {item.review_status}
+                        </span>{' '}
+                        by {item.reviewed_by_name || 'Owner'} at{' '}
+                        {formatTimestampIST(item.reviewed_at)}
+                        {isRejected && item.rejection_reason && (
+                          <span className="block text-rose-900 mt-0.5">
+                            <strong>Rejection Reason:</strong>{' '}
+                            {item.rejection_reason}
+                          </span>
+                        )}
+                      </div>
+                      <span className="text-[11px] text-[#777777]">
+                        {isApproved
+                          ? `Included once in Session ${item.billing_session_id}`
+                          : 'Excluded from finalized sales'}
                       </span>
                     </div>
                   )}

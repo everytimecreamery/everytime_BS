@@ -10,6 +10,7 @@
 import { supabase } from '@/lib/supabase/client';
 import {
   submitOrderAction,
+  getStaffOrdersAction,
   correctPaymentMethodAction,
   updateOrderAction,
   type SplitPaymentTenderInput,
@@ -20,14 +21,30 @@ export interface PushOrderResult {
   success: boolean;
   orderId?: string;
   data?: any;
+  delayedReview?: boolean;
+  reviewStatus?: 'PENDING_REVIEW' | 'APPROVED' | 'REJECTED';
+  rejectionReason?: string | null;
   error?: string;
 }
 
 export function classifySyncError(errorMessage?: string): OrderSyncErrorKind {
   const msg = (errorMessage || '').toLowerCase();
   if (
+    msg.includes('awaiting owner review') ||
+    msg.includes('pending_owner_review')
+  ) {
+    return 'delayed_review';
+  }
+  if (msg.includes('owner rejected') || msg.includes('has already been rejected')) {
+    return 'rejected';
+  }
+  if (
     msg.includes('billing session inactive') ||
-    msg.includes('billing is currently stopped')
+    msg.includes('billing is currently stopped') ||
+    msg.includes('billing session attribution required') ||
+    msg.includes('billing session attribution mismatch') ||
+    msg.includes('does not belong to terminal') ||
+    msg.includes('does not belong to store')
   ) {
     return 'validation';
   }
@@ -76,6 +93,7 @@ export async function pushOrderToDatabase(
   payments?: SplitPaymentTenderInput[],
   options?: {
     terminalId?: string | null;
+    billingSessionId?: string | null;
     staffMemberId?: string | null;
   }
 ): Promise<PushOrderResult> {
@@ -87,6 +105,9 @@ export async function pushOrderToDatabase(
       changePaise,
       payments,
       ...(options?.terminalId !== undefined ? { terminalId: options.terminalId } : {}),
+      ...(options?.billingSessionId !== undefined
+        ? { billingSessionId: options.billingSessionId }
+        : {}),
       ...(options?.staffMemberId !== undefined ? { staffMemberId: options.staffMemberId } : {}),
     });
 
@@ -95,10 +116,20 @@ export async function pushOrderToDatabase(
       return { success: false, error: result.error };
     }
 
+    const data = result.data;
+    const isDelayed =
+      Boolean(data?.delayed_review) ||
+      data?.status === 'PENDING_OWNER_REVIEW' ||
+      data?.review_status === 'PENDING_REVIEW' ||
+      data?.review_status === 'REJECTED';
+
     return {
       success: true,
-      orderId: result.data?.order_id || result.data?.orderId || order.id,
-      data: result.data,
+      orderId: data?.order_id || data?.orderId || order.id,
+      data,
+      delayedReview: isDelayed,
+      reviewStatus: data?.review_status,
+      rejectionReason: data?.rejection_reason ?? null,
     };
   } catch (err: any) {
     console.error('[pushOrderToDatabase] Unexpected exception:', err);
@@ -118,24 +149,44 @@ export async function fetchOrdersFromDatabaseWithStatus(): Promise<{
   authExpired?: boolean;
 }> {
   try {
-    const { data, error } = await supabase
-      .from('orders')
-      .select(
-        `
+    let data: any[] | null = null;
+    let queryError: { message: string } | null = null;
+
+    if (typeof getStaffOrdersAction === 'function') {
+      try {
+        const actionRes = await getStaffOrdersAction();
+        if (actionRes?.success && Array.isArray(actionRes.data)) {
+          data = actionRes.data;
+        } else if (actionRes && !actionRes.success && actionRes.error) {
+          queryError = { message: actionRes.error };
+        }
+      } catch {
+        // Fallback to direct Supabase query in test/mock environments
+      }
+    }
+
+    if (!data && !queryError) {
+      const res = await supabase
+        .from('orders')
+        .select(
+          `
         *,
         order_items (*),
         payments (*)
       `
-      )
-      .eq('status', 'COMPLETED')
-      .order('client_completed_at', { ascending: false });
+        )
+        .eq('status', 'COMPLETED')
+        .order('client_completed_at', { ascending: false });
+      data = res.data as any[] | null;
+      queryError = res.error;
+    }
 
-    if (error) {
-      console.warn('[fetchOrdersFromDatabase] Query error:', error);
-      const kind = classifySyncError(error.message);
+    if (queryError) {
+      console.warn('[fetchOrdersFromDatabase] Query error:', queryError);
+      const kind = classifySyncError(queryError.message);
       return {
         orders: [],
-        error: error.message,
+        error: queryError.message,
         authExpired: kind === 'auth_expired',
       };
     }
@@ -154,6 +205,9 @@ export async function fetchOrdersFromDatabaseWithStatus(): Promise<{
       syncError: null,
       syncRequiresAuth: false,
       syncedAt: rec.server_received_at || rec.client_completed_at,
+      terminalId: rec.terminal_id ?? null,
+      billingSessionId: rec.billing_session_id ?? null,
+      staffMemberId: rec.staff_member_id ?? null,
       items: (rec.order_items || []).map((it: any) => ({
         lineId: it.id,
         productId: it.menu_item_id || it.id,

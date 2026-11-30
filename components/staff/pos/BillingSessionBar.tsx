@@ -47,7 +47,10 @@ interface BillingSessionBarProps {
   billingStatus: TerminalBillingStatusSnapshot | null;
   isLoading: boolean;
   isActionPending: boolean;
+  statusLoaded?: boolean;
+  statusError?: string | null;
   selectedStaffMemberId: string;
+  lockCashierSelection?: boolean;
   onSelectStaffMember: (staffMemberId: string) => void;
   onStartBilling: () => Promise<void>;
   onStopBilling: (stopReason?: string) => Promise<void>;
@@ -59,7 +62,10 @@ export function BillingSessionBar({
   billingStatus,
   isLoading,
   isActionPending,
+  statusLoaded = true,
+  statusError = null,
   selectedStaffMemberId,
+  lockCashierSelection = false,
   onSelectStaffMember,
   onStartBilling,
   onStopBilling,
@@ -69,7 +75,12 @@ export function BillingSessionBar({
   const [stopReason, setStopReason] = useState('');
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
 
-  const isActive = Boolean(billingStatus?.active && billingStatus?.active_session);
+  const isActive = Boolean(
+    statusLoaded &&
+      !isLoading &&
+      billingStatus?.active &&
+      billingStatus?.active_session
+  );
   const activeSession = billingStatus?.active_session || null;
   const previousSession = billingStatus?.previous_session || null;
   const activeCashiers: ActiveCashierOption[] = billingStatus?.active_cashiers || [];
@@ -180,7 +191,11 @@ export function BillingSessionBar({
           ) : (
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <span className="font-bold text-amber-950">
-                Billing is currently stopped. Start billing to enable counter checkouts.
+                {isLoading && !statusLoaded
+                  ? 'Verifying terminal billing status from server...'
+                  : !statusLoaded && statusError
+                    ? `Billing status unavailable (${statusError}). Start billing to enable counter checkouts.`
+                    : 'Billing is currently stopped. Start billing to enable counter checkouts.'}
               </span>
               {previousSession && (
                 <span
@@ -217,7 +232,7 @@ export function BillingSessionBar({
             >
               Employee:
             </label>
-            {activeCashiers.length > 0 ? (
+            {activeCashiers.length > 0 && !lockCashierSelection ? (
               <select
                 id="pos-cashier-select"
                 aria-label="Selected Employee"

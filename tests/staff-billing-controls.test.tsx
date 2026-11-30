@@ -146,26 +146,26 @@ describe('Staff Portal Manual Billing Session Controls (Stage D)', () => {
     const startBtn = screen.getByRole('button', { name: /START BILLING/i });
     expect(startBtn).toBeInTheDocument();
 
-    // Add an item to cart and attempt to click Proceed to Payment while Billing is OFF
+    // Add an item to cart while Billing is OFF (draft cart building remains enabled)
     fireEvent.click(screen.getByRole('button', { name: /Sundaes/i }));
     fireEvent.click(
       screen.getByRole('article', { name: /Hot Chocolate Fudge/i })
     );
 
     const cart = screen.getByLabelText('Order Cart');
-    fireEvent.click(
-      within(cart).getByRole('button', { name: /PROCEED TO PAYMENT|CONTINUE/i })
-    );
+    expect(within(cart).getByText('Hot Chocolate Fudge')).toBeInTheDocument();
+    expect(within(cart).getByText(/START BILLING TO CHECKOUT/i)).toBeInTheDocument();
 
-    // Payment preview modal must NOT open; error alert is shown
+    const proceedBtn = within(cart).getByRole('button', {
+      name: /PROCEED TO PAYMENT|CONTINUE/i,
+    });
+    expect(proceedBtn).toBeDisabled();
+    fireEvent.click(proceedBtn);
+
+    // Payment preview modal must NOT open
     expect(
       screen.queryByRole('dialog', { name: /Payment Preview/i })
     ).not.toBeInTheDocument();
-    expect(
-      screen.getByText(
-        /Billing is currently stopped\. Click START BILLING before proceeding to payment\./i
-      )
-    ).toBeInTheDocument();
   });
 
   it('2. Waits for authoritative server confirmation before transitioning from OFF to ON and prevents duplicate clicks', async () => {
@@ -399,5 +399,189 @@ describe('Staff Portal Manual Billing Session Controls (Stage D)', () => {
     expect(screen.getByLabelText('Session order count')).toHaveTextContent(
       '0 orders'
     );
+  });
+
+  it('5. Blocks checkout and disables PROCEED TO PAYMENT while initial billing status is still loading', async () => {
+    let resolveStatus!: (val: any) => void;
+    mockGetCurrentBillingSessionAction.mockReturnValueOnce(
+      new Promise((res) => {
+        resolveStatus = res;
+      })
+    );
+
+    render(<StaffPOSWorkspace />);
+
+    // Add item while status is loading (draft cart management is allowed)
+    fireEvent.click(screen.getByRole('button', { name: /Sundaes/i }));
+    fireEvent.click(
+      screen.getByRole('article', { name: /Hot Chocolate Fudge/i })
+    );
+
+    const cart = screen.getByLabelText('Order Cart');
+    expect(within(cart).getByText('Hot Chocolate Fudge')).toBeInTheDocument();
+    expect(
+      within(cart).getByText(/START BILLING TO CHECKOUT/i)
+    ).toBeInTheDocument();
+
+    const proceedBtn = within(cart).getByRole('button', {
+      name: /PROCEED TO PAYMENT|CONTINUE/i,
+    });
+    expect(proceedBtn).toBeDisabled();
+    fireEvent.click(proceedBtn);
+    expect(
+      screen.queryByRole('dialog', { name: /Payment Preview/i })
+    ).not.toBeInTheDocument();
+
+    // Once server confirms ACTIVE billing session, PROCEED TO PAYMENT becomes enabled
+    resolveStatus({
+      success: true,
+      data: {
+        ...baseOffSnapshot,
+        active: true,
+        active_session: {
+          session_id: SESSION_1_ID,
+          store_id: STORE_1_ID,
+          terminal_id: TERMINAL_1_ID,
+          staff_member_id: EMP_ROHAN_ID,
+          staff_member_name: 'Rohan Sharma',
+          cashier_code: 'ROHAN-01',
+          started_at: '2026-11-28T11:00:00.000Z',
+          started_by: '22222222-2222-2222-2222-222222222222',
+          started_by_name: 'Staff Alex',
+          status: 'ACTIVE' as const,
+          order_count: 0,
+          sales_total_paise: 0,
+        },
+      },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText('BILLING ON')).toBeInTheDocument();
+    });
+    expect(proceedBtn).not.toBeDisabled();
+  });
+
+  it('6. Treats failed billing-status request as unavailable (never as billing ON) and blocks checkout', async () => {
+    mockGetCurrentBillingSessionAction.mockResolvedValueOnce({
+      success: false,
+      error: 'Unable to reach Supabase billing status RPC.',
+    });
+
+    render(<StaffPOSWorkspace />);
+
+    await waitFor(() => {
+      expect(
+        screen.getAllByText(/Billing status unavailable/i).length
+      ).toBeGreaterThanOrEqual(1);
+    });
+
+    // Add item to draft cart
+    fireEvent.click(screen.getByRole('button', { name: /Sundaes/i }));
+    fireEvent.click(
+      screen.getByRole('article', { name: /Hot Chocolate Fudge/i })
+    );
+
+    const cart = screen.getByLabelText('Order Cart');
+    expect(within(cart).getByText('Hot Chocolate Fudge')).toBeInTheDocument();
+    expect(
+      within(cart).getByText(/BILLING STATUS UNAVAILABLE — START BILLING TO CHECKOUT/i)
+    ).toBeInTheDocument();
+
+    const proceedBtn = within(cart).getByRole('button', {
+      name: /PROCEED TO PAYMENT|CONTINUE/i,
+    });
+    expect(proceedBtn).toBeDisabled();
+    fireEvent.click(proceedBtn);
+    expect(
+      screen.queryByRole('dialog', { name: /Payment Preview/i })
+    ).not.toBeInTheDocument();
+  });
+
+  it('7. Closes payment preview and blocks payment confirmation if billing transitions to OFF while preview is open, keeping draft carts intact', async () => {
+    const activeSnapshot = {
+      ...baseOffSnapshot,
+      active: true,
+      active_session: {
+        session_id: SESSION_1_ID,
+        store_id: STORE_1_ID,
+        terminal_id: TERMINAL_1_ID,
+        staff_member_id: EMP_ROHAN_ID,
+        staff_member_name: 'Rohan Sharma',
+        cashier_code: 'ROHAN-01',
+        started_at: '2026-11-28T11:00:00.000Z',
+        started_by: '22222222-2222-2222-2222-222222222222',
+        started_by_name: 'Staff Alex',
+        status: 'ACTIVE' as const,
+        order_count: 1,
+        sales_total_paise: 15645,
+      },
+    };
+
+    mockGetCurrentBillingSessionAction.mockResolvedValueOnce({
+      success: true,
+      data: activeSnapshot,
+    });
+
+    render(<StaffPOSWorkspace />);
+
+    await waitFor(() => {
+      expect(screen.getByText('BILLING ON')).toBeInTheDocument();
+    });
+
+    // Build draft cart #001
+    fireEvent.click(screen.getByRole('button', { name: /Sundaes/i }));
+    fireEvent.click(
+      screen.getByRole('article', { name: /Hot Chocolate Fudge/i })
+    );
+
+    const cart = screen.getByLabelText('Order Cart');
+    const proceedBtn = within(cart).getByRole('button', {
+      name: /PROCEED TO PAYMENT|CONTINUE/i,
+    });
+    expect(proceedBtn).not.toBeDisabled();
+    fireEvent.click(proceedBtn);
+
+    // Payment preview is open
+    expect(
+      screen.getByRole('dialog', { name: /Payment Preview/i })
+    ).toBeInTheDocument();
+
+    // Now stop billing while draft cart exists
+    mockStopBillingSessionAction.mockResolvedValueOnce({
+      success: true,
+      data: {
+        ...activeSnapshot.active_session,
+        status: 'STOPPED',
+        stopped_at: '2026-11-28T13:00:00.000Z',
+      },
+    });
+    mockGetCurrentBillingSessionAction.mockResolvedValue({
+      success: true,
+      data: baseOffSnapshot,
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /STOP BILLING/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText('BILLING OFF')).toBeInTheDocument();
+      expect(
+        screen.queryByRole('dialog', { name: /Payment Preview/i })
+      ).not.toBeInTheDocument();
+    });
+    expect(proceedBtn).toBeDisabled();
+    expect(
+      within(cart).getByText(/START BILLING TO CHECKOUT/i)
+    ).toBeInTheDocument();
+
+    // Existing draft cart items remain intact and editable while billing is OFF
+    expect(within(cart).getByText('Hot Chocolate Fudge')).toBeInTheDocument();
+    const increaseBtn = within(cart).getByRole('button', {
+      name: /Increase quantity of Hot Chocolate Fudge/i,
+    });
+    fireEvent.click(increaseBtn);
+    expect(
+      within(cart).getByRole('listitem', { name: /2x Hot Chocolate Fudge/i })
+    ).toBeInTheDocument();
+    expect(mockPushOrderToDatabase).not.toHaveBeenCalled();
   });
 });

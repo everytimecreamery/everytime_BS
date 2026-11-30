@@ -35,22 +35,21 @@ export type PaymentMethod = 'CASH' | 'UPI' | 'CARD';
 
 export type PaymentStatus = 'UNPAID' | 'PAID';
 
-export type OrderSyncStatus = 'LOCAL_ONLY' | 'PENDING_SYNC' | 'SYNCED' | 'SYNC_FAILED';
+export type OrderSyncStatus =
+  | 'LOCAL_ONLY'
+  | 'PENDING_SYNC'
+  | 'SYNCED'
+  | 'SYNC_FAILED'
+  | 'PENDING_OWNER_REVIEW'
+  | 'REJECTED';
 
-export type OrderSyncErrorKind = 'network' | 'auth_expired' | 'validation' | 'unknown';
-
-export interface OrderModification {
-  id: string;
-  modifiedAt: string;
-  previousTotalPaise: number;
-  newTotalPaise: number;
-  differencePaise: number;
-  previousItems: POSCartItem[];
-  newItems: POSCartItem[];
-  previousDiscount: DiscountConfig;
-  newDiscount: DiscountConfig;
-  reason?: string;
-}
+export type OrderSyncErrorKind =
+  | 'network'
+  | 'auth_expired'
+  | 'validation'
+  | 'delayed_review'
+  | 'rejected'
+  | 'unknown';
 
 export interface OriginalPaymentInfo {
   totalPaise: number;
@@ -89,6 +88,12 @@ export interface PosOrder {
   completedAt: string | null;
   businessDate?: string;
 
+  // Operational Attribution Captured at Checkout
+  terminalId?: string | null;
+  billingSessionId?: string | null;
+  staffMemberId?: string | null;
+  staffMemberName?: string | null;
+
   // Cloud Synchronization Tracking
   syncStatus?: OrderSyncStatus;
   syncError?: string | null;
@@ -96,12 +101,11 @@ export interface PosOrder {
   syncRequiresAuth?: boolean;
   syncedAt?: string | null;
   lastSyncAttemptAt?: string | null;
+  delayedReviewStatus?: 'PENDING_REVIEW' | 'APPROVED' | 'REJECTED';
+  rejectionReason?: string | null;
 
-  // Feature Enhancement: Edit Previous Orders & Audit Trail
+  // Immutable Original Payment Snapshot for Discrepancy Reporting
   originalPayment?: OriginalPaymentInfo;
-  modifications?: OrderModification[];
-  modificationCount?: number;
-  lastModifiedAt?: string;
 }
 
 /**
@@ -479,8 +483,6 @@ export function completeOrderPayment(
       changePaise: method === 'CASH' ? changePaise : undefined,
       paidAt: now,
     },
-    modifications: order.modifications ?? [],
-    modificationCount: order.modificationCount ?? 0,
   };
 }
 

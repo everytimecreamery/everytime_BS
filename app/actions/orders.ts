@@ -2,6 +2,7 @@
 
 import { cookies } from 'next/headers';
 import { createClient } from '@/utils/supabase/server';
+import { createServerAdminClient } from '@/lib/supabase/server';
 import { requireOwner, requireStaff } from '@/lib/auth/rbac';
 import { PosOrder, PaymentMethod } from '@/lib/pos/order';
 
@@ -24,12 +25,14 @@ export async function submitOrderAction(payload: {
   changePaise?: number;
   payments?: SplitPaymentTenderInput[];
   terminalId?: string | null;
+  billingSessionId?: string | null;
   cashierId?: string | null;
   staffMemberId?: string | null;
 }): Promise<ActionResponse> {
   try {
-    // 1. Staff or Owner permitted; cashier identity strictly derived from SSR session
-    const { user, profile } = await requireStaff();
+    // 1. Staff or Owner permitted; cashier identity strictly derived from server session
+    const auth = await requireStaff();
+    const { user, profile } = auth;
 
     // Prevent explicit cashier impersonation attempts
     if (payload.cashierId && payload.cashierId !== user.id) {
@@ -110,9 +113,6 @@ export async function submitOrderAction(payload: {
       };
     }
 
-    const cookieStore = await cookies();
-    const supabase = createClient(cookieStore);
-
     const seqParts = (order.token || '').split('-');
     const seqNum = parseInt(
       seqParts.length > 1 ? seqParts[1] : (order.token || '').replace(/\D/g, '') || '1',
@@ -129,9 +129,65 @@ export async function submitOrderAction(payload: {
       expected_unit_price_paise: it.unitPricePaise,
     }));
 
+    const effectiveTerminalId =
+      payload.terminalId !== undefined
+        ? payload.terminalId
+        : order.terminalId ?? null;
+    const effectiveBillingSessionId =
+      payload.billingSessionId !== undefined
+        ? payload.billingSessionId
+        : order.billingSessionId ?? null;
+    const effectiveStaffMemberId =
+      payload.staffMemberId !== undefined
+        ? payload.staffMemberId
+        : order.staffMemberId;
+
+    if (auth.authType === 'staff_pin' && auth.staffSession) {
+      const admin = createServerAdminClient() as any;
+      const staffRpcArgs: Record<string, unknown> = {
+        p_session_token_hash: auth.staffSession.tokenHash,
+        p_order_id: order.id,
+        p_terminal_id: effectiveTerminalId,
+        p_token_terminal: 'T1',
+        p_token_seq: Number.isFinite(seqNum) && seqNum > 0 ? seqNum : null,
+        p_items: rpcItems,
+        p_discount_percent: discountPercent,
+        p_discount_type: discountPercent > 0 ? 'PERCENTAGE' : null,
+        p_discount_reason: null,
+        p_payments: normalizedPayments,
+        p_client_completed_at: completedAt,
+        p_business_date: businessDate,
+        p_expected_subtotal_paise: order.subtotalPaise,
+        p_expected_total_paise: order.totalPaise,
+        p_staff_member_id: effectiveStaffMemberId ?? null,
+        p_billing_session_id: effectiveBillingSessionId ?? null,
+      };
+
+      const { data, error: rpcError } = await admin.rpc(
+        'complete_pos_checkout_as_staff',
+        staffRpcArgs
+      );
+
+      if (rpcError) {
+        return { success: false, error: rpcError.message };
+      }
+
+      return {
+        success: true,
+        data: data || {
+          orderId: order.id,
+          staffMemberId: auth.staffSession.staffMemberId,
+          storeId: auth.staffSession.storeId,
+        },
+      };
+    }
+
+    const cookieStore = await cookies();
+    const supabase = createClient(cookieStore);
+
     const rpcArgs: Record<string, unknown> = {
       p_order_id: order.id,
-      p_terminal_id: payload.terminalId ?? null,
+      p_terminal_id: effectiveTerminalId,
       p_token_terminal: 'T1',
       p_token_seq: Number.isFinite(seqNum) && seqNum > 0 ? seqNum : null,
       p_items: rpcItems,
@@ -146,8 +202,15 @@ export async function submitOrderAction(payload: {
       p_expected_total_paise: order.totalPaise,
     };
 
-    if (payload.staffMemberId !== undefined) {
-      rpcArgs.p_staff_member_id = payload.staffMemberId ?? null;
+    if (effectiveStaffMemberId !== undefined) {
+      rpcArgs.p_staff_member_id = effectiveStaffMemberId ?? null;
+    }
+
+    if (
+      payload.billingSessionId !== undefined ||
+      order.billingSessionId !== undefined
+    ) {
+      rpcArgs.p_billing_session_id = effectiveBillingSessionId;
     }
 
     const { data, error: rpcError } = await (supabase as any).rpc('complete_pos_checkout', rpcArgs);
@@ -162,6 +225,53 @@ export async function submitOrderAction(payload: {
     };
   } catch (err: any) {
     return { success: false, error: err?.message || 'Failed to submit order.' };
+  }
+}
+
+/**
+ * Staff or Owner order history read action with strict store isolation.
+ */
+export async function getStaffOrdersAction(): Promise<ActionResponse> {
+  try {
+    const auth = await requireStaff();
+    const storeId = auth.profile.store_id;
+
+    if (auth.authType === 'staff_pin' && auth.staffSession) {
+      const admin = createServerAdminClient() as any;
+      const { data, error } = await admin
+        .from('orders')
+        .select('*, order_items (*), payments (*)')
+        .eq('store_id', auth.staffSession.storeId)
+        .eq('status', 'COMPLETED')
+        .order('client_completed_at', { ascending: false });
+
+      if (error) {
+        return { success: false, error: error.message };
+      }
+      return { success: true, data: data || [] };
+    }
+
+    const cookieStore = await cookies();
+    const supabase = createClient(cookieStore) as any;
+
+    let query = supabase
+      .from('orders')
+      .select('*, order_items (*), payments (*)')
+      .eq('status', 'COMPLETED')
+      .order('client_completed_at', { ascending: false });
+
+    if (auth.profile.role === 'staff' && storeId) {
+      query = query.eq('store_id', storeId);
+    }
+
+    const { data, error } = await query;
+    if (error) {
+      return { success: false, error: error.message };
+    }
+
+    return { success: true, data: data || [] };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Failed to fetch orders.' };
   }
 }
 

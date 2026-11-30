@@ -1,15 +1,11 @@
 import { describe, it, expect, beforeEach } from 'vitest';
+import * as orderHistoryModule from '@/lib/pos/orderHistory';
 import {
   loadOrderHistory,
   addOrderToHistory,
   clearOrderHistory,
   filterAndSortOrderHistory,
   calculateHistoryRevenuePaise,
-  updateHistoricalOrder,
-  addItemToHistoricalOrder,
-  updateHistoricalOrderItemQuantity,
-  removeHistoricalOrderItem,
-  applyHistoricalOrderDiscount,
   calculatePaymentDifference,
 } from '@/lib/pos/orderHistory';
 import { createNewPosOrder, addItemToOrder, completeOrderPayment } from '@/lib/pos/order';
@@ -186,44 +182,15 @@ describe('Permanent Order History Unit Tests', () => {
     expect(total).toBe(o1.totalPaise + o2.totalPaise);
   });
 
-  it('8. Modifies an order in permanent history and persists updated totals and items', () => {
-    let order = createNewPosOrder('#001');
-    order = addItemToOrder(order, {
-      productId: 'gelato-classic-vanilla',
-      productName: 'Classic Vanilla',
-      unitPricePaise: 16900,
-    });
-    order = completeOrderPayment(order, 'CASH', 20000, 2255);
-    addOrderToHistory(order);
-
-    const initialTotal = order.totalPaise;
-
-    // Add another product to the order
-    const draft = addItemToHistoricalOrder(order, {
-      productId: 'waffle-nutella-bliss',
-      productName: 'Nutella Bliss',
-      unitPricePaise: 24900,
-    });
-
-    const { savedOrder, updatedOrders } = updateHistoricalOrder(order.id, draft, 'Added waffle');
-
-    expect(savedOrder.items).toHaveLength(2);
-    expect(savedOrder.totalPaise).toBeGreaterThan(initialTotal);
-    expect(updatedOrders).toHaveLength(1);
-
-    // Verify persisted in storage
-    const reloaded = loadOrderHistory();
-    expect(reloaded).toHaveLength(1);
-    expect(reloaded[0].items).toHaveLength(2);
-    expect(reloaded[0].totalPaise).toBe(savedOrder.totalPaise);
-
-    // Remove the newly added item and verify
-    const afterRemoval = removeHistoricalOrderItem(savedOrder, savedOrder.items[1].lineId);
-    expect(afterRemoval.items).toHaveLength(1);
-    expect(afterRemoval.totalPaise).toBe(initialTotal);
+  it('8. Enforces completed-order immutability: post-completion order editing helpers are absent', () => {
+    expect('updateHistoricalOrder' in orderHistoryModule).toBe(false);
+    expect('addItemToHistoricalOrder' in orderHistoryModule).toBe(false);
+    expect('updateHistoricalOrderItemQuantity' in orderHistoryModule).toBe(false);
+    expect('removeHistoricalOrderItem' in orderHistoryModule).toBe(false);
+    expect('applyHistoricalOrderDiscount' in orderHistoryModule).toBe(false);
   });
 
-  it('9. Preserves original payment method, amount, timestamp, and cash details upon editing', () => {
+  it('9. Preserves original payment method, amount, timestamp, and cash details on completed orders', () => {
     let order = createNewPosOrder('#001');
     order = addItemToOrder(order, {
       productId: 'p1',
@@ -235,11 +202,8 @@ describe('Permanent Order History Unit Tests', () => {
     const initialTotal = order.totalPaise;
     addOrderToHistory(order);
 
-    // Modify item quantity to 3
-    const draft = updateHistoricalOrderItemQuantity(order, order.items[0].lineId, 3);
-    const { savedOrder } = updateHistoricalOrder(order.id, draft);
+    const [savedOrder] = loadOrderHistory();
 
-    // Verification of preserved payment information
     expect(savedOrder.paymentMethod).toBe('CASH');
     expect(savedOrder.tenderedPaise).toBe(20000);
     expect(savedOrder.changePaise).toBe(9500);
@@ -250,30 +214,7 @@ describe('Permanent Order History Unit Tests', () => {
     expect(savedOrder.originalPayment?.paidAt).toBe(initialCompletedAt);
   });
 
-  it('10. Maintains complete modification audit trail with multiple edits', () => {
-    let order = createNewPosOrder('#001');
-    order = addItemToOrder(order, { productId: 'p1', productName: 'Item 1', unitPricePaise: 10000 });
-    order = completeOrderPayment(order, 'UPI');
-    addOrderToHistory(order);
-
-    // Edit 1: Increase quantity
-    const draft1 = updateHistoricalOrderItemQuantity(order, order.items[0].lineId, 2);
-    const res1 = updateHistoricalOrder(order.id, draft1, 'Customer requested double');
-
-    expect(res1.savedOrder.modificationCount).toBe(1);
-    expect(res1.savedOrder.modifications).toHaveLength(1);
-    expect(res1.savedOrder.modifications![0].differencePaise).toBeGreaterThan(0);
-
-    // Edit 2: Apply discount
-    const draft2 = applyHistoricalOrderDiscount(res1.savedOrder, { type: 'percent_10', percent: 10 });
-    const res2 = updateHistoricalOrder(order.id, draft2, 'Applied 10% coupon');
-
-    expect(res2.savedOrder.modificationCount).toBe(2);
-    expect(res2.savedOrder.modifications).toHaveLength(2);
-    expect(res2.savedOrder.modifications![1].previousTotalPaise).toBe(res1.savedOrder.totalPaise);
-  });
-
-  it('11. Calculates payment difference accurately (additional due vs refund)', () => {
+  it('10. Reports payment discrepancies without any refund status or refund workflow', () => {
     let order = createNewPosOrder('#001');
     order = addItemToOrder(order, { productId: 'p1', productName: 'Item 1', unitPricePaise: 10000 });
     order = completeOrderPayment(order, 'CARD');
@@ -284,18 +225,21 @@ describe('Permanent Order History Unit Tests', () => {
     expect(initialDiff.status).toBe('exact');
     expect(initialDiff.differencePaise).toBe(0);
 
-    // When total increases: additional due
-    const higherDraft = updateHistoricalOrderItemQuantity(order, order.items[0].lineId, 2);
-    const { savedOrder: higherOrder } = updateHistoricalOrder(order.id, higherDraft);
-    const dueDiff = calculatePaymentDifference(higherOrder);
-    expect(dueDiff.status).toBe('due');
-    expect(dueDiff.differencePaise).toBeGreaterThan(0);
+    // Underpaid discrepancy (total > originalPayment.totalPaise)
+    const underpaidDiff = calculatePaymentDifference({
+      ...order,
+      totalPaise: order.totalPaise + 1500,
+    });
+    expect(underpaidDiff.status).toBe('due');
+    expect(underpaidDiff.differencePaise).toBe(1500);
 
-    // When total decreases: refund due
-    const lowerDraft = applyHistoricalOrderDiscount(order, { type: 'percent_10', percent: 10 });
-    const { savedOrder: lowerOrder } = updateHistoricalOrder(order.id, lowerDraft);
-    const refundDiff = calculatePaymentDifference(lowerOrder);
-    expect(refundDiff.status).toBe('refund');
-    expect(refundDiff.differencePaise).toBeLessThan(0);
+    // Overpaid discrepancy (total < originalPayment.totalPaise): reports 'overpaid', never 'refund'
+    const overpaidDiff = calculatePaymentDifference({
+      ...order,
+      totalPaise: order.totalPaise - 1000,
+    });
+    expect(overpaidDiff.status).toBe('overpaid');
+    expect(overpaidDiff.status).not.toBe('refund');
+    expect(overpaidDiff.differencePaise).toBe(-1000);
   });
 });

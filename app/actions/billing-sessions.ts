@@ -2,6 +2,7 @@
 
 import { cookies } from 'next/headers';
 import { createClient } from '@/utils/supabase/server';
+import { createServerAdminClient } from '@/lib/supabase/server';
 import { requireOwner, requireStaff } from '@/lib/auth/rbac';
 import { calculateTaxSplitPaise } from '@/lib/pos/calculations';
 
@@ -51,6 +52,9 @@ export interface BillingSessionSummary {
   cash_paise: number;
   upi_paise: number;
   card_paise: number;
+  latest_order_staff_member_id?: string | null;
+  latest_order_cashier_name?: string | null;
+  latest_order_cashier_code?: string | null;
 }
 
 export interface TerminalBillingStatusSnapshot {
@@ -64,6 +68,7 @@ export interface TerminalBillingStatusSnapshot {
     store_id: string;
     terminal_number: string;
     device_name: string | null;
+    last_synced_at?: string | null;
   };
   actor: {
     id: string;
@@ -190,11 +195,87 @@ export interface OwnerTerminalMonitorCard {
   terminal_id: string;
   terminal_number: string;
   device_name: string | null;
+  last_synced_at?: string | null;
   billing_active: boolean;
   status: 'ON' | 'OFF';
   active_session: BillingSessionSummary | null;
   last_session: BillingSessionSummary | null;
   last_event: BillingSessionEventRecord | null;
+}
+
+export interface DelayedOfflineOrderLineItem {
+  menu_item_id: string | null;
+  product_name: string;
+  variant_label: string | null;
+  addon_label: string | null;
+  quantity: number;
+  unit_price_paise: number;
+  addon_price_paise: number;
+  total_price_paise: number;
+}
+
+export interface DelayedOfflineOrderPayment {
+  method: 'cash' | 'upi' | 'card';
+  amount_paise: number;
+  upi_utr: string | null;
+}
+
+export interface DelayedOfflineOrderEventRecord {
+  id: string;
+  delayed_order_id: string;
+  store_id: string;
+  terminal_id: string;
+  billing_session_id: string;
+  event_type: 'QUEUED_FOR_REVIEW' | 'APPROVED' | 'REJECTED';
+  actor_id: string;
+  actor_name: string | null;
+  actor_role: 'staff' | 'owner';
+  reason: string | null;
+  metadata: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface DelayedOfflineOrderReviewItem {
+  id: string;
+  token: string;
+  token_terminal: string;
+  token_seq: number | null;
+  store_id: string;
+  store_name: string;
+  terminal_id: string;
+  terminal_number: string;
+  device_name: string | null;
+  billing_session_id: string;
+  session_started_at: string | null;
+  session_stopped_at: string | null;
+  session_status: 'ACTIVE' | 'STOPPED' | string;
+  cashier_id: string;
+  cashier_profile_name: string | null;
+  staff_member_id: string | null;
+  staff_member_name: string | null;
+  cashier_code: string | null;
+  subtotal_paise: number;
+  discount_paise: number;
+  discount_percent: number;
+  discount_type: string | null;
+  discount_reason: string | null;
+  tax_paise: number;
+  cgst_paise: number;
+  sgst_paise: number;
+  total_paise: number;
+  items: DelayedOfflineOrderLineItem[];
+  payments: DelayedOfflineOrderPayment[];
+  client_completed_at: string;
+  client_timestamp_untrusted: boolean;
+  server_received_at: string;
+  business_date: string;
+  review_status: 'PENDING_REVIEW' | 'APPROVED' | 'REJECTED';
+  reviewed_by: string | null;
+  reviewed_by_name: string | null;
+  reviewed_at: string | null;
+  rejection_reason: string | null;
+  approved_order_id: string | null;
+  events: DelayedOfflineOrderEventRecord[];
 }
 
 export interface OwnerBillingMonitoringPayload {
@@ -203,6 +284,8 @@ export interface OwnerBillingMonitoringPayload {
   active_sessions: BillingSessionSummary[];
   historical_sessions: BillingSessionSummary[];
   recent_events: BillingSessionEventRecord[];
+  delayed_offline_orders?: DelayedOfflineOrderReviewItem[];
+  pending_delayed_review_count?: number;
 }
 
 function computeDurationSeconds(
@@ -283,7 +366,8 @@ export async function startBillingSessionAction(input: {
   staffMemberId?: string | null;
 }): Promise<BillingSessionActionResult> {
   try {
-    const { profile } = await requireStaff();
+    const auth = await requireStaff();
+    const { profile } = auth;
 
     const requestedStoreId = input.storeId ? input.storeId.trim() : null;
     if (requestedStoreId && !UUID_REGEX.test(requestedStoreId)) {
@@ -323,6 +407,33 @@ export async function startBillingSessionAction(input: {
       : null;
     if (requestedStaffMemberId && !UUID_REGEX.test(requestedStaffMemberId)) {
       return { success: false, error: 'Invalid employee selection format.' };
+    }
+
+    if (auth.authType === 'staff_pin' && auth.staffSession) {
+      if (
+        requestedStaffMemberId &&
+        requestedStaffMemberId !== auth.staffSession.staffMemberId
+      ) {
+        return {
+          success: false,
+          error: 'Unauthorized: Cannot start billing under another employee identity.',
+        };
+      }
+
+      const admin = createServerAdminClient() as any;
+      const { data, error } = await admin.rpc('start_billing_session_as_staff', {
+        p_session_token_hash: auth.staffSession.tokenHash,
+        p_terminal_id: requestedTerminalId,
+      });
+
+      if (error) {
+        return { success: false, error: error.message };
+      }
+
+      return {
+        success: true,
+        data,
+      };
     }
 
     const cookieStore = await cookies();
@@ -381,7 +492,7 @@ export async function stopBillingSessionAction(input: {
   stopReason?: string | null;
 }): Promise<BillingSessionActionResult> {
   try {
-    await requireStaff();
+    const auth = await requireStaff();
 
     const sessionId = typeof input.sessionId === 'string' ? input.sessionId.trim() : '';
     if (!sessionId || !UUID_REGEX.test(sessionId)) {
@@ -394,6 +505,24 @@ export async function stopBillingSessionAction(input: {
       return {
         success: false,
         error: 'Stop reason must be 300 characters or fewer.',
+      };
+    }
+
+    if (auth.authType === 'staff_pin' && auth.staffSession) {
+      const admin = createServerAdminClient() as any;
+      const { data, error } = await admin.rpc('stop_billing_session_as_staff', {
+        p_session_token_hash: auth.staffSession.tokenHash,
+        p_session_id: sessionId,
+        p_stop_reason: rawReason || null,
+      });
+
+      if (error) {
+        return { success: false, error: error.message };
+      }
+
+      return {
+        success: true,
+        data,
       };
     }
 
@@ -428,11 +557,31 @@ export async function getCurrentBillingSessionAction(
   terminalId?: string | null
 ): Promise<BillingSessionActionResult<TerminalBillingStatusSnapshot>> {
   try {
-    await requireStaff();
+    const auth = await requireStaff();
 
     const cleanTerminalId = terminalId ? terminalId.trim() : null;
     if (cleanTerminalId && !UUID_REGEX.test(cleanTerminalId)) {
       return { success: false, error: 'Invalid terminal ID format.' };
+    }
+
+    if (auth.authType === 'staff_pin' && auth.staffSession) {
+      const admin = createServerAdminClient() as any;
+      const { data, error } = await admin.rpc(
+        'get_terminal_billing_status_as_staff',
+        {
+          p_session_token_hash: auth.staffSession.tokenHash,
+          p_terminal_id: cleanTerminalId,
+        }
+      );
+
+      if (error) {
+        return { success: false, error: error.message };
+      }
+
+      return {
+        success: true,
+        data: data as TerminalBillingStatusSnapshot,
+      };
     }
 
     const cookieStore = await cookies();
@@ -468,7 +617,8 @@ export async function listActiveStaffMembersAction(
   storeId?: string | null
 ): Promise<BillingSessionActionResult<ActiveCashierOption[]>> {
   try {
-    const { profile } = await requireStaff();
+    const auth = await requireStaff();
+    const { profile } = auth;
 
     const cleanStoreId = storeId ? storeId.trim() : null;
     if (cleanStoreId && !UUID_REGEX.test(cleanStoreId)) {
@@ -483,6 +633,25 @@ export async function listActiveStaffMembersAction(
       return {
         success: false,
         error: 'Unauthorized: Cannot list employees for another store.',
+      };
+    }
+
+    if (auth.authType === 'staff_pin' && auth.staffSession) {
+      const admin = createServerAdminClient() as any;
+      const { data, error } = await admin.rpc(
+        'list_store_active_cashiers_as_staff',
+        {
+          p_session_token_hash: auth.staffSession.tokenHash,
+        }
+      );
+
+      if (error) {
+        return { success: false, error: error.message };
+      }
+
+      return {
+        success: true,
+        data: (Array.isArray(data) ? data : []) as ActiveCashierOption[],
       };
     }
 
@@ -521,7 +690,8 @@ export async function getBillingSessionHistoryAction(options?: {
   limit?: number;
 }): Promise<BillingSessionActionResult<BillingSessionSummary[]>> {
   try {
-    const { profile } = await requireStaff();
+    const auth = await requireStaff();
+    const { profile } = auth;
 
     const requestedStoreId = options?.storeId ? options.storeId.trim() : null;
     if (requestedStoreId && !UUID_REGEX.test(requestedStoreId)) {
@@ -551,8 +721,10 @@ export async function getBillingSessionHistoryAction(options?: {
 
     const limit = Math.min(Math.max(options?.limit ?? 50, 1), 200);
 
-    const cookieStore = await cookies();
-    const supabase = createClient(cookieStore);
+    const supabase =
+      auth.authType === 'staff_pin'
+        ? createServerAdminClient()
+        : createClient(await cookies());
 
     let query = (supabase as any)
       .from('billing_sessions')
@@ -591,7 +763,7 @@ export async function getBillingSessionHistoryAction(options?: {
         (supabase as any)
           .from('orders')
           .select(
-            'id, billing_session_id, status, subtotal_paise, discount_paise, tax_paise, cgst_paise, sgst_paise, total_paise, payments(*)'
+            'id, billing_session_id, cashier_id, staff_member_id, client_completed_at, status, subtotal_paise, discount_paise, tax_paise, cgst_paise, sgst_paise, total_paise, payments(*)'
           )
           .in('billing_session_id', sessionIds)
           .eq('status', 'COMPLETED'),
@@ -625,10 +797,40 @@ export async function getBillingSessionHistoryAction(options?: {
       const staffMember = s.staff_member_id
         ? staffMap.get(s.staff_member_id)
         : null;
-      const starter = profileMap.get(s.started_by);
-      const stopper = s.stopped_by ? profileMap.get(s.stopped_by) : null;
+      const starter = s.started_by ? profileMap.get(s.started_by) : null;
+      const stopper = s.stopped_by
+        ? profileMap.get(s.stopped_by)
+        : s.stopped_by_staff_member_id
+          ? staffMap.get(s.stopped_by_staff_member_id)
+          : null;
       const sessionOrders = ordersBySession.get(s.id) || [];
       const totals = aggregateOrdersForSession(sessionOrders);
+
+      // Identify the most recent order's cashier attribution (distinct from session starter)
+      let latestOrderStaffId: string | null = null;
+      let latestOrderCashierName: string | null = null;
+      let latestOrderCashierCode: string | null = null;
+
+      if (sessionOrders.length > 0) {
+        const sortedSessionOrders = [...sessionOrders].sort((a, b) => {
+          const tA = new Date(a.client_completed_at || 0).getTime();
+          const tB = new Date(b.client_completed_at || 0).getTime();
+          return tB - tA;
+        });
+        const latestOrd = sortedSessionOrders[0];
+        const ordStaff = latestOrd?.staff_member_id
+          ? staffMap.get(latestOrd.staff_member_id)
+          : null;
+        const ordCashierProfile = latestOrd?.cashier_id
+          ? profileMap.get(latestOrd.cashier_id)
+          : null;
+
+        latestOrderStaffId = latestOrd?.staff_member_id || null;
+        latestOrderCashierName =
+          ordStaff?.full_name || ordCashierProfile?.full_name || null;
+        latestOrderCashierCode =
+          ordStaff?.cashier_code || ordCashierProfile?.cashier_code || null;
+      }
 
       return {
         session_id: s.id,
@@ -644,9 +846,9 @@ export async function getBillingSessionHistoryAction(options?: {
           staffMember?.cashier_code || starter?.cashier_code || null,
         started_at: s.started_at,
         stopped_at: s.stopped_at,
-        started_by: s.started_by,
-        started_by_name: starter?.full_name || null,
-        stopped_by: s.stopped_by,
+        started_by: s.started_by || s.staff_member_id,
+        started_by_name: starter?.full_name || staffMember?.full_name || null,
+        stopped_by: s.stopped_by || s.stopped_by_staff_member_id || null,
         stopped_by_name: stopper?.full_name || null,
         status: s.status,
         stop_reason: s.stop_reason,
@@ -655,6 +857,9 @@ export async function getBillingSessionHistoryAction(options?: {
           s.stopped_at,
           nowMs
         ),
+        latest_order_staff_member_id: latestOrderStaffId,
+        latest_order_cashier_name: latestOrderCashierName,
+        latest_order_cashier_code: latestOrderCashierCode,
         ...totals,
       };
     });
@@ -678,15 +883,18 @@ export async function getBillingSessionDetailsAction(
   sessionId: string
 ): Promise<BillingSessionActionResult<BillingSessionDetailPayload>> {
   try {
-    const { profile } = await requireStaff();
+    const auth = await requireStaff();
+    const { profile } = auth;
 
     const cleanId = typeof sessionId === 'string' ? sessionId.trim() : '';
     if (!cleanId || !UUID_REGEX.test(cleanId)) {
       return { success: false, error: 'Valid billing session ID is required.' };
     }
 
-    const cookieStore = await cookies();
-    const supabase = createClient(cookieStore);
+    const supabase =
+      auth.authType === 'staff_pin'
+        ? createServerAdminClient()
+        : createClient(await cookies());
 
     const { data: sessionRow, error: sessionError } = await (supabase as any)
       .from('billing_sessions')
@@ -762,10 +970,14 @@ export async function getBillingSessionDetailsAction(
     const sessionStaff = sessionRow.staff_member_id
       ? staffMap.get(sessionRow.staff_member_id)
       : null;
-    const starter = profileMap.get(sessionRow.started_by);
+    const starter = sessionRow.started_by
+      ? profileMap.get(sessionRow.started_by)
+      : null;
     const stopper = sessionRow.stopped_by
       ? profileMap.get(sessionRow.stopped_by)
-      : null;
+      : sessionRow.stopped_by_staff_member_id
+        ? staffMap.get(sessionRow.stopped_by_staff_member_id)
+        : null;
 
     const rawOrders = ordersRes.data || [];
     const totals = aggregateOrdersForSession(rawOrders);
@@ -798,10 +1010,14 @@ export async function getBillingSessionDetailsAction(
         null,
       started_at: sessionRow.started_at,
       stopped_at: sessionRow.stopped_at,
-      started_by: sessionRow.started_by,
+      started_by: sessionRow.started_by || sessionRow.staff_member_id,
       started_by_name:
-        starter?.full_name || startEventMeta?.actor_name || null,
-      stopped_by: sessionRow.stopped_by,
+        starter?.full_name ||
+        sessionStaff?.full_name ||
+        startEventMeta?.actor_name ||
+        null,
+      stopped_by:
+        sessionRow.stopped_by || sessionRow.stopped_by_staff_member_id || null,
       stopped_by_name: stopper?.full_name || null,
       status: sessionRow.status,
       stop_reason: sessionRow.stop_reason,
@@ -906,7 +1122,7 @@ export async function getBillingSessionDetailsAction(
 
     const events: BillingSessionEventRecord[] = (eventsRes.data || []).map(
       (ev: any) => {
-        const actor = profileMap.get(ev.actor_id);
+        const actor = ev.actor_id ? profileMap.get(ev.actor_id) : null;
         const sm = ev.staff_member_id ? staffMap.get(ev.staff_member_id) : null;
         const meta =
           ev.metadata && typeof ev.metadata === 'object' ? ev.metadata : {};
@@ -919,8 +1135,9 @@ export async function getBillingSessionDetailsAction(
           terminal_number: terminal?.terminal_number || '01',
           device_name: terminal?.device_name || 'Counter Terminal #01',
           event_type: ev.event_type,
-          actor_id: ev.actor_id,
-          actor_name: actor?.full_name || meta.actor_name || null,
+          actor_id: ev.actor_id || ev.staff_member_id,
+          actor_name:
+            actor?.full_name || sm?.full_name || meta.actor_name || null,
           staff_member_id: ev.staff_member_id,
           staff_member_name: sm?.full_name || meta.staff_name || null,
           cashier_code: sm?.cashier_code || meta.cashier_code || null,
@@ -1042,7 +1259,7 @@ export async function getOwnerBillingMonitoringAction(options?: {
       )
         .from('orders')
         .select(
-          'id, billing_session_id, status, subtotal_paise, discount_paise, tax_paise, cgst_paise, sgst_paise, total_paise, payments(*)'
+          'id, billing_session_id, cashier_id, staff_member_id, client_completed_at, status, subtotal_paise, discount_paise, tax_paise, cgst_paise, sgst_paise, total_paise, payments(*)'
         )
         .in('billing_session_id', sessionIds)
         .eq('status', 'COMPLETED');
@@ -1066,10 +1283,40 @@ export async function getOwnerBillingMonitoringAction(options?: {
       const staffMember = s.staff_member_id
         ? staffMap.get(s.staff_member_id)
         : null;
-      const starter = profileMap.get(s.started_by);
-      const stopper = s.stopped_by ? profileMap.get(s.stopped_by) : null;
+      const starter = s.started_by ? profileMap.get(s.started_by) : null;
+      const stopper = s.stopped_by
+        ? profileMap.get(s.stopped_by)
+        : s.stopped_by_staff_member_id
+          ? staffMap.get(s.stopped_by_staff_member_id)
+          : null;
       const sessionOrders = ordersBySession.get(s.id) || [];
       const totals = aggregateOrdersForSession(sessionOrders);
+
+      // Identify the most recent order's cashier attribution (distinct from session starter)
+      let latestOrderStaffId: string | null = null;
+      let latestOrderCashierName: string | null = null;
+      let latestOrderCashierCode: string | null = null;
+
+      if (sessionOrders.length > 0) {
+        const sortedSessionOrders = [...sessionOrders].sort((a, b) => {
+          const tA = new Date(a.client_completed_at || 0).getTime();
+          const tB = new Date(b.client_completed_at || 0).getTime();
+          return tB - tA;
+        });
+        const latestOrd = sortedSessionOrders[0];
+        const ordStaff = latestOrd?.staff_member_id
+          ? staffMap.get(latestOrd.staff_member_id)
+          : null;
+        const ordCashierProfile = latestOrd?.cashier_id
+          ? profileMap.get(latestOrd.cashier_id)
+          : null;
+
+        latestOrderStaffId = latestOrd?.staff_member_id || null;
+        latestOrderCashierName =
+          ordStaff?.full_name || ordCashierProfile?.full_name || null;
+        latestOrderCashierCode =
+          ordStaff?.cashier_code || ordCashierProfile?.cashier_code || null;
+      }
 
       return {
         session_id: s.id,
@@ -1085,9 +1332,9 @@ export async function getOwnerBillingMonitoringAction(options?: {
           staffMember?.cashier_code || starter?.cashier_code || null,
         started_at: s.started_at,
         stopped_at: s.stopped_at,
-        started_by: s.started_by,
-        started_by_name: starter?.full_name || null,
-        stopped_by: s.stopped_by,
+        started_by: s.started_by || s.staff_member_id,
+        started_by_name: starter?.full_name || staffMember?.full_name || null,
+        stopped_by: s.stopped_by || s.stopped_by_staff_member_id || null,
         stopped_by_name: stopper?.full_name || null,
         status: s.status,
         stop_reason: s.stop_reason,
@@ -1096,6 +1343,9 @@ export async function getOwnerBillingMonitoringAction(options?: {
           s.stopped_at,
           nowMs
         ),
+        latest_order_staff_member_id: latestOrderStaffId,
+        latest_order_cashier_name: latestOrderCashierName,
+        latest_order_cashier_code: latestOrderCashierCode,
         ...totals,
       };
     });
@@ -1104,7 +1354,7 @@ export async function getOwnerBillingMonitoringAction(options?: {
       (ev: any) => {
         const store = storeMap.get(ev.store_id);
         const terminal = terminalMap.get(ev.terminal_id);
-        const actor = profileMap.get(ev.actor_id);
+        const actor = ev.actor_id ? profileMap.get(ev.actor_id) : null;
         const sm = ev.staff_member_id ? staffMap.get(ev.staff_member_id) : null;
         const meta =
           ev.metadata && typeof ev.metadata === 'object' ? ev.metadata : {};
@@ -1117,8 +1367,9 @@ export async function getOwnerBillingMonitoringAction(options?: {
           terminal_number: terminal?.terminal_number || '01',
           device_name: terminal?.device_name || 'Counter Terminal #01',
           event_type: ev.event_type,
-          actor_id: ev.actor_id,
-          actor_name: actor?.full_name || meta.actor_name || null,
+          actor_id: ev.actor_id || ev.staff_member_id,
+          actor_name:
+            actor?.full_name || sm?.full_name || meta.actor_name || null,
           staff_member_id: ev.staff_member_id,
           staff_member_name: sm?.full_name || meta.staff_name || null,
           cashier_code: sm?.cashier_code || meta.cashier_code || null,
@@ -1148,6 +1399,7 @@ export async function getOwnerBillingMonitoringAction(options?: {
           terminal_id: term.id,
           terminal_number: term.terminal_number || '01',
           device_name: term.device_name || `Counter Terminal #${term.terminal_number || '01'}`,
+          last_synced_at: term.last_synced_at || null,
           billing_active: activeSession !== null,
           status: activeSession ? 'ON' : 'OFF',
           active_session: activeSession,
@@ -1157,6 +1409,180 @@ export async function getOwnerBillingMonitoringAction(options?: {
       }
     );
 
+    // Fetch delayed offline orders & audit trail (gracefully handles older schema if table not yet present)
+    let delayedOfflineOrders: DelayedOfflineOrderReviewItem[] = [];
+    let pendingDelayedReviewCount = 0;
+
+    try {
+      type DelayedQueryChain = {
+        eq?: (col: string, val: string) => DelayedQueryChain;
+      } & PromiseLike<{ data?: Array<Record<string, unknown>> }>;
+
+      let delayedQuery: DelayedQueryChain = (
+        supabase as unknown as {
+          from: (tbl: string) => {
+            select: (cols: string) => {
+              order: (
+                col: string,
+                opts: { ascending: boolean }
+              ) => DelayedQueryChain;
+            };
+          };
+        }
+      )
+        .from('delayed_offline_orders')
+        .select('*')
+        .order('server_received_at', { ascending: false });
+
+      if (requestedStoreId && typeof delayedQuery?.eq === 'function') {
+        delayedQuery = delayedQuery.eq('store_id', requestedStoreId);
+      }
+
+      const delayedRes = await delayedQuery;
+      const rawDelayed: Array<Record<string, unknown>> = Array.isArray(delayedRes?.data)
+        ? delayedRes.data
+        : [];
+
+      if (rawDelayed.length > 0) {
+        const delayedIds = rawDelayed.map((d) => String(d.id));
+        let rawDelayedEvents: Array<Record<string, unknown>> = [];
+        try {
+          const evRes = await (supabase as unknown as {
+            from: (tbl: string) => {
+              select: (cols: string) => {
+                in: (col: string, vals: string[]) => {
+                  order: (col: string, opts: { ascending: boolean }) => Promise<{ data?: Array<Record<string, unknown>> }>;
+                };
+              };
+            };
+          })
+            .from('delayed_offline_order_events')
+            .select('*')
+            .in('delayed_order_id', delayedIds)
+            .order('created_at', { ascending: true });
+          if (Array.isArray(evRes?.data)) {
+            rawDelayedEvents = evRes.data;
+          }
+        } catch {
+          // ignore event lookup errors
+        }
+
+        const eventsByDelayedOrder = new Map<string, DelayedOfflineOrderEventRecord[]>();
+        for (const ev of rawDelayedEvents) {
+          const actorId = String(ev.actor_id || '');
+          const delayedOrderId = String(ev.delayed_order_id || '');
+          const actorProf = profileMap.get(actorId);
+          const meta =
+            ev.metadata && typeof ev.metadata === 'object'
+              ? (ev.metadata as Record<string, unknown>)
+              : {};
+          const list = eventsByDelayedOrder.get(delayedOrderId) || [];
+          list.push({
+            id: String(ev.id || ''),
+            delayed_order_id: delayedOrderId,
+            store_id: String(ev.store_id || ''),
+            terminal_id: String(ev.terminal_id || ''),
+            billing_session_id: String(ev.billing_session_id || ''),
+            event_type: ev.event_type as 'QUEUED_FOR_REVIEW' | 'APPROVED' | 'REJECTED',
+            actor_id: actorId,
+            actor_name:
+              actorProf?.full_name ||
+              (typeof meta.reviewer_name === 'string' ? meta.reviewer_name : null),
+            actor_role: (ev.actor_role as 'staff' | 'owner') || 'staff',
+            reason: typeof ev.reason === 'string' ? ev.reason : null,
+            metadata: meta,
+            created_at: String(ev.created_at || ''),
+          });
+          eventsByDelayedOrder.set(delayedOrderId, list);
+        }
+
+        const sessionMap = new Map<string, Record<string, unknown>>(
+          sessions.map((s: Record<string, unknown>) => [String(s.id), s])
+        );
+
+        delayedOfflineOrders = rawDelayed.map((rec) => {
+          const recId = String(rec.id || '');
+          const recStoreId = String(rec.store_id || '');
+          const recTerminalId = String(rec.terminal_id || '');
+          const recSessionId = String(rec.billing_session_id || '');
+          const recCashierId = String(rec.cashier_id || '');
+          const recStaffMemberId = rec.staff_member_id ? String(rec.staff_member_id) : null;
+          const recReviewedBy = rec.reviewed_by ? String(rec.reviewed_by) : null;
+
+          const store = storeMap.get(recStoreId);
+          const terminal = terminalMap.get(recTerminalId);
+          const sess = sessionMap.get(recSessionId);
+          const cashierProf = profileMap.get(recCashierId);
+          const staffMember = recStaffMemberId
+            ? staffMap.get(recStaffMemberId)
+            : null;
+          const reviewerProf = recReviewedBy
+            ? profileMap.get(recReviewedBy)
+            : null;
+
+          const seqNum = rec.token_seq != null ? Number(rec.token_seq) : null;
+          const tokenTerm = typeof rec.token_terminal === 'string' && rec.token_terminal ? rec.token_terminal : 'T1';
+          const token =
+            seqNum != null && seqNum > 0
+              ? `${tokenTerm}-${String(seqNum).padStart(3, '0')}`
+              : `${tokenTerm}-PENDING`;
+
+          return {
+            id: recId,
+            token,
+            token_terminal: tokenTerm,
+            token_seq: seqNum,
+            store_id: recStoreId,
+            store_name: store?.name || 'Everytime Creamery',
+            terminal_id: recTerminalId,
+            terminal_number: terminal?.terminal_number || '01',
+            device_name:
+              terminal?.device_name ||
+              `Counter Terminal #${terminal?.terminal_number || '01'}`,
+            billing_session_id: recSessionId,
+            session_started_at: typeof sess?.started_at === 'string' ? sess.started_at : null,
+            session_stopped_at: typeof sess?.stopped_at === 'string' ? sess.stopped_at : null,
+            session_status: typeof sess?.status === 'string' ? sess.status : 'STOPPED',
+            cashier_id: recCashierId,
+            cashier_profile_name: cashierProf?.full_name || null,
+            staff_member_id: recStaffMemberId,
+            staff_member_name:
+              staffMember?.full_name || cashierProf?.full_name || null,
+            cashier_code:
+              staffMember?.cashier_code || cashierProf?.cashier_code || null,
+            subtotal_paise: Number(rec.subtotal_paise || 0),
+            discount_paise: Number(rec.discount_paise || 0),
+            discount_percent: Number(rec.discount_percent || 0),
+            discount_type: typeof rec.discount_type === 'string' ? rec.discount_type : null,
+            discount_reason: typeof rec.discount_reason === 'string' ? rec.discount_reason : null,
+            tax_paise: Number(rec.tax_paise || 0),
+            cgst_paise: Number(rec.cgst_paise || 0),
+            sgst_paise: Number(rec.sgst_paise || 0),
+            total_paise: Number(rec.total_paise || 0),
+            items: Array.isArray(rec.items) ? (rec.items as DelayedOfflineOrderLineItem[]) : [],
+            payments: Array.isArray(rec.payments) ? (rec.payments as DelayedOfflineOrderPayment[]) : [],
+            client_completed_at: String(rec.client_completed_at || ''),
+            client_timestamp_untrusted: rec.client_timestamp_untrusted !== false,
+            server_received_at: String(rec.server_received_at || ''),
+            business_date: String(rec.business_date || ''),
+            review_status: rec.review_status as 'PENDING_REVIEW' | 'APPROVED' | 'REJECTED',
+            reviewed_by: recReviewedBy,
+            reviewed_by_name: reviewerProf?.full_name || null,
+            reviewed_at: typeof rec.reviewed_at === 'string' ? rec.reviewed_at : null,
+            rejection_reason: typeof rec.rejection_reason === 'string' ? rec.rejection_reason : null,
+            approved_order_id: typeof rec.approved_order_id === 'string' ? rec.approved_order_id : null,
+            events: eventsByDelayedOrder.get(recId) || [],
+          };
+        });
+
+        pendingDelayedReviewCount = delayedOfflineOrders.filter(
+          (d) => d.review_status === 'PENDING_REVIEW'
+        ).length;
+      }
+    } catch {
+      // Fallback cleanly when delayed_offline_orders is unprovisioned or mocked out
+    }
+
     return {
       success: true,
       data: {
@@ -1165,12 +1591,98 @@ export async function getOwnerBillingMonitoringAction(options?: {
         active_sessions: mappedSessions.filter((s) => s.status === 'ACTIVE'),
         historical_sessions: mappedSessions,
         recent_events: mappedEvents,
+        delayed_offline_orders: delayedOfflineOrders,
+        pending_delayed_review_count: pendingDelayedReviewCount,
       },
     };
   } catch (err: any) {
     return {
       success: false,
       error: err?.message || 'Failed to load owner billing monitoring data.',
+    };
+  }
+}
+
+/**
+ * 8. Authoritative Owner-only approval or rejection of a delayed offline order.
+ */
+export async function reviewDelayedOfflineOrderAction(input: {
+  delayedOrderId: string;
+  decision: 'APPROVED' | 'REJECTED';
+  reason?: string | null;
+}): Promise<BillingSessionActionResult> {
+  try {
+    await requireOwner();
+
+    const cleanId =
+      typeof input.delayedOrderId === 'string'
+        ? input.delayedOrderId.trim()
+        : '';
+    if (!cleanId || !UUID_REGEX.test(cleanId)) {
+      return {
+        success: false,
+        error: 'A valid delayed offline order ID is required.',
+      };
+    }
+
+    const decision =
+      typeof input.decision === 'string'
+        ? input.decision.trim().toUpperCase()
+        : '';
+    if (decision !== 'APPROVED' && decision !== 'REJECTED') {
+      return {
+        success: false,
+        error: 'Decision must be APPROVED or REJECTED.',
+      };
+    }
+
+    const cleanReason =
+      typeof input.reason === 'string' ? input.reason.trim() : '';
+    if (decision === 'REJECTED' && !cleanReason) {
+      return {
+        success: false,
+        error: 'A rejection reason is mandatory when rejecting a delayed offline order.',
+      };
+    }
+
+    if (cleanReason.length > 500) {
+      return {
+        success: false,
+        error: 'Reason must be 500 characters or fewer.',
+      };
+    }
+
+    const cookieStore = await cookies();
+    const supabase = createClient(cookieStore);
+
+    const { data, error } = await (
+      supabase as unknown as {
+        rpc: (
+          fn: string,
+          args: Record<string, unknown>
+        ) => Promise<{ data: unknown; error: { message: string } | null }>;
+      }
+    ).rpc('review_delayed_offline_order', {
+      p_delayed_order_id: cleanId,
+      p_decision: decision,
+      p_reason: cleanReason || null,
+    });
+
+    if (error) {
+      return { success: false, error: error.message };
+    }
+
+    return {
+      success: true,
+      data,
+    };
+  } catch (err: unknown) {
+    return {
+      success: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Failed to process delayed offline order review.',
     };
   }
 }

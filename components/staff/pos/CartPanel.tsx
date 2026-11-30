@@ -11,6 +11,8 @@ import {
   CheckCircle2,
   PlusCircle,
   CreditCard,
+  AlertCircle,
+  Loader2,
 } from 'lucide-react';
 
 interface CartPanelProps {
@@ -23,6 +25,10 @@ interface CartPanelProps {
   onMoveToAwaitingPayment?: () => void;
   onOpenPaymentPreview: () => void;
   onStartNextOrder: () => void;
+  isBillingActive?: boolean;
+  isBillingLoading?: boolean;
+  billingStatusLoaded?: boolean;
+  billingStatusError?: string | null;
 }
 
 export function CartPanel({
@@ -34,9 +40,14 @@ export function CartPanel({
   onOpenDiscountDialog,
   onOpenPaymentPreview,
   onStartNextOrder,
+  isBillingActive = true,
+  isBillingLoading = false,
+  billingStatusLoaded = true,
+  billingStatusError = null,
 }: CartPanelProps) {
   const isCartEmpty = order.items.length === 0;
   const isCompleted = order.status === 'COMPLETED';
+  const isCheckoutBlockedByBilling = !isBillingActive;
 
   const discountLabel =
   order.discount.type === 'none'
@@ -244,25 +255,51 @@ export function CartPanel({
                             <span>START NEW ORDER</span>
                           </button>
                         ) : (
-                          <div className="flex items-center gap-2 pt-1">
-                            <button
-                              type="button"
-                              disabled={isCartEmpty}
-                              onClick={onRequestClearCart}
-                              className="h-11 px-3 rounded-xl border border-[#E8E3C3] bg-white hover:bg-[#FAF8E8] text-[#C43C1E] text-xs font-bold transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-                            >
-                              CLEAR CART
-                            </button>
-                            <button
-                              type="button"
-                              disabled={isCartEmpty}
-                              onClick={onOpenPaymentPreview}
-                              aria-label="PROCEED TO PAYMENT / CONTINUE"
-                              className="flex-1 h-11 rounded-xl bg-[#C43C1E] hover:bg-[#AB3419] text-white text-xs font-bold transition-all shadow-xs disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2 cursor-pointer active:scale-98"
-                            >
-                              <CreditCard className="w-4 h-4" />
-                              <span>PROCEED TO PAYMENT</span>
-                            </button>
+                          <div className="space-y-1.5 pt-1">
+                            {isCheckoutBlockedByBilling && (
+                              <div
+                                role="status"
+                                aria-label="Checkout blocked until billing is active"
+                                className="px-2.5 py-1.5 rounded-lg bg-amber-100/90 border border-amber-300 text-amber-950 text-[11px] font-extrabold flex items-center justify-center gap-1.5 text-center"
+                              >
+                                {isBillingLoading ? (
+                                  <>
+                                    <Loader2 className="w-3.5 h-3.5 text-amber-800 animate-spin shrink-0" />
+                                    <span>VERIFYING BILLING — START BILLING TO CHECKOUT</span>
+                                  </>
+                                ) : !billingStatusLoaded && billingStatusError ? (
+                                  <>
+                                    <AlertCircle className="w-3.5 h-3.5 text-rose-700 shrink-0" />
+                                    <span>BILLING STATUS UNAVAILABLE — START BILLING TO CHECKOUT</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <AlertCircle className="w-3.5 h-3.5 text-amber-800 shrink-0" />
+                                    <span>START BILLING TO CHECKOUT</span>
+                                  </>
+                                )}
+                              </div>
+                            )}
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={isCartEmpty}
+                                onClick={onRequestClearCart}
+                                className="h-11 px-3 rounded-xl border border-[#E8E3C3] bg-white hover:bg-[#FAF8E8] text-[#C43C1E] text-xs font-bold transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                              >
+                                CLEAR CART
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isCartEmpty || isCheckoutBlockedByBilling}
+                                onClick={onOpenPaymentPreview}
+                                aria-label="PROCEED TO PAYMENT / CONTINUE"
+                                className="flex-1 h-11 rounded-xl bg-[#C43C1E] hover:bg-[#AB3419] text-white text-xs font-bold transition-all shadow-xs disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2 cursor-pointer active:scale-98"
+                              >
+                                <CreditCard className="w-4 h-4" />
+                                <span>PROCEED TO PAYMENT</span>
+                              </button>
+                            </div>
                           </div>
                         )}
                     </div>

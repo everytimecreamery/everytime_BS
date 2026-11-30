@@ -4,6 +4,10 @@ import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { createClient } from '@/utils/supabase/client';
 import { formatPaise } from '@/lib/pos/calculations';
 import {
+  getOwnerBillingMonitoringAction,
+  type OwnerBillingMonitoringPayload,
+} from '@/app/actions/billing-sessions';
+import {
   TrendingUp,
   CreditCard,
   ShoppingBag,
@@ -52,10 +56,14 @@ export function OwnerSectionView({ sectionId }: OwnerSectionViewProps) {
   }
 }
 
-function formatRelativeTime(dateString?: string | null): string {
+function formatRelativeTime(
+  dateString?: string | null,
+  nowMs?: number | null
+): string {
   if (!dateString) return 'Never synced';
-  const diffMs = Date.now() - new Date(dateString).getTime();
-  const diffSec = Math.floor(diffMs / 1000);
+  if (nowMs == null) return 'Synced';
+  const diffMs = nowMs - new Date(dateString).getTime();
+  const diffSec = Math.max(0, Math.floor(diffMs / 1000));
   if (diffSec < 60) return `${diffSec}s ago`;
   const diffMin = Math.floor(diffSec / 60);
   if (diffMin < 60) return `${diffMin}m ago`;
@@ -71,9 +79,12 @@ function DashboardView() {
   const supabase = useMemo(() => createClient(), []);
   const [orders, setOrders] = useState<any[]>([]);
   const [terminals, setTerminals] = useState<any[]>([]);
+  const [monitoring, setMonitoring] =
+    useState<OwnerBillingMonitoringPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [editingOrder, setEditingOrder] = useState<any | null>(null);
+  const [nowMs, setNowMs] = useState<number | null>(null);
 
   const fetchData = useCallback(async () => {
     setLoading(true);
@@ -105,12 +116,30 @@ function DashboardView() {
       } else if (termData) {
         setTerminals(termData);
       }
+
+      // 3. Fetch authoritative store-scoped billing session monitoring snapshot
+      try {
+        const monitorRes = await getOwnerBillingMonitoringAction();
+        if (monitorRes && monitorRes.success && monitorRes.data) {
+          setMonitoring(monitorRes.data);
+        }
+      } catch {
+        // Fallback cleanly to direct queries if server action is unavailable
+      }
     } catch (err: any) {
       setFetchError(err?.message || 'Failed to load dashboard data.');
     } finally {
+      setNowMs(Date.now());
       setLoading(false);
     }
   }, [supabase]);
+
+  useEffect(() => {
+    const tickTimer = setInterval(() => {
+      setNowMs(Date.now());
+    }, 15_000);
+    return () => clearInterval(tickTimer);
+  }, []);
 
   useEffect(() => {
     fetchData();
@@ -154,6 +183,70 @@ function DashboardView() {
   const completedOrderCount = orders.length;
   const avgTicketPaise = completedOrderCount > 0 ? Math.round(grossRevenuePaise / completedOrderCount) : 0;
 
+  // Merge terminal telemetry & billing session state from direct terminal rows + monitoring action
+  const displayTerminals = useMemo(() => {
+    const monitoredByTermId = new Map(
+      (monitoring?.terminals || []).map((t) => [t.terminal_id, t])
+    );
+
+    if (terminals.length > 0) {
+      return terminals.map((term) => {
+        const m = monitoredByTermId.get(term.id);
+        return {
+          terminal_id: term.id,
+          terminal_number: term.terminal_number || m?.terminal_number || '01',
+          device_name:
+            term.device_name ||
+            m?.device_name ||
+            `Counter Terminal #${term.terminal_number || '01'}`,
+          last_synced_at: term.last_synced_at ?? m?.last_synced_at ?? null,
+          billing_active: Boolean(m?.billing_active),
+          status: (m?.status || 'OFF') as 'ON' | 'OFF',
+          active_session: m?.active_session || null,
+          last_session: m?.last_session || null,
+        };
+      });
+    }
+
+    return (monitoring?.terminals || []).map((m) => ({
+      terminal_id: m.terminal_id,
+      terminal_number: m.terminal_number || '01',
+      device_name:
+        m.device_name || `Counter Terminal #${m.terminal_number || '01'}`,
+      last_synced_at: m.last_synced_at ?? null,
+      billing_active: Boolean(m.billing_active),
+      status: m.status,
+      active_session: m.active_session,
+      last_session: m.last_session,
+    }));
+  }, [terminals, monitoring]);
+
+  const activeBillingTerminal = useMemo(
+    () =>
+      displayTerminals.find((t) => t.billing_active && t.active_session) ||
+      null,
+    [displayTerminals]
+  );
+  const primaryTerminal = activeBillingTerminal || displayTerminals[0] || null;
+  const activeSession = activeBillingTerminal?.active_session || null;
+
+  const sessionStarterLabel = useMemo(() => {
+    if (!activeSession) return null;
+    const starterStaff =
+      activeSession.staff_member_name || activeSession.started_by_name || null;
+    if (!starterStaff) return 'Unassigned';
+    return activeSession.cashier_code
+      ? `${starterStaff} (${activeSession.cashier_code})`
+      : starterStaff;
+  }, [activeSession]);
+
+  const latestOrderCashierLabel = useMemo(() => {
+    if (!activeSession?.latest_order_cashier_name) return null;
+    return activeSession.latest_order_cashier_code
+      ? `${activeSession.latest_order_cashier_name} (${activeSession.latest_order_cashier_code})`
+      : activeSession.latest_order_cashier_name;
+  }, [activeSession]);
+
   return (
     <div className="space-y-6">
       {fetchError && (
@@ -173,26 +266,47 @@ function DashboardView() {
           <span className="text-xs font-bold text-[#222222]">Terminal Sync Monitoring:</span>
         </div>
 
-        <div className="flex items-center gap-3">
-          {terminals.length === 0 ? (
+        <div className="flex flex-wrap items-center gap-3">
+          {displayTerminals.length === 0 ? (
             <span className="text-xs text-[#777777] italic">No terminals registered</span>
           ) : (
-            terminals.map((term) => {
-              const diffMs = term.last_synced_at ? Date.now() - new Date(term.last_synced_at).getTime() : Infinity;
+            displayTerminals.map((term) => {
+              const diffMs =
+                term.last_synced_at && nowMs !== null
+                  ? nowMs - new Date(term.last_synced_at).getTime()
+                  : Infinity;
               const isOnline = diffMs < 120_000; // online if synced in last 2 mins
 
               return (
                 <div
-                  key={term.id}
+                  key={term.terminal_id}
+                  aria-label={`Terminal #${term.terminal_number} sync status`}
                   className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold border ${
                     isOnline
                       ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
                       : 'bg-zinc-100 text-zinc-700 border-zinc-300'
                   }`}
                 >
-                  {isOnline ? <Wifi className="w-3.5 h-3.5 text-emerald-600" /> : <WifiOff className="w-3.5 h-3.5 text-zinc-500" />}
-                  <span>{term.terminal_number || 'T01'}:</span>
-                  <span className="font-normal">{formatRelativeTime(term.last_synced_at)}</span>
+                  {isOnline ? (
+                    <Wifi className="w-3.5 h-3.5 text-emerald-600" />
+                  ) : (
+                    <WifiOff className="w-3.5 h-3.5 text-zinc-500" />
+                  )}
+                  <span>
+                    Terminal #{term.terminal_number} ({isOnline ? 'Online' : 'Offline'}):
+                  </span>
+                  <span className="font-normal">
+                    {formatRelativeTime(term.last_synced_at, nowMs)}
+                  </span>
+                  <span
+                    className={`ml-1 px-1.5 py-0.2 rounded text-[10px] font-black uppercase ${
+                      term.billing_active
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-rose-700 text-white'
+                    }`}
+                  >
+                    Billing {term.status}
+                  </span>
                 </div>
               );
             })
@@ -256,18 +370,68 @@ function DashboardView() {
           </div>
         </div>
 
-        <div className="bg-white p-5 rounded-xl border border-[#E8E3C3] shadow-xs flex flex-col justify-between">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-[#777777]">Active Cashier</span>
-            <div className="w-8 h-8 rounded-lg bg-[#FAF8E8] flex items-center justify-center text-[#C43C1E]">
-              <Users className="w-4 h-4" />
-            </div>
+        <div
+          aria-label="Live Terminal Billing and Session Attribution"
+          className="bg-white p-5 rounded-xl border border-[#E8E3C3] shadow-xs flex flex-col justify-between"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-[#777777]">
+              Billing & Session Attribution
+            </span>
+            <span
+              className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase border ${
+                activeBillingTerminal
+                  ? 'bg-emerald-600 text-white border-emerald-700'
+                  : 'bg-rose-700 text-white border-rose-800'
+              }`}
+            >
+              {activeBillingTerminal ? 'Billing ON' : 'Billing OFF'}
+            </span>
           </div>
-          <div className="mt-4">
-            <div className="text-2xl font-black text-[#222222] tabular-nums tracking-tight">
-              Alex M.
-            </div>
-            <div className="text-[11px] text-emerald-700 font-bold mt-1">Terminal #01 Active</div>
+          <div className="mt-3 space-y-1">
+            {activeBillingTerminal && activeSession ? (
+              <>
+                <div className="text-sm font-black text-[#222222] tracking-tight">
+                  Terminal #{activeBillingTerminal.terminal_number}
+                  {activeBillingTerminal.device_name
+                    ? ` · ${activeBillingTerminal.device_name}`
+                    : ''}
+                </div>
+                <div className="text-xs text-[#222222]">
+                  <span className="font-semibold text-[#777777]">
+                    Session Starter:
+                  </span>{' '}
+                  <span className="font-bold">{sessionStarterLabel}</span>
+                </div>
+                <div className="text-xs text-[#222222]">
+                  <span className="font-semibold text-[#777777]">
+                    Order Cashier:
+                  </span>{' '}
+                  <span className="font-bold">
+                    {latestOrderCashierLabel || 'No orders in session yet'}
+                  </span>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="text-base font-black text-[#222222] tracking-tight">
+                  {primaryTerminal
+                    ? `Terminal #${primaryTerminal.terminal_number} (${primaryTerminal.device_name})`
+                    : 'No Terminals Registered'}
+                </div>
+                <div className="text-[11px] text-rose-700 font-bold">
+                  Billing OFF — Counter checkout disabled
+                </div>
+                {primaryTerminal?.last_session && (
+                  <div className="text-[11px] text-[#777777]">
+                    Last Session Starter:{' '}
+                    {primaryTerminal.last_session.staff_member_name ||
+                      primaryTerminal.last_session.started_by_name ||
+                      '—'}
+                  </div>
+                )}
+              </>
+            )}
           </div>
         </div>
       </div>

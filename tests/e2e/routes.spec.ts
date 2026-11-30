@@ -1,5 +1,10 @@
 import { test, expect } from '@playwright/test';
 
+const HAS_E2E_AUTH_ENV = Boolean(
+  process.env.PLAYWRIGHT_TEST_STAFF_EMAIL &&
+    process.env.PLAYWRIGHT_TEST_STAFF_PASSWORD
+);
+
 test.describe('Portal Navigation & Layout Availability', () => {
   test('landing page loads and presents portal options', async ({ page }) => {
     await page.goto('/');
@@ -15,7 +20,19 @@ test.describe('Portal Navigation & Layout Availability', () => {
     await expect(ownerLink).toBeVisible();
   });
 
+  test('unauthenticated requests to /staff and /owner redirect to login', async ({ page }) => {
+    await page.goto('/staff');
+    await expect(page).toHaveURL(/\/owner\/login\?redirect=%2Fstaff/);
+
+    await page.goto('/owner');
+    await expect(page).toHaveURL(/\/owner\/login\?redirect=%2Fowner/);
+  });
+
     test('staff portal renders single-screen three-panel layout without Dine-in/Parcel', async ({ page }) => {
+      test.skip(
+        !HAS_E2E_AUTH_ENV,
+        'Skipped: Dedicated authenticated E2E test credentials (PLAYWRIGHT_TEST_STAFF_EMAIL / PLAYWRIGHT_TEST_STAFF_PASSWORD) and an isolated E2E test database are required.'
+      );
       await page.goto('/staff');
       await expect(page).toHaveTitle(/Staff Portal/i);
 
@@ -37,6 +54,10 @@ test.describe('Portal Navigation & Layout Availability', () => {
     });
 
       test('main staff POS ordering journey (Phase 1.1: 24-step multi-order workflow)', async ({ page }) => {
+        test.skip(
+          !HAS_E2E_AUTH_ENV,
+          'Skipped: Dedicated authenticated E2E test credentials and active billing session test environment are required.'
+        );
         // 1. Open /staff
         await page.goto('/staff');
         await expect(page).toHaveTitle(/Staff Portal/i);
@@ -190,6 +211,10 @@ test.describe('Portal Navigation & Layout Availability', () => {
       });
 
       test('owner portal renders sidebar and management sections', async ({ page }) => {
+        test.skip(
+          !HAS_E2E_AUTH_ENV,
+          'Skipped: Dedicated authenticated E2E owner credentials and isolated test database are required.'
+        );
         await page.goto('/owner');
         await expect(page).toHaveTitle(/Owner Portal/i);
 
@@ -207,6 +232,10 @@ test.describe('Portal Navigation & Layout Availability', () => {
       });
 
       test('permanent order history modal and receipt viewing workflow', async ({ page }) => {
+        test.skip(
+          !HAS_E2E_AUTH_ENV,
+          'Skipped: Dedicated authenticated E2E test credentials and active billing session test environment are required.'
+        );
         await page.goto('/staff');
         await expect(page).toHaveTitle(/Staff Portal/i);
 
@@ -257,68 +286,20 @@ test.describe('Portal Navigation & Layout Availability', () => {
         await expect(historyDialog).not.toBeVisible();
       });
 
-      test('editing previous order from Order History with audit trail and persistence', async ({ page }) => {
+      test('completed orders in Order History are strictly read-only with no post-completion edit or refund actions', async ({ page }) => {
+        test.skip(
+          !HAS_E2E_AUTH_ENV,
+          'Skipped: Dedicated authenticated E2E test credentials and isolated test database are required.'
+        );
         await page.goto('/staff');
         await expect(page).toHaveTitle(/Staff Portal/i);
 
-        // 1. Create an order and pay
-        const categoriesSidebar = page.getByRole('region', { name: 'Categories Sidebar' });
-        const menuCatalog = page.getByRole('region', { name: 'Direct Menu Catalog' });
-        const cartSidebar = page.getByRole('region', { name: 'Order Cart Sidebar' });
-
-        await categoriesSidebar.getByRole('button', { name: 'Gelato' }).click();
-        await menuCatalog.getByRole('article', { name: 'Classic Vanilla' }).click();
-
-        await cartSidebar.getByRole('button', { name: /PROCEED TO PAYMENT|CONTINUE/i }).click();
-        const payDialog = page.getByRole('dialog');
-        await payDialog.getByRole('button', { name: /^Cash$/i }).click();
-        await payDialog.getByRole('button', { name: /Confirm Payment Received/i }).click();
-
-        // 2. Open Order History
         const historyHeaderBtn = page.getByRole('button', { name: /Order History/i });
         await historyHeaderBtn.click();
         const historyDialog = page.getByRole('dialog', { name: /Order History/i });
         await expect(historyDialog).toBeVisible();
-
-        // 3. Open receipt
-        await historyDialog.getByRole('button', { name: /View receipt for order/i }).first().click();
-        await expect(historyDialog.getByText('ORDER CONFIRMED & PAID')).toBeVisible();
-
-        // 4. Click Edit Order
-        const editOrderBtn = historyDialog.getByRole('button', { name: /Edit Order/i });
-        await expect(editOrderBtn).toBeVisible();
-        await editOrderBtn.click();
-
-        // 5. Verify edit mode UI
-        await expect(historyDialog.getByText(/Editing Order #001/i)).toBeVisible();
-        await expect(historyDialog.getByRole('button', { name: /Save Changes/i })).toBeVisible();
-
-        // 6. Increase quantity of Classic Vanilla
-        const increaseBtn = historyDialog.getByRole('button', { name: /Increase quantity of Classic Vanilla/i });
-        await increaseBtn.click();
-
-        // 7. Save modifications
-        await historyDialog.getByRole('button', { name: /Save Changes/i }).click();
-
-        // 8. Verify returned to receipt view with updated details and audit trail
-        await expect(historyDialog.getByText(/ORDER CONFIRMED & PAID/i)).toBeVisible();
-        await expect(historyDialog.getByText(/Modification History/i)).toBeVisible();
-        await expect(historyDialog.getByText(/Modification #1/i)).toBeVisible();
-        await expect(historyDialog.getByText(/Payment Reconciliation/i)).toBeVisible();
-        await expect(historyDialog.getByText(/Additional Amount Due/i)).toBeVisible();
-
-        // 9. Close modal and reload page to verify persistence
-        await historyDialog.getByRole('button', { name: /Close receipt view/i }).click();
-        await page.reload();
-
-        // 10. Re-open Order History after reload
-        await historyHeaderBtn.click();
-        await expect(historyDialog).toBeVisible();
-        await historyDialog.getByRole('button', { name: /View receipt for order/i }).first().click();
-
-        // 11. Modifications and audit trail persist
-        await expect(historyDialog.getByText(/Modification History/i)).toBeVisible();
-        await expect(historyDialog.getByText(/Modification #1/i)).toBeVisible();
-        await expect(historyDialog.getByText(/Payment Reconciliation/i)).toBeVisible();
+        await expect(historyDialog.getByText(/Immutable Finalized Receipts/i)).toBeVisible();
+        await expect(historyDialog.getByRole('button', { name: /Edit Order/i })).not.toBeVisible();
+        await expect(historyDialog.getByText(/Amount Requiring Refund/i)).not.toBeVisible();
       });
     });

@@ -2,8 +2,18 @@ import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { User } from '@supabase/supabase-js';
 import { createClient } from '@/utils/supabase/server';
+import {
+  getCurrentStaffSession,
+  type VerifiedStaffSession,
+} from '@/lib/auth/staff-session';
+import {
+  RBAC_PROFILE_COLUMNS,
+  RBAC_PROFILE_LEGACY_COLUMNS,
+  fetchUserProfileById,
+} from '@/lib/auth/profile-lookup';
 
 export type UserRole = 'owner' | 'staff';
+export type AuthType = 'supabase' | 'staff_pin';
 
 export const VALID_ROLES: readonly UserRole[] = ['owner', 'staff'] as const;
 
@@ -19,6 +29,13 @@ export interface UserProfile {
   pin_hash?: string | null;
   created_at?: string;
   updated_at?: string;
+}
+
+export interface StaffAuthContext {
+  user: User;
+  profile: UserProfile;
+  authType: AuthType;
+  staffSession?: VerifiedStaffSession;
 }
 
 export class AuthError extends Error {
@@ -78,35 +95,46 @@ export async function getCurrentUser(): Promise<User | null> {
       return null;
     }
     return user;
-  } catch (err) {
+  } catch {
     return null;
   }
 }
 
 /**
  * Retrieves the profile of the currently authenticated user from public.profiles.
- * Validates that the role is a valid UserRole.
- * Returns null if user is not authenticated, profile is missing, role is invalid, or on DB error.
+ * Falls back to an active staff PIN session if no Supabase Auth user is signed in.
  */
 export async function getCurrentProfile(): Promise<UserProfile | null> {
   try {
     const user = await getCurrentUser();
-    if (!user) return null;
+    if (!user) {
+      const staffSession = await getCurrentStaffSession();
+      if (!staffSession) return null;
+      return {
+        id: staffSession.staffMemberId,
+        store_id: staffSession.storeId,
+        role: 'staff',
+        full_name: staffSession.fullName,
+        cashier_code: staffSession.employeeCode,
+        is_active: true,
+      };
+    }
 
     const cookieStore = await cookies();
     const supabase = createClient(cookieStore);
 
-    const { data: profile, error } = await supabase
-      .from('profiles')
-      .select('id, store_id, role, full_name, cashier_code, is_active, created_at, updated_at')
-      .eq('id', user.id)
-      .maybeSingle();
+    const { data: profile, error } = await fetchUserProfileById<UserProfile>(
+      supabase,
+      user.id,
+      RBAC_PROFILE_COLUMNS,
+      RBAC_PROFILE_LEGACY_COLUMNS
+    );
 
     if (error || !profile) {
       return null;
     }
 
-    if ((profile as UserProfile).is_active === false) {
+    if (profile.is_active === false) {
       return null;
     }
 
@@ -114,14 +142,14 @@ export async function getCurrentProfile(): Promise<UserProfile | null> {
       return null;
     }
 
-    return profile as UserProfile;
-  } catch (err) {
+    return profile;
+  } catch {
     return null;
   }
 }
 
 /**
- * Ensures a user is authenticated.
+ * Ensures a Supabase Auth user is authenticated.
  * Throws AuthenticationRequiredError or redirects if redirectUrl is supplied.
  */
 export async function requireAuthenticatedUser(
@@ -137,30 +165,20 @@ export async function requireAuthenticatedUser(
   return { user };
 }
 
-/**
- * Enforces that the current authenticated user has one of the allowed roles.
- * Resolves identity and role strictly on the server from public.profiles.
- */
-export async function requireRole(
+async function verifySupabaseUserRole(
+  user: User,
   allowedRoles: UserRole | UserRole[],
   options?: RequireRoleOptions
 ): Promise<{ user: User; profile: UserProfile }> {
-  const user = await getCurrentUser();
-  if (!user) {
-    if (options?.redirectUrl) {
-      redirect(options.redirectUrl);
-    }
-    throw new AuthenticationRequiredError();
-  }
-
   const cookieStore = await cookies();
   const supabase = createClient(cookieStore);
 
-  const { data: profile, error } = await supabase
-    .from('profiles')
-    .select('id, store_id, role, full_name, cashier_code, is_active, created_at, updated_at')
-    .eq('id', user.id)
-    .maybeSingle();
+  const { data: profile, error } = await fetchUserProfileById<UserProfile>(
+    supabase,
+    user.id,
+    RBAC_PROFILE_COLUMNS,
+    RBAC_PROFILE_LEGACY_COLUMNS
+  );
 
   if (error || !profile) {
     if (options?.unauthorizedRedirectUrl || options?.redirectUrl) {
@@ -169,7 +187,7 @@ export async function requireRole(
     throw new ProfileNotFoundError();
   }
 
-  if ((profile as UserProfile).is_active === false) {
+  if (profile.is_active === false) {
     if (options?.unauthorizedRedirectUrl || options?.redirectUrl) {
       redirect(options.unauthorizedRedirectUrl || options.redirectUrl!);
     }
@@ -199,20 +217,124 @@ export async function requireRole(
 }
 
 /**
- * Enforces that the current user has the 'owner' role.
+ * Enforces that the current authenticated Supabase user has one of the allowed roles.
+ * Resolves identity and role strictly on the server from public.profiles.
+ */
+export async function requireRole(
+  allowedRoles: UserRole | UserRole[],
+  options?: RequireRoleOptions
+): Promise<{ user: User; profile: UserProfile }> {
+  const user = await getCurrentUser();
+  if (!user) {
+    if (options?.redirectUrl) {
+      redirect(options.redirectUrl);
+    }
+    throw new AuthenticationRequiredError();
+  }
+
+  return verifySupabaseUserRole(user, allowedRoles, options);
+}
+
+/**
+ * Enforces that the current user has an active Supabase Auth 'owner' profile.
+ * Never accepts staff PIN sessions.
  */
 export async function requireOwner(
   options?: RequireRoleOptions
 ): Promise<{ user: User; profile: UserProfile }> {
-  return requireRole('owner', options);
+  const user = await getCurrentUser();
+  if (!user) {
+    const staffSession = await getCurrentStaffSession();
+    if (staffSession) {
+      if (options?.unauthorizedRedirectUrl || options?.redirectUrl) {
+        redirect(options.unauthorizedRedirectUrl || options.redirectUrl!);
+      }
+      throw new ForbiddenRoleError(
+        'Forbidden: Access denied: required role owner, but user has staff'
+      );
+    }
+    if (options?.redirectUrl) {
+      redirect(options.redirectUrl);
+    }
+    throw new AuthenticationRequiredError();
+  }
+
+  return verifySupabaseUserRole(user, 'owner', options);
 }
 
 /**
- * Enforces that the current user has either 'staff' or 'owner' role.
- * (Owners retain super-role counter access).
+ * Enforces that the current owner is active and assigned to the target store.
+ */
+export async function requireOwnerStoreAccess(
+  targetStoreId: string,
+  options?: RequireRoleOptions
+): Promise<{ user: User; profile: UserProfile }> {
+  const auth = await requireOwner(options);
+  if (!auth.profile.store_id || auth.profile.store_id !== targetStoreId) {
+    if (options?.unauthorizedRedirectUrl || options?.redirectUrl) {
+      redirect(options.unauthorizedRedirectUrl || options.redirectUrl!);
+    }
+    throw new ForbiddenRoleError(
+      'Forbidden: Owner does not have access to the requested store.'
+    );
+  }
+  return auth;
+}
+
+/**
+ * Enforces that the current actor is either:
+ * 1. An active Supabase Auth 'staff' or 'owner' profile, OR
+ * 2. A verified database-backed Staff PIN session (employee code + PIN).
  */
 export async function requireStaff(
   options?: RequireRoleOptions
-): Promise<{ user: User; profile: UserProfile }> {
-  return requireRole(['staff', 'owner'], options);
+): Promise<StaffAuthContext> {
+  const user = await getCurrentUser();
+  if (user) {
+    const res = await verifySupabaseUserRole(user, ['staff', 'owner'], options);
+    return {
+      user: res.user,
+      profile: res.profile,
+      authType: 'supabase',
+    };
+  }
+
+  const staffSession = await getCurrentStaffSession();
+  if (staffSession) {
+    return {
+      authType: 'staff_pin',
+      user: { id: staffSession.staffMemberId } as User,
+      profile: {
+        id: staffSession.staffMemberId,
+        store_id: staffSession.storeId,
+        role: 'staff',
+        full_name: staffSession.fullName,
+        cashier_code: staffSession.employeeCode,
+        is_active: true,
+      },
+      staffSession,
+    };
+  }
+
+  if (options?.redirectUrl) {
+    redirect(options.redirectUrl);
+  }
+  throw new AuthenticationRequiredError();
+}
+
+/**
+ * Enforces store isolation for staff actors (and owners when store-scoped).
+ */
+export function assertStoreIsolation(
+  actor: { profile: UserProfile },
+  targetStoreId: string
+): void {
+  if (
+    actor.profile.role === 'staff' &&
+    (!actor.profile.store_id || actor.profile.store_id !== targetStoreId)
+  ) {
+    throw new ForbiddenRoleError(
+      'Forbidden: Staff member is not authorized to access another store.'
+    );
+  }
 }

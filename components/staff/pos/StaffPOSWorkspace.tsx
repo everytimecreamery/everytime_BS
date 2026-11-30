@@ -28,6 +28,8 @@ import {
   addOrderToHistory,
   loadOrderHistory,
   markOrderSyncedInHistory,
+  markOrderPendingOwnerReviewInHistory,
+  markOrderRejectedInHistory,
   markOrderSyncFailedInHistory,
 } from '@/lib/pos/orderHistory';
 import { DiscountConfig, formatPaise } from '@/lib/pos/calculations';
@@ -52,9 +54,14 @@ import { ClearCartDialog } from './ClearCartDialog';
 import { DiscountDialog } from './DiscountDialog';
 import { PaymentPreviewDialog } from './PaymentPreviewDialog';
 import { OrderHistoryModal } from './OrderHistoryModal';
+import type { AuthenticatedStaffActor } from '../StaffPOS';
 import { ShoppingBag } from 'lucide-react';
 
-export function StaffPOSWorkspace() {
+interface StaffPOSWorkspaceProps {
+  authenticatedActor?: AuthenticatedStaffActor;
+}
+
+export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps = {}) {
   const {
     categories: catalogCategories,
     items: catalogItems,
@@ -76,14 +83,28 @@ export function StaffPOSWorkspace() {
   const [billingStatus, setBillingStatus] =
     useState<TerminalBillingStatusSnapshot | null>(null);
   const [billingStatusLoaded, setBillingStatusLoaded] = useState(false);
-  const [isBillingLoading, setIsBillingLoading] = useState(false);
+  const [billingStatusError, setBillingStatusError] = useState<string | null>(
+    null
+  );
+  const [isBillingLoading, setIsBillingLoading] = useState(true);
   const [isBillingActionPending, setIsBillingActionPending] = useState(false);
   const [billingFeedback, setBillingFeedback] = useState<{
     type: 'success' | 'error';
     message: string;
   } | null>(null);
+  const isPinAuthenticatedStaff = Boolean(
+    authenticatedActor?.authType === 'staff_pin' &&
+      authenticatedActor.staffMemberId
+  );
+
   const [selectedStaffMemberId, setSelectedStaffMemberId] = useState<string>(
     () => {
+      if (
+        authenticatedActor?.authType === 'staff_pin' &&
+        authenticatedActor.staffMemberId
+      ) {
+        return authenticatedActor.staffMemberId;
+      }
       try {
         return localStorage.getItem('sticky_pos_cashier_v1') || '';
       } catch {
@@ -92,18 +113,32 @@ export function StaffPOSWorkspace() {
     }
   );
 
-  const handleSelectStaffMember = useCallback((staffId: string) => {
-    setSelectedStaffMemberId(staffId);
-    try {
-      if (staffId) {
-        localStorage.setItem('sticky_pos_cashier_v1', staffId);
-      } else {
-        localStorage.removeItem('sticky_pos_cashier_v1');
+  const isBillingConfirmedActive = Boolean(
+    billingStatusLoaded &&
+    !isBillingLoading &&
+    billingStatus?.active === true &&
+    billingStatus?.active_session?.status === 'ACTIVE'
+  );
+
+  const handleSelectStaffMember = useCallback(
+    (staffId: string) => {
+      if (isPinAuthenticatedStaff && authenticatedActor?.staffMemberId) {
+        setSelectedStaffMemberId(authenticatedActor.staffMemberId);
+        return;
       }
-    } catch {
-      // ignore storage errors
-    }
-  }, []);
+      setSelectedStaffMemberId(staffId);
+      try {
+        if (staffId) {
+          localStorage.setItem('sticky_pos_cashier_v1', staffId);
+        } else {
+          localStorage.removeItem('sticky_pos_cashier_v1');
+        }
+      } catch {
+        // ignore storage errors
+      }
+    },
+    [isPinAuthenticatedStaff, authenticatedActor?.staffMemberId]
+  );
 
   const refreshBillingStatus = useCallback(async () => {
     setIsBillingLoading(true);
@@ -113,9 +148,16 @@ export function StaffPOSWorkspace() {
         const snapshot = res.data;
         setBillingStatus(snapshot);
         setBillingStatusLoaded(true);
+        setBillingStatusError(null);
+        if (!snapshot.active || !snapshot.active_session) {
+          setIsPaymentPreviewOpen(false);
+        }
 
         const cashiers = snapshot.active_cashiers || [];
         setSelectedStaffMemberId((prev) => {
+          if (isPinAuthenticatedStaff && authenticatedActor?.staffMemberId) {
+            return authenticatedActor.staffMemberId;
+          }
           let stored = prev;
           if (!stored) {
             try {
@@ -135,9 +177,25 @@ export function StaffPOSWorkspace() {
           }
           return cashiers[0]?.id || stored || '';
         });
+      } else {
+        setBillingStatus((prev) =>
+          prev ? { ...prev, active: false, active_session: null } : null
+        );
+        setBillingStatusLoaded(false);
+        setBillingStatusError(
+          res?.error || 'Unable to verify billing session status from server.'
+        );
+        setIsPaymentPreviewOpen(false);
       }
-    } catch {
-      // Unauthenticated or offline fallback
+    } catch (err: any) {
+      setBillingStatus((prev) =>
+        prev ? { ...prev, active: false, active_session: null } : null
+      );
+      setBillingStatusLoaded(false);
+      setBillingStatusError(
+        err?.message || 'Unable to verify billing session status from server.'
+      );
+      setIsPaymentPreviewOpen(false);
     } finally {
       setIsBillingLoading(false);
     }
@@ -194,25 +252,25 @@ export function StaffPOSWorkspace() {
         setBillingStatus((prev) =>
           prev
             ? {
-                ...prev,
-                active: true,
-                active_session: {
-                  session_id: res.data.session_id,
-                  store_id: res.data.store_id || prev.store.id,
-                  terminal_id: res.data.terminal_id || prev.terminal.id,
-                  staff_member_id:
-                    res.data.staff_member_id ?? (selectedStaffMemberId || null),
-                  staff_member_name: res.data.staff_member_name ?? null,
-                  cashier_code: res.data.cashier_code ?? null,
-                  started_at: res.data.started_at || new Date().toISOString(),
-                  started_by: res.data.started_by || prev.actor.id,
-                  started_by_name:
-                    res.data.started_by_name || prev.actor.full_name,
-                  status: 'ACTIVE',
-                  order_count: Number(res.data.order_count ?? 0),
-                  sales_total_paise: Number(res.data.sales_total_paise ?? 0),
-                },
-              }
+              ...prev,
+              active: true,
+              active_session: {
+                session_id: res.data.session_id,
+                store_id: res.data.store_id || prev.store.id,
+                terminal_id: res.data.terminal_id || prev.terminal.id,
+                staff_member_id:
+                  res.data.staff_member_id ?? (selectedStaffMemberId || null),
+                staff_member_name: res.data.staff_member_name ?? null,
+                cashier_code: res.data.cashier_code ?? null,
+                started_at: res.data.started_at || new Date().toISOString(),
+                started_by: res.data.started_by || prev.actor.id,
+                started_by_name:
+                  res.data.started_by_name || prev.actor.full_name,
+                status: 'ACTIVE',
+                order_count: Number(res.data.order_count ?? 0),
+                sales_total_paise: Number(res.data.sales_total_paise ?? 0),
+              },
+            }
             : prev
         );
         setBillingStatusLoaded(true);
@@ -272,57 +330,58 @@ export function StaffPOSWorkspace() {
           setBillingStatus((prev) =>
             prev
               ? {
-                  ...prev,
-                  active: false,
-                  previous_session: {
-                    session_id: res.data.session_id || sessionId,
-                    store_id: res.data.store_id || prev.store.id,
-                    terminal_id: res.data.terminal_id || prev.terminal.id,
-                    staff_member_id:
-                      res.data.staff_member_id ??
-                      prev.active_session?.staff_member_id ??
-                      null,
-                    staff_member_name:
-                      res.data.staff_member_name ??
-                      prev.active_session?.staff_member_name ??
-                      null,
-                    cashier_code:
-                      res.data.cashier_code ??
-                      prev.active_session?.cashier_code ??
-                      null,
-                    started_at:
-                      res.data.started_at ||
-                      prev.active_session?.started_at ||
-                      new Date().toISOString(),
-                    stopped_at: res.data.stopped_at || new Date().toISOString(),
-                    started_by:
-                      res.data.started_by ||
-                      prev.active_session?.started_by ||
-                      prev.actor.id,
-                    started_by_name:
-                      prev.active_session?.started_by_name ||
-                      prev.actor.full_name,
-                    stopped_by: res.data.stopped_by || prev.actor.id,
-                    stopped_by_name:
-                      res.data.stopped_by_name || prev.actor.full_name,
-                    stop_reason: res.data.stop_reason || stopReason || null,
-                    status: 'STOPPED',
-                    order_count: Number(
-                      res.data.order_count ??
-                        prev.active_session?.order_count ??
-                        0
-                    ),
-                    sales_total_paise: Number(
-                      res.data.sales_total_paise ??
-                        prev.active_session?.sales_total_paise ??
-                        0
-                    ),
-                  },
-                  active_session: null,
-                }
+                ...prev,
+                active: false,
+                previous_session: {
+                  session_id: res.data.session_id || sessionId,
+                  store_id: res.data.store_id || prev.store.id,
+                  terminal_id: res.data.terminal_id || prev.terminal.id,
+                  staff_member_id:
+                    res.data.staff_member_id ??
+                    prev.active_session?.staff_member_id ??
+                    null,
+                  staff_member_name:
+                    res.data.staff_member_name ??
+                    prev.active_session?.staff_member_name ??
+                    null,
+                  cashier_code:
+                    res.data.cashier_code ??
+                    prev.active_session?.cashier_code ??
+                    null,
+                  started_at:
+                    res.data.started_at ||
+                    prev.active_session?.started_at ||
+                    new Date().toISOString(),
+                  stopped_at: res.data.stopped_at || new Date().toISOString(),
+                  started_by:
+                    res.data.started_by ||
+                    prev.active_session?.started_by ||
+                    prev.actor.id,
+                  started_by_name:
+                    prev.active_session?.started_by_name ||
+                    prev.actor.full_name,
+                  stopped_by: res.data.stopped_by || prev.actor.id,
+                  stopped_by_name:
+                    res.data.stopped_by_name || prev.actor.full_name,
+                  stop_reason: res.data.stop_reason || stopReason || null,
+                  status: 'STOPPED',
+                  order_count: Number(
+                    res.data.order_count ??
+                    prev.active_session?.order_count ??
+                    0
+                  ),
+                  sales_total_paise: Number(
+                    res.data.sales_total_paise ??
+                    prev.active_session?.sales_total_paise ??
+                    0
+                  ),
+                },
+                active_session: null,
+              }
               : prev
           );
           setBillingStatusLoaded(true);
+          setIsPaymentPreviewOpen(false);
         }
         await refreshBillingStatus();
         setBillingFeedback({
@@ -409,6 +468,9 @@ export function StaffPOSWorkspace() {
       (o) => o.syncStatus === 'PENDING_SYNC' || o.syncStatus === 'SYNC_FAILED'
     ).length
   );
+  const [pendingOwnerReviewCount, setPendingOwnerReviewCount] = useState<number>(() =>
+    loadOrderHistory().filter((o) => o.syncStatus === 'PENDING_OWNER_REVIEW').length
+  );
   const [isRetryingSync, setIsRetryingSync] = useState(false);
 
   const refreshSyncCounters = useCallback(() => {
@@ -416,7 +478,11 @@ export function StaffPOSWorkspace() {
     const unsynced = history.filter(
       (o) => o.syncStatus === 'PENDING_SYNC' || o.syncStatus === 'SYNC_FAILED'
     );
+    const awaitingReview = history.filter(
+      (o) => o.syncStatus === 'PENDING_OWNER_REVIEW'
+    );
     setPendingSyncCount(unsynced.length);
+    setPendingOwnerReviewCount(awaitingReview.length);
     setSyncRequiresAuth(unsynced.some((o) => o.syncRequiresAuth));
   }, []);
 
@@ -488,12 +554,34 @@ export function StaffPOSWorkspace() {
         }
 
         const effectiveMethod = method || preparedOrder.paymentMethod || 'CASH';
+        const effectiveTerminalId =
+          preparedOrder.terminalId !== undefined
+            ? preparedOrder.terminalId
+            : billingStatus?.terminal?.id || null;
+        const effectiveBillingSessionId =
+          preparedOrder.billingSessionId !== undefined
+            ? preparedOrder.billingSessionId
+            : null;
+        const effectiveStaffMemberId =
+          preparedOrder.staffMemberId !== undefined
+            ? preparedOrder.staffMemberId
+            : selectedStaffMemberId || null;
+
         const syncOptions =
-          billingStatus?.terminal?.id || selectedStaffMemberId
+          effectiveTerminalId ||
+            effectiveBillingSessionId ||
+            effectiveStaffMemberId
             ? {
-                terminalId: billingStatus?.terminal?.id || null,
-                staffMemberId: selectedStaffMemberId || null,
-              }
+              ...(effectiveTerminalId
+                ? { terminalId: effectiveTerminalId }
+                : {}),
+              ...(effectiveBillingSessionId
+                ? { billingSessionId: effectiveBillingSessionId }
+                : {}),
+              ...(effectiveStaffMemberId
+                ? { staffMemberId: effectiveStaffMemberId }
+                : {}),
+            }
             : undefined;
         const res = await pushOrderToDatabase(
           preparedOrder,
@@ -505,6 +593,37 @@ export function StaffPOSWorkspace() {
         );
 
         if (res.success) {
+          if (
+            res.delayedReview ||
+            res.data?.delayed_review === true ||
+            res.data?.status === 'PENDING_OWNER_REVIEW' ||
+            res.data?.review_status === 'PENDING_REVIEW' ||
+            res.data?.review_status === 'REJECTED'
+          ) {
+            if (
+              res.reviewStatus === 'REJECTED' ||
+              res.data?.review_status === 'REJECTED'
+            ) {
+              const reason =
+                res.rejectionReason ||
+                res.data?.rejection_reason ||
+                'Rejected by owner during delayed offline order review.';
+              markOrderRejectedInHistory(orderToSync.id, reason);
+              setCloudSyncError(`Order ${orderToSync.token} rejected by owner: ${reason}`);
+            } else {
+              markOrderPendingOwnerReviewInHistory(orderToSync.id, res.data);
+              setCloudSyncError(
+                `Order ${orderToSync.token} awaits owner review because its original billing session was already stopped.`
+              );
+            }
+            setSyncRequiresAuth(false);
+            refreshSyncCounters();
+            if (billingStatusLoaded) {
+              void refreshBillingStatus();
+            }
+            return false;
+          }
+
           markOrderSyncedInHistory(orderToSync.id, res.data);
           setCloudSyncError(null);
           setSyncRequiresAuth(false);
@@ -563,7 +682,12 @@ export function StaffPOSWorkspace() {
         }
         const history = loadOrderHistory();
         const targets = specificOrderId
-          ? history.filter((o) => o.id === specificOrderId && o.syncStatus !== 'SYNCED')
+          ? history.filter(
+            (o) =>
+              o.id === specificOrderId &&
+              o.syncStatus !== 'SYNCED' &&
+              o.syncStatus !== 'REJECTED'
+          )
           : history.filter(
             (o) => o.syncStatus === 'PENDING_SYNC' || o.syncStatus === 'SYNC_FAILED'
           );
@@ -813,8 +937,32 @@ export function StaffPOSWorkspace() {
     );
   };
 
+  // Close payment preview dialog immediately if billing ceases to be confirmed ACTIVE
+  useEffect(() => {
+    if (!isBillingConfirmedActive && isPaymentPreviewOpen) {
+      setIsPaymentPreviewOpen(false);
+    }
+  }, [isBillingConfirmedActive, isPaymentPreviewOpen]);
+
   const handleOpenPaymentPreview = () => {
-    if (billingStatusLoaded && !billingStatus?.active) {
+    if (isBillingLoading) {
+      setBillingFeedback({
+        type: 'error',
+        message:
+          'Verifying billing session status. Please wait before proceeding to payment.',
+      });
+      return;
+    }
+    if (!billingStatusLoaded || !billingStatus) {
+      setBillingFeedback({
+        type: 'error',
+        message:
+          billingStatusError ||
+          'Billing session status is unavailable. Start billing before proceeding to payment.',
+      });
+      return;
+    }
+    if (!isBillingConfirmedActive) {
       setBillingFeedback({
         type: 'error',
         message:
@@ -833,11 +981,15 @@ export function StaffPOSWorkspace() {
   ) => {
     if (activeOrder.items.length === 0) return;
 
-    if (billingStatusLoaded && !billingStatus?.active) {
+    if (!isBillingConfirmedActive) {
       setBillingFeedback({
         type: 'error',
-        message:
-          'Checkout rejected: Billing is currently stopped. Start a billing session first.',
+        message: isBillingLoading
+          ? 'Checkout rejected: Billing status is still loading.'
+          : !billingStatusLoaded
+            ? billingStatusError ||
+            'Checkout rejected: Billing session status could not be verified from server.'
+            : 'Checkout rejected: Billing is currently stopped. Start a billing session first.',
       });
       setIsPaymentPreviewOpen(false);
       return;
@@ -846,6 +998,16 @@ export function StaffPOSWorkspace() {
     const nowIso = new Date().toISOString();
     const pendingOrder: PosOrder = {
       ...completeOrderPayment(activeOrder, method, tenderedPaise, changePaise),
+      terminalId: billingStatus?.terminal?.id || null,
+      billingSessionId: billingStatus?.active_session?.session_id || null,
+      staffMemberId:
+        selectedStaffMemberId ||
+        billingStatus?.active_session?.staff_member_id ||
+        null,
+      staffMemberName:
+        selectedCashierObj?.full_name ||
+        billingStatus?.active_session?.staff_member_name ||
+        null,
       syncStatus: 'PENDING_SYNC',
       syncError: null,
       lastSyncAttemptAt: nowIso,
@@ -877,6 +1039,11 @@ export function StaffPOSWorkspace() {
   }, [billingStatus, selectedStaffMemberId]);
 
   const headerStaffName = useMemo(() => {
+    if (isPinAuthenticatedStaff && authenticatedActor) {
+      return `${authenticatedActor.fullName}${
+        authenticatedActor.employeeCode ? ` (${authenticatedActor.employeeCode})` : ''
+      }`;
+    }
     if (selectedCashierObj) {
       return `${selectedCashierObj.full_name} (${selectedCashierObj.cashier_code})`;
     }
@@ -887,8 +1054,8 @@ export function StaffPOSWorkspace() {
     if (billingStatus?.actor?.full_name) {
       return billingStatus.actor.full_name;
     }
-    return 'Alex M.';
-  }, [selectedCashierObj, billingStatus]);
+    return 'Unassigned Cashier';
+  }, [isPinAuthenticatedStaff, authenticatedActor, selectedCashierObj, billingStatus]);
 
   return (
     <div className="h-full max-h-full flex flex-col gap-2 overflow-hidden select-none">
@@ -899,6 +1066,7 @@ export function StaffPOSWorkspace() {
         onNewOrder={handleNewOrder}
         onOpenOrderHistory={() => setIsOrderHistoryOpen(true)}
         staffName={headerStaffName}
+        terminalNumber={billingStatus?.terminal?.terminal_number || '01'}
       />
 
       {/* 1B. Manual Billing Session Control Bar */}
@@ -906,7 +1074,10 @@ export function StaffPOSWorkspace() {
         billingStatus={billingStatus}
         isLoading={isBillingLoading}
         isActionPending={isBillingActionPending}
+        statusLoaded={billingStatusLoaded}
+        statusError={billingStatusError}
         selectedStaffMemberId={selectedStaffMemberId}
+        lockCashierSelection={isPinAuthenticatedStaff}
         onSelectStaffMember={handleSelectStaffMember}
         onStartBilling={handleStartBilling}
         onStopBilling={handleStopBilling}
@@ -921,7 +1092,7 @@ export function StaffPOSWorkspace() {
         onSelectOrder={handleSelectOrder}
       />
 
-      {(cloudSyncError || pendingSyncCount > 0) && (
+      {(cloudSyncError || pendingSyncCount > 0 || pendingOwnerReviewCount > 0) && (
         <div
           role="alert"
           className={`shrink-0 px-3 py-2 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2 ${syncRequiresAuth
@@ -941,10 +1112,20 @@ export function StaffPOSWorkspace() {
                   Sign In
                 </a>
               </>
+            ) : pendingOwnerReviewCount > 0 && pendingSyncCount === 0 && !cloudSyncError ? (
+              <>
+                <strong>Delayed Offline Order Review:</strong>{' '}
+                {`${pendingOwnerReviewCount} delayed offline order(s) await explicit Owner approval before finalizing into sales reporting.`}
+              </>
             ) : (
               <>
                 <strong>Cloud checkout sync warning:</strong>{' '}
                 {cloudSyncError || `${pendingSyncCount} local order(s) pending cloud confirmation.`}
+                {pendingOwnerReviewCount > 0 && (
+                  <span className="ml-1.5 font-semibold">
+                    ({pendingOwnerReviewCount} awaiting Owner review)
+                  </span>
+                )}
               </>
             )}
           </span>
@@ -1056,6 +1237,10 @@ export function StaffPOSWorkspace() {
             onOpenDiscountDialog={() => setIsDiscountOpen(true)}
             onOpenPaymentPreview={handleOpenPaymentPreview}
             onStartNextOrder={handleNewOrder}
+            isBillingActive={isBillingConfirmedActive}
+            isBillingLoading={isBillingLoading}
+            billingStatusLoaded={billingStatusLoaded}
+            billingStatusError={billingStatusError}
           />
         </section>
       </div>

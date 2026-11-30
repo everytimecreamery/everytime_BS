@@ -1,20 +1,52 @@
 import React from 'react';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { render, screen, fireEvent, waitFor, within, act } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { NextRequest } from 'next/server';
 
 const mockGetOwnerBillingMonitoringAction = vi.fn();
 const mockGetBillingSessionDetailsAction = vi.fn();
+const mockReviewDelayedOfflineOrderAction = vi.fn();
 
 vi.mock('@/app/actions/billing-sessions', () => ({
   getOwnerBillingMonitoringAction: (...args: any[]) =>
     mockGetOwnerBillingMonitoringAction(...args),
   getBillingSessionDetailsAction: (...args: any[]) =>
     mockGetBillingSessionDetailsAction(...args),
+  reviewDelayedOfflineOrderAction: (...args: unknown[]) =>
+    mockReviewDelayedOfflineOrderAction(...args),
 }));
 
-vi.mock('@/utils/supabase/client', () => ({
+  vi.mock('@/utils/supabase/client', () => ({
   createClient: vi.fn(() => ({
+    from: vi.fn((table: string) => {
+      if (table === 'orders') {
+        return {
+          select: vi.fn(() => ({
+            eq: vi.fn(() => ({
+              eq: vi.fn(() => ({
+                order: vi.fn().mockResolvedValue({ data: [], error: null }),
+              })),
+            })),
+          })),
+        };
+      }
+      if (table === 'terminals') {
+        return {
+          select: vi.fn().mockResolvedValue({
+            data: [
+              {
+                id: '00000000-0000-0000-0000-000000000002',
+                terminal_number: '01',
+                device_name: 'Counter Terminal #01',
+                last_synced_at: new Date().toISOString(),
+              },
+            ],
+            error: null,
+          }),
+        };
+      }
+      return { select: vi.fn().mockResolvedValue({ data: [], error: null }) };
+    }),
     channel: vi.fn(() => ({
       on: vi.fn().mockReturnThis(),
       subscribe: vi.fn().mockReturnThis(),
@@ -24,6 +56,7 @@ vi.mock('@/utils/supabase/client', () => ({
 }));
 
 import { BillingMonitoringView } from '@/components/owner/BillingMonitoringView';
+import { OwnerSectionView } from '@/components/owner/OwnerSectionView';
 import { GET as billingStreamGET } from '@/app/api/owner/billing-stream/route';
 
 const STORE_1_ID = '00000000-0000-0000-0000-000000000001';
@@ -61,6 +94,9 @@ const activeSessionSummary = {
   cash_paise: 18795,
   upi_paise: 18711,
   card_paise: 0,
+  latest_order_staff_member_id: '44444444-4444-4444-4444-444444444443',
+  latest_order_cashier_name: 'Karan Mehta',
+  latest_order_cashier_code: 'KARAN-03',
 };
 
 const stoppedSessionSummary = {
@@ -434,5 +470,223 @@ describe('Owner Portal Live Billing Monitoring, Detailed Reports & SSE/Polling F
     const json = await snapRes.json();
     expect(json.success).toBe(true);
     expect(json.data.terminals).toHaveLength(2);
+  });
+
+  it('5. Owner Dashboard replaces hardcoded Alex M. / Terminal #01 Active placeholders with live terminal status, session starter, and latest order cashier attribution', async () => {
+    mockGetOwnerBillingMonitoringAction.mockResolvedValue({
+      success: true,
+      data: initialMonitoringPayload,
+    });
+
+    render(<OwnerSectionView sectionId="dashboard" />);
+
+    const attributionCard = await screen.findByLabelText(
+      'Live Terminal Billing and Session Attribution'
+    );
+
+    await waitFor(() => {
+      expect(within(attributionCard).getByText('Billing ON')).toBeInTheDocument();
+    });
+
+    // Shows actual terminal number and device name
+    expect(
+      within(attributionCard).getByText(/Terminal #01 · Counter Terminal #01/i)
+    ).toBeInTheDocument();
+
+    // Accurately distinguishes Session Starter (Rohan Sharma) from Latest Order Cashier (Karan Mehta)
+    expect(within(attributionCard).getByText(/Session Starter:/i)).toBeInTheDocument();
+    expect(
+      within(attributionCard).getByText(/Rohan Sharma \(ROHAN-01\)/i)
+    ).toBeInTheDocument();
+    expect(within(attributionCard).getByText(/Order Cashier:/i)).toBeInTheDocument();
+    expect(
+      within(attributionCard).getByText(/Karan Mehta \(KARAN-03\)/i)
+    ).toBeInTheDocument();
+
+    // No hardcoded placeholders remain
+    expect(screen.queryByText('Alex M.')).not.toBeInTheDocument();
+    expect(screen.queryByText('Terminal #01 Active')).not.toBeInTheDocument();
+  });
+
+  it('6. Owner Dashboard displays Billing OFF and last session starter when billing is stopped across terminals', async () => {
+    mockGetOwnerBillingMonitoringAction.mockResolvedValue({
+      success: true,
+      data: {
+        ...initialMonitoringPayload,
+        terminals: [
+          {
+            ...initialMonitoringPayload.terminals[0],
+            billing_active: false,
+            status: 'OFF' as const,
+            active_session: null,
+            last_session: stoppedSessionSummary,
+          },
+        ],
+        active_sessions: [],
+      },
+    });
+
+    render(<OwnerSectionView sectionId="dashboard" />);
+
+    const attributionCard = await screen.findByLabelText(
+      'Live Terminal Billing and Session Attribution'
+    );
+
+    await waitFor(() => {
+      expect(
+        within(attributionCard).getByText('Billing OFF — Counter checkout disabled')
+      ).toBeInTheDocument();
+    });
+
+    expect(
+      within(attributionCard).getByText(/Last Session Starter: Karan Mehta/i)
+    ).toBeInTheDocument();
+    expect(screen.queryByText('Alex M.')).not.toBeInTheDocument();
+    expect(screen.queryByText('Terminal #01 Active')).not.toBeInTheDocument();
+  });
+
+  it('7. Displays Delayed Offline Order Review section with untrusted client timestamp warning, and supports Owner Approve and Reject with mandatory rejection reason', async () => {
+    const delayedOrderPending = {
+      id: 'b0000000-0000-0000-0000-000000000077',
+      token: 'T2-009',
+      token_terminal: 'T2',
+      token_seq: 9,
+      store_id: STORE_1_ID,
+      store_name: 'Everytime Creamery - Flagship',
+      terminal_id: TERMINAL_2_ID,
+      terminal_number: '02',
+      device_name: 'Counter Terminal #02',
+      billing_session_id: SESSION_STOPPED_ID,
+      session_started_at: '2026-11-27T11:00:00.000Z',
+      session_stopped_at: '2026-11-27T18:00:00.000Z',
+      session_status: 'STOPPED' as const,
+      cashier_id: '22222222-2222-2222-2222-222222222222',
+      cashier_profile_name: 'Staff Alex',
+      staff_member_id: '44444444-4444-4444-4444-444444444443',
+      staff_member_name: 'Karan Mehta',
+      cashier_code: 'KARAN-03',
+      subtotal_paise: 14900,
+      discount_paise: 0,
+      discount_percent: 0,
+      discount_type: null,
+      discount_reason: null,
+      tax_paise: 745,
+      cgst_paise: 373,
+      sgst_paise: 372,
+      total_paise: 15645,
+      items: [
+        {
+          menu_item_id: 'sundae-hot-choc-fudge',
+          product_name: 'Hot Chocolate Fudge',
+          variant_label: null,
+          addon_label: null,
+          quantity: 1,
+          unit_price_paise: 14900,
+          addon_price_paise: 0,
+          total_price_paise: 14900,
+        },
+      ],
+      payments: [
+        {
+          method: 'upi' as const,
+          amount_paise: 15645,
+          upi_utr: 'UTR-DELAY-77',
+        },
+      ],
+      client_completed_at: '2026-11-27T17:45:00.000Z',
+      client_timestamp_untrusted: true,
+      server_received_at: '2026-11-27T19:10:00.000Z',
+      business_date: '2026-11-27',
+      review_status: 'PENDING_REVIEW' as const,
+      reviewed_by: null,
+      reviewed_by_name: null,
+      reviewed_at: null,
+      rejection_reason: null,
+      approved_order_id: null,
+      events: [],
+    };
+
+    mockGetOwnerBillingMonitoringAction.mockResolvedValue({
+      success: true,
+      data: {
+        ...initialMonitoringPayload,
+        delayed_offline_orders: [delayedOrderPending],
+        pending_delayed_review_count: 1,
+      },
+    });
+
+    render(<BillingMonitoringView enableSse={false} pollIntervalMs={0} />);
+
+    const reviewSection = await screen.findByLabelText(
+      'Delayed Offline Orders Review'
+    );
+    expect(
+      within(reviewSection).getByText('1 Pending Review')
+    ).toBeInTheDocument();
+
+    // Explicit untrusted client timestamp security warning
+    expect(
+      within(reviewSection).getByText(
+        /Security Warning — Client Completion Timestamp Is Unverified & Untrusted/i
+      )
+    ).toBeInTheDocument();
+
+    // Displays Order ID, original billing session, original terminal, original cashier, and payment details
+    expect(
+      within(reviewSection).getByText(
+        /Order ID: b0000000-0000-0000-0000-000000000077/i
+      )
+    ).toBeInTheDocument();
+    expect(
+      within(reviewSection).getByText(SESSION_STOPPED_ID)
+    ).toBeInTheDocument();
+    expect(
+      within(reviewSection).getByText(/Karan Mehta \(KARAN-03\)/i)
+    ).toBeInTheDocument();
+    expect(
+      within(reviewSection).getByText(/UTR: UTR-DELAY-77/i)
+    ).toBeInTheDocument();
+
+    // Reject requires a mandatory reason
+    fireEvent.click(
+      within(reviewSection).getByRole('button', {
+        name: /Reject delayed order b0000000-0000-0000-0000-000000000077/i,
+      })
+    );
+    fireEvent.click(
+      within(reviewSection).getByRole('button', { name: /Confirm Rejection/i })
+    );
+    expect(
+      within(reviewSection).getByText(
+        /A rejection reason is required when rejecting a delayed offline order/i
+      )
+    ).toBeInTheDocument();
+    expect(mockReviewDelayedOfflineOrderAction).not.toHaveBeenCalled();
+
+    // Cancel rejection and click Approve Order
+    fireEvent.click(
+      within(reviewSection).getByRole('button', { name: /Cancel/i })
+    );
+    mockReviewDelayedOfflineOrderAction.mockResolvedValueOnce({
+      success: true,
+      data: {
+        success: true,
+        delayed_order_id: delayedOrderPending.id,
+        review_status: 'APPROVED',
+      },
+    });
+
+    fireEvent.click(
+      within(reviewSection).getByRole('button', {
+        name: /Approve delayed order b0000000-0000-0000-0000-000000000077/i,
+      })
+    );
+
+    await waitFor(() => {
+      expect(mockReviewDelayedOfflineOrderAction).toHaveBeenCalledWith({
+        delayedOrderId: delayedOrderPending.id,
+        decision: 'APPROVED',
+      });
+    });
   });
 });
