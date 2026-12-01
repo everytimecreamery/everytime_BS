@@ -614,7 +614,12 @@ describe('Offline POS Reconciliation, Local Order History & Cloud Sync Recovery'
       fireEvent.click(screen.getByRole('button', { name: /Order History/i }));
       const historyDialog = screen.getByRole('dialog', { name: /Order History/i });
       expect(within(historyDialog).queryByText('Database')).not.toBeInTheDocument();
-      expect(within(historyDialog).getByText(/Awaiting Owner Review/i)).toBeInTheDocument();
+      expect(within(historyDialog).getByText('Awaiting Owner Review')).toBeInTheDocument();
+      expect(
+        within(historyDialog).getByText(
+          /Original billing session was already stopped when this offline order synchronized/i
+        )
+      ).toBeInTheDocument();
 
       // Receipt shows DELAYED SYNC — AWAITING OWNER REVIEW
       fireEvent.click(

@@ -4,9 +4,13 @@ import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react'
 import {
   CategoryId,
   MenuItem,
+  MenuItemVariant,
+  WAFFLE_SCOOP_OPTIONS,
 } from '@/lib/mock/menu';
 import {
   useStaffMenuCatalog,
+  getSelectableVariantsForProduct,
+  resolveProductVariantSelection,
 } from '@/lib/pos/menuCatalog';
 import {
   analyzeCartCatalogReconciliation,
@@ -53,9 +57,8 @@ import { CategorySidebar } from './CategorySidebar';
 import { ProductSearch } from './ProductSearch';
 import { ProductGrid } from './ProductGrid';
 import { CartPanel } from './CartPanel';
-import { GelatoVariantDialog } from './GelatoVariantDialog';
+import { ProductVariantDialog } from './ProductVariantDialog';
 import { WaffleOptionsDialog } from './WaffleOptionsDialog';
-import { HotChocolateDialog } from './HotChocolateDialog';
 import { ClearCartDialog } from './ClearCartDialog';
 import { DiscountDialog } from './DiscountDialog';
 import { PaymentPreviewDialog } from './PaymentPreviewDialog';
@@ -438,6 +441,8 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
     [isBillingActionPending, billingStatus, refreshBillingStatus]
   );
 
+  const skipNextDraftPersistRef = useRef(false);
+
   // 1. Rehydrate active processing tickets from localStorage on mount and advance token counter
   useEffect(() => {
     try {
@@ -452,6 +457,7 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
         if (Array.isArray(parsed.tickets) && parsed.tickets.length > 0) {
           const sanitizedTickets = sanitizeRestoredDraftOrders(parsed.tickets);
           syncSessionTokenCounterFromOrders(sanitizedTickets);
+          skipNextDraftPersistRef.current = true;
           setOrders(sanitizedTickets);
           if (parsed.activeOrderId) {
             setActiveOrderId(parsed.activeOrderId);
@@ -465,6 +471,10 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
 
   // 2. Persist active PROCESSING tickets to localStorage on every mutation
   useEffect(() => {
+    if (skipNextDraftPersistRef.current) {
+      skipNextDraftPersistRef.current = false;
+      return;
+    }
     try {
       const processingOnly = orders.filter((o) => o.status === 'PROCESSING');
       if (processingOnly.length > 0) {
@@ -493,9 +503,8 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
   }, [orders, activeOrderId]);
 
   // Dialog states
-  const [gelatoItem, setGelatoItem] = useState<MenuItem | null>(null);
+  const [variantItem, setVariantItem] = useState<MenuItem | null>(null);
   const [waffleItem, setWaffleItem] = useState<MenuItem | null>(null);
-  const [hotChocItem, setHotChocItem] = useState<MenuItem | null>(null);
   const [isClearCartOpen, setIsClearCartOpen] = useState(false);
   const [isDiscountOpen, setIsDiscountOpen] = useState(false);
   const [isPaymentPreviewOpen, setIsPaymentPreviewOpen] = useState(false);
@@ -837,6 +846,17 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
     setActiveOrderId(orderId);
   };
 
+  // Keep any open variant/waffle dialog synchronized with live catalog updates
+  const liveVariantItem = useMemo(() => {
+    if (!variantItem) return null;
+    return catalogItems.find((i) => i.id === variantItem.id) ?? variantItem;
+  }, [variantItem, catalogItems]);
+
+  const liveWaffleItem = useMemo(() => {
+    if (!waffleItem) return null;
+    return catalogItems.find((i) => i.id === waffleItem.id) ?? waffleItem;
+  }, [waffleItem, catalogItems]);
+
   // Product Selection Router
   const handleSelectProduct = (item: MenuItem) => {
     // Completed orders are read-only; block mutations while checkout is submitting
@@ -844,34 +864,23 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
       return;
     }
 
-    if (item.interactionType === 'gelato_sizes') {
-      if (activeCategoryId === 'tubs') {
-        // Takeaway Tubs: pop up size selector for 250ml and 500ml options
-        setGelatoItem(item);
-      } else {
-        // Gelato (and Frequent): counter cups are strictly single 85ml — do NOT pop up!
-        pendingCheckoutAttemptRef.current.delete(activeOrder.id);
-        setOrders((prev) =>
-          prev.map((o) =>
-            o.id === activeOrder.id
-              ? addItemToOrder(o, {
-                productId: item.id,
-                productName: item.name,
-                variantId: '85ml',
-                variantLabel: '85ml',
-                unitPricePaise: item.basePricePaise,
-                quantity: 1,
-              })
-              : o
-          )
-        );
-      }
-    } else if (item.interactionType === 'waffle_scoop') {
+    const selectableVariants = getSelectableVariantsForProduct(item, activeCategoryId);
+    const isWaffleWithAddOns =
+      item.interactionType === 'waffle_scoop' ||
+      (item.categoryId === 'waffle' && (item.addOns?.length ?? 0) > 0);
+
+    if (isWaffleWithAddOns) {
       setWaffleItem(item);
-    } else if (item.interactionType === 'hot_chocolate_options') {
-      setHotChocItem(item);
-    } else {
-      // Direct add to active order
+      return;
+    }
+
+    if (selectableVariants.length > 0) {
+      setVariantItem(item);
+      return;
+    }
+
+    // Legacy mock single-scoop gelato cup (85ml direct add in Gelato/Frequent tabs)
+    if (item.categoryId === 'gelato' && item.interactionType === 'gelato_sizes') {
       pendingCheckoutAttemptRef.current.delete(activeOrder.id);
       setOrders((prev) =>
         prev.map((o) =>
@@ -879,34 +888,26 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
             ? addItemToOrder(o, {
               productId: item.id,
               productName: item.name,
+              variantId: '85ml',
+              variantLabel: '85ml',
               unitPricePaise: item.basePricePaise,
               quantity: 1,
             })
             : o
         )
       );
+      return;
     }
-  };
 
-  // Gelato Variant Selected
-  const handleConfirmGelatoVariant = (
-    item: MenuItem,
-    variantId: string,
-    variantLabel: string,
-    pricePaise: number
-  ) => {
-    if (activeOrder.status === 'COMPLETED' || checkoutSubmittingRef.current) return;
+    // Direct add to active order (products without variants)
     pendingCheckoutAttemptRef.current.delete(activeOrder.id);
-
     setOrders((prev) =>
       prev.map((o) =>
         o.id === activeOrder.id
           ? addItemToOrder(o, {
             productId: item.id,
             productName: item.name,
-            variantId,
-            variantLabel,
-            unitPricePaise: pricePaise,
+            unitPricePaise: item.basePricePaise,
             quantity: 1,
           })
           : o
@@ -914,51 +915,87 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
     );
   };
 
-  // Waffle Option Selected
+  // Universal Product Variant Selected (validated strictly against product's active variants)
+  const handleConfirmProductVariant = (
+    item: MenuItem,
+    variantId: string,
+    _variantLabel: string,
+    _pricePaise: number
+  ) => {
+    if (activeOrder.status === 'COMPLETED' || checkoutSubmittingRef.current) return;
+    const latestItem = catalogItems.find((i) => i.id === item.id) ?? item;
+    const resolvedVariant = resolveProductVariantSelection(
+      latestItem,
+      variantId,
+      activeCategoryId
+    );
+    if (!resolvedVariant) {
+      return;
+    }
+    pendingCheckoutAttemptRef.current.delete(activeOrder.id);
+
+    setOrders((prev) =>
+      prev.map((o) =>
+        o.id === activeOrder.id
+          ? addItemToOrder(o, {
+            productId: latestItem.id,
+            productName: latestItem.name,
+            variantId: resolvedVariant.id,
+            variantLabel: resolvedVariant.label,
+            unitPricePaise: resolvedVariant.pricePaise,
+            quantity: 1,
+          })
+          : o
+      )
+    );
+  };
+
+  // Waffle Option Selected (supports both add-on-only waffles and waffles with variants)
   const handleConfirmWaffleOption = (
     item: MenuItem,
     addOnId: string,
     addOnLabel: string,
-    totalPricePaise: number
+    totalPricePaise: number,
+    selectedVariant?: MenuItemVariant
   ) => {
     if (activeOrder.status === 'COMPLETED' || checkoutSubmittingRef.current) return;
+    const latestItem = catalogItems.find((i) => i.id === item.id) ?? item;
+    const selectableVariants = getSelectableVariantsForProduct(latestItem, activeCategoryId);
+
+    let resolvedVariant: MenuItemVariant | null = null;
+    if (selectableVariants.length > 0) {
+      resolvedVariant = resolveProductVariantSelection(
+        latestItem,
+        selectedVariant?.id,
+        activeCategoryId
+      );
+      if (!resolvedVariant) {
+        return;
+      }
+    }
+
+    const allowedAddOns = latestItem.addOns || WAFFLE_SCOOP_OPTIONS;
+    const matchedAddOn = allowedAddOns.find((a) => a.id === addOnId);
+    const addonPricePaise = matchedAddOn ? matchedAddOn.pricePaise : 0;
+    const effectiveUnitPricePaise = resolvedVariant
+      ? resolvedVariant.pricePaise + addonPricePaise
+      : matchedAddOn
+        ? latestItem.basePricePaise + addonPricePaise
+        : totalPricePaise;
+
     pendingCheckoutAttemptRef.current.delete(activeOrder.id);
 
     setOrders((prev) =>
       prev.map((o) =>
         o.id === activeOrder.id
           ? addItemToOrder(o, {
-            productId: item.id,
-            productName: item.name,
+            productId: latestItem.id,
+            productName: latestItem.name,
+            variantId: resolvedVariant?.id,
+            variantLabel: resolvedVariant?.label,
             addOnId,
-            addOnLabel: addOnId === 'scoop-none' ? undefined : addOnLabel,
-            unitPricePaise: totalPricePaise,
-            quantity: 1,
-          })
-          : o
-      )
-    );
-  };
-
-  // Hot Chocolate Option Selected
-  const handleConfirmHotChocolate = (
-    item: MenuItem,
-    variantId: string,
-    variantLabel: string,
-    pricePaise: number
-  ) => {
-    if (activeOrder.status === 'COMPLETED' || checkoutSubmittingRef.current) return;
-    pendingCheckoutAttemptRef.current.delete(activeOrder.id);
-
-    setOrders((prev) =>
-      prev.map((o) =>
-        o.id === activeOrder.id
-          ? addItemToOrder(o, {
-            productId: item.id,
-            productName: item.name,
-            variantId,
-            variantLabel,
-            unitPricePaise: pricePaise,
+            addOnLabel: addOnId === 'scoop-none' ? undefined : matchedAddOn?.label ?? addOnLabel,
+            unitPricePaise: effectiveUnitPricePaise,
             quantity: 1,
           })
           : o
@@ -1695,25 +1732,20 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
       </div>
 
       {/* Interactive Selection Dialogs */}
-      <GelatoVariantDialog
-        isOpen={gelatoItem !== null}
-        item={gelatoItem}
-        onClose={() => setGelatoItem(null)}
-        onSelectVariant={handleConfirmGelatoVariant}
+      <ProductVariantDialog
+        isOpen={liveVariantItem !== null}
+        item={liveVariantItem}
+        activeCategoryId={activeCategoryId}
+        onClose={() => setVariantItem(null)}
+        onSelectVariant={handleConfirmProductVariant}
       />
 
       <WaffleOptionsDialog
-        isOpen={waffleItem !== null}
-        item={waffleItem}
+        isOpen={liveWaffleItem !== null}
+        item={liveWaffleItem}
+        activeCategoryId={activeCategoryId}
         onClose={() => setWaffleItem(null)}
         onSelectOption={handleConfirmWaffleOption}
-      />
-
-      <HotChocolateDialog
-        isOpen={hotChocItem !== null}
-        item={hotChocItem}
-        onClose={() => setHotChocItem(null)}
-        onSelectOption={handleConfirmHotChocolate}
       />
 
       <ClearCartDialog

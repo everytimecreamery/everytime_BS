@@ -50,6 +50,82 @@ export interface CatalogReconciliationResult {
 }
 
 /**
+ * Validates that a variant entry is active, available, and carries a valid
+ * non-empty identifier, label, and positive integer price in paise.
+ */
+export function isValidSelectableVariant(
+  variant: MenuItemVariant | null | undefined
+): variant is MenuItemVariant {
+  if (!variant) return false;
+  if (typeof variant.id !== 'string' || variant.id.trim().length === 0) return false;
+  if (typeof variant.label !== 'string' || variant.label.trim().length === 0) return false;
+  if (!Number.isInteger(variant.pricePaise) || variant.pricePaise <= 0) return false;
+  if (variant.isArchived) return false;
+  if (variant.isAvailable === false) return false;
+  return true;
+}
+
+/**
+ * Returns the valid, selectable variants belonging to a product.
+ *
+ * - Enforces Gelato Invariant 2: items with categoryId === 'gelato' are single
+ *   85ml counter scoops with no selectable variants outside the legacy mock
+ *   'tubs' tab fallback.
+ * - For every other category (tubs, thickshakes, sundaes, waffle, hot_chocolate,
+ *   extra, or any custom owner category), returns all valid active variants
+ *   regardless of which navigation tab (including 'frequent') is active.
+ */
+export function getSelectableVariantsForProduct(
+  item: MenuItem | null | undefined,
+  activeCategoryId?: CategoryId | string
+): MenuItemVariant[] {
+  if (!item || item.isArchived || item.isAvailable === false) {
+    return [];
+  }
+
+  // Invariant 2: Gelato counter cups are strictly single 85ml; only legacy mock
+  // gelato records shown inside the 'tubs' fallback tab expose takeaway tub sizes.
+  if (item.categoryId === 'gelato' && activeCategoryId !== 'tubs') {
+    return [];
+  }
+
+  if (!Array.isArray(item.variants) || item.variants.length === 0) {
+    return [];
+  }
+
+  return item.variants.filter(isValidSelectableVariant);
+}
+
+/**
+ * Returns true if the product has one or more valid selectable variants in the
+ * current context.
+ */
+export function productHasSelectableVariants(
+  item: MenuItem | null | undefined,
+  activeCategoryId?: CategoryId | string
+): boolean {
+  return getSelectableVariantsForProduct(item, activeCategoryId).length > 0;
+}
+
+/**
+ * Resolves and validates a selected variant strictly against the product's own
+ * valid selectable variants. Returns null if the variant is missing, archived,
+ * unavailable, has an invalid price, or does not belong to this product.
+ */
+export function resolveProductVariantSelection(
+  item: MenuItem | null | undefined,
+  variantId: string | null | undefined,
+  activeCategoryId?: CategoryId | string
+): MenuItemVariant | null {
+  if (!variantId || typeof variantId !== 'string') return null;
+  const trimmed = variantId.trim();
+  if (!trimmed) return null;
+
+  const selectable = getSelectableVariantsForProduct(item, activeCategoryId);
+  return selectable.find((v) => v.id === trimmed) ?? null;
+}
+
+/**
  * Verified 1:1 alias map ONLY for exact legacy mock IDs that correspond to
  * identical products in the seeded Supabase catalog. Unrelated flavors/items
  * are intentionally excluded so they are never silently substituted.
@@ -173,29 +249,31 @@ export function reconcileCartItemsWithCatalog(
       resolvedVariantId = mappedVariantId;
       resolvedVariantLabel = mappedVariantId ? '85ml' : undefined;
       unitPricePaise = dbItem.basePricePaise;
-    } else if (dbItem.variants && dbItem.variants.length > 0) {
-      const matchedVariant = dbItem.variants.find(
-        (v) =>
-          v.id === mappedVariantId ||
-          v.label === mappedVariantId ||
-          (item.variantLabel && v.label === item.variantLabel)
-      );
-      if (!matchedVariant) {
+    } else {
+      const selectableVariants = getSelectableVariantsForProduct(dbItem);
+      if (selectableVariants.length > 0) {
+        const lookupKey = mappedVariantId?.trim();
+        const matchedVariant = lookupKey
+          ? selectableVariants.find((v) => v.id === lookupKey) ??
+            selectableVariants.find((v) => v.label === lookupKey)
+          : undefined;
+        if (!matchedVariant) {
+          unresolvedItems.push({
+            item,
+            reason: `Selected variant "${item.variantLabel || item.variantId || 'default'}" is no longer available for "${dbItem.name}".`,
+          });
+          continue;
+        }
+        resolvedVariantId = matchedVariant.id;
+        resolvedVariantLabel = matchedVariant.label;
+        unitPricePaise = matchedVariant.pricePaise;
+      } else if (mappedVariantId) {
         unresolvedItems.push({
           item,
-          reason: `Selected variant "${item.variantLabel || item.variantId || 'default'}" is no longer available for "${dbItem.name}".`,
+          reason: `Variant "${mappedVariantId}" is not valid for "${dbItem.name}".`,
         });
         continue;
       }
-      resolvedVariantId = matchedVariant.id;
-      resolvedVariantLabel = matchedVariant.label;
-      unitPricePaise = matchedVariant.pricePaise;
-    } else if (mappedVariantId) {
-      unresolvedItems.push({
-        item,
-        reason: `Variant "${mappedVariantId}" is not valid for "${dbItem.name}".`,
-      });
-      continue;
     }
 
     let addonPricePaise = 0;
@@ -273,18 +351,29 @@ export function reconcileCartItemsWithCatalog(
  * Transforms a Supabase menu_items record (with joined menu_variants) into domain MenuItem.
  */
 export function transformDbItemToMenuItem(dbItem: any): MenuItem {
-  const rawVariants = Array.isArray(dbItem.menu_variants) ? dbItem.menu_variants : [];
+  const isGelato = dbItem.category_id === 'gelato';
+  const rawVariants = !isGelato && Array.isArray(dbItem.menu_variants) ? dbItem.menu_variants : [];
   const activeVariants: MenuItemVariant[] = rawVariants
-    .filter((v: any) => !v.is_archived)
-    .map((v: any) => ({
-      id: v.id,
-      label: v.label,
-      pricePaise: v.price_paise,
-    }));
+    .map((v: any): MenuItemVariant => ({
+      id: typeof v.id === 'string' ? v.id.trim() : '',
+      label: typeof v.label === 'string' ? v.label.trim() : '',
+      pricePaise: Number(v.price_paise),
+      volumeMl: v.volume_ml ?? null,
+      isAvailable: v.is_available ?? true,
+      isArchived: Boolean(v.is_archived),
+    }))
+    .filter(isValidSelectableVariant);
 
-  const interactionType: MenuInteractionType =
-    dbItem.interaction_type ||
-    (deriveInteractionType(dbItem.category_id, activeVariants.length) as MenuInteractionType);
+  const derivedInteraction = deriveInteractionType(
+    dbItem.category_id,
+    activeVariants.length
+  ) as MenuInteractionType;
+
+  const interactionType: MenuInteractionType = isGelato
+    ? 'direct'
+    : activeVariants.length > 0 && (!dbItem.interaction_type || dbItem.interaction_type === 'direct')
+      ? derivedInteraction
+      : (dbItem.interaction_type as MenuInteractionType) || derivedInteraction;
 
   return {
     id: dbItem.id,
@@ -296,7 +385,7 @@ export function transformDbItemToMenuItem(dbItem: any): MenuItem {
     isFrequent: Boolean(dbItem.is_frequent),
     isAvailable: dbItem.is_available ?? true,
     isArchived: Boolean(dbItem.is_archived),
-    portionGrams: dbItem.portion_grams || (dbItem.category_id === 'gelato' ? 85 : undefined),
+    portionGrams: dbItem.portion_grams || (isGelato ? 85 : undefined),
     variants: activeVariants.length > 0 ? activeVariants : undefined,
     addOns: dbItem.category_id === 'waffle' ? WAFFLE_SCOOP_OPTIONS : undefined,
     description: dbItem.description || undefined,

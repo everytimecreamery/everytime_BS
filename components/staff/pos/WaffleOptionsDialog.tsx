@@ -1,28 +1,34 @@
 'use client';
 
-import React, { useEffect } from 'react';
-import { MenuItem } from '@/lib/mock/menu';
+import React, { useEffect, useState } from 'react';
+import { CategoryId, MenuItem, MenuItemVariant } from '@/lib/mock/menu';
 import { formatPaise } from '@/lib/pos/calculations';
+import { getSelectableVariantsForProduct } from '@/lib/pos/menuCatalog';
 import { UtensilsCrossed } from 'lucide-react';
 
 interface WaffleOptionsDialogProps {
   isOpen: boolean;
   item: MenuItem | null;
+  activeCategoryId?: CategoryId | string;
   onClose: () => void;
   onSelectOption: (
     item: MenuItem,
     addOnId: string,
     addOnLabel: string,
-    totalPricePaise: number
+    totalPricePaise: number,
+    selectedVariant?: MenuItemVariant
   ) => void;
 }
 
 export function WaffleOptionsDialog({
   isOpen,
   item,
+  activeCategoryId,
   onClose,
   onSelectOption,
 }: WaffleOptionsDialogProps) {
+  const [selectedVariantId, setSelectedVariantId] = useState<string>('');
+
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
       if (e.key === 'Escape' && isOpen) {
@@ -33,7 +39,23 @@ export function WaffleOptionsDialog({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, onClose]);
 
+  useEffect(() => {
+    if (!isOpen || !item) {
+      setSelectedVariantId('');
+      return;
+    }
+    const validVariants = getSelectableVariantsForProduct(item, activeCategoryId);
+    setSelectedVariantId(validVariants[0]?.id ?? '');
+  }, [isOpen, item?.id, activeCategoryId]);
+
   if (!isOpen || !item) return null;
+
+  const selectableVariants = getSelectableVariantsForProduct(item, activeCategoryId);
+  const activeVariant =
+    selectableVariants.length > 0
+      ? selectableVariants.find((v) => v.id === selectedVariantId) ?? selectableVariants[0]
+      : undefined;
+  const effectiveBasePricePaise = activeVariant ? activeVariant.pricePaise : item.basePricePaise;
 
   const options = item.addOns || [
     { id: 'scoop-none', label: 'No Scoop', pricePaise: 0 },
@@ -56,14 +78,44 @@ export function WaffleOptionsDialog({
         <h3 id="waffle-dialog-title" className="text-lg font-bold text-[#222222]">
           {item.name}
         </h3>
-        <p className="text-xs text-[#777777] mt-1 mb-5">
-          Add a scoop?
+        <p className="text-xs text-[#777777] mt-1 mb-4">
+          {selectableVariants.length > 0 ? 'Choose variant & optional scoop' : 'Add a scoop?'}
         </p>
+
+        {/* Optional Variant Selector (Only when waffle has configured variants) */}
+        {selectableVariants.length > 0 && (
+          <div className="mb-4 text-left">
+            <span className="block text-[11px] font-bold uppercase tracking-wider text-[#777777] mb-1.5">
+              Select Variant
+            </span>
+            <div role="group" aria-label="Select Variant" className="grid grid-cols-2 gap-2">
+              {selectableVariants.map((variant) => {
+                const isSelected = activeVariant?.id === variant.id;
+                return (
+                  <button
+                    key={variant.id}
+                    type="button"
+                    aria-pressed={isSelected}
+                    onClick={() => setSelectedVariantId(variant.id)}
+                    className={`px-3 py-2 rounded-xl border text-xs font-bold transition-all flex items-center justify-between gap-1.5 cursor-pointer ${
+                      isSelected
+                        ? 'bg-[#C43C1E] text-white border-[#C43C1E] shadow-2xs'
+                        : 'bg-white text-[#222222] border-[#E8E3C3] hover:border-[#C43C1E] hover:bg-[#FAF8E8]'
+                    }`}
+                  >
+                    <span className="truncate">{variant.label}</span>
+                    <span className="tabular-nums shrink-0">{formatPaise(variant.pricePaise)}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {/* Options List */}
         <div className="space-y-3">
           {options.map((opt) => {
-            const finalPrice = item.basePricePaise + opt.pricePaise;
+            const finalPrice = effectiveBasePricePaise + opt.pricePaise;
             const isNoScoop = opt.pricePaise === 0;
 
             return (
@@ -71,7 +123,7 @@ export function WaffleOptionsDialog({
                 key={opt.id}
                 type="button"
                 onClick={() => {
-                  onSelectOption(item, opt.id, opt.label, finalPrice);
+                  onSelectOption(item, opt.id, opt.label, finalPrice, activeVariant);
                   onClose();
                 }}
                 className="w-full h-14 rounded-xl border border-[#E8E3C3] bg-white hover:border-[#C43C1E] hover:bg-[#FAF8E8] transition-all flex items-center justify-between px-5 font-bold text-sm text-[#222222] shadow-2xs group cursor-pointer"
@@ -82,7 +134,7 @@ export function WaffleOptionsDialog({
                   </span>
                   {!isNoScoop && (
                     <span className="text-[11px] text-[#777777] font-normal">
-                      +₹60 add-on
+                      +{formatPaise(opt.pricePaise)} add-on
                     </span>
                   )}
                 </div>

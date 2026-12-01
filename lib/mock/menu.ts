@@ -27,6 +27,9 @@ export interface MenuItemVariant {
   id: string;
   label: string;
   pricePaise: number;
+  volumeMl?: number | null;
+  isAvailable?: boolean;
+  isArchived?: boolean;
 }
 
 export interface MenuItemAddOn {
