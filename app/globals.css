@@ -2,16 +2,33 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 
-@custom-variant dark (&:is(.dark *));
+@custom-variant dark {
+  &:is(.dark *:not(.owner-portal[data-owner-theme="light"], .owner-portal[data-owner-theme="light"] *)) {
+    @slot;
+  }
+  &:is(.owner-portal.dark, .owner-portal.dark *) {
+    @slot;
+  }
+  @media (prefers-color-scheme: dark) {
+    &:is(.owner-portal[data-owner-preference="system"], .owner-portal[data-owner-preference="system"] *) {
+      @slot;
+    }
+  }
+}
 
 @theme inline {
-  --color-cream: #F9F7DC;
-  --color-cream-subtle: #FAF8E8;
-  --color-cream-border: #E8E3C3;
-  --color-brand-red: #C43C1E;
-  --color-brand-red-hover: #AB3419;
-  --color-brand-dark: #222222;
-  --color-brand-muted: #777777;
+  --color-cream: var(--background);
+  --color-cream-subtle: var(--surface-elevated);
+  --color-cream-border: var(--border);
+  --color-brand-red: var(--primary);
+  --color-brand-red-hover: var(--primary-hover);
+  --color-brand-dark: var(--foreground);
+  --color-brand-muted: var(--muted-foreground);
+
+  --color-elevated: var(--surface-elevated);
+  --color-subtle: var(--surface-subtle);
+  --color-brand: var(--brand-text);
+  --color-primary-hover: var(--primary-hover);
 
   --color-background: var(--background);
   --color-foreground: var(--foreground);
@@ -57,14 +74,20 @@
 }
 
 :root {
+  color-scheme: light;
+
   --background: #F9F7DC;
   --foreground: #222222;
   --card: #FFFFFF;
   --card-foreground: #222222;
+  --surface-elevated: #FAF8E8;
+  --surface-subtle: #EFECCB;
   --popover: #FFFFFF;
   --popover-foreground: #222222;
   --primary: #C43C1E;
+  --primary-hover: #AB3419;
   --primary-foreground: #FFFFFF;
+  --brand-text: #C43C1E;
   --secondary: #FFFFFF;
   --secondary-foreground: #222222;
   --muted: #EFECCB;
@@ -85,6 +108,204 @@
   --sidebar-accent-foreground: #222222;
   --sidebar-border: #E8E3C3;
   --sidebar-ring: #C43C1E;
+
+  --chart-1: #C43C1E;
+  --chart-2: #D97706;
+  --chart-3: #059669;
+  --chart-4: #2563EB;
+  --chart-5: #7C3AED;
+}
+
+.dark {
+  color-scheme: dark;
+
+  --background: #151515;
+  --foreground: #F4F3EF;
+  --card: #242424;
+  --card-foreground: #F4F3EF;
+  --surface-elevated: #2D2D2D;
+  --surface-subtle: #1C1C1C;
+  --popover: #2A2A2A;
+  --popover-foreground: #F4F3EF;
+  --primary: #C43C1E;
+  --primary-hover: #D94826;
+  --primary-foreground: #FFFFFF;
+  --brand-text: #F26B4B;
+  --secondary: #2D2D2D;
+  --secondary-foreground: #F4F3EF;
+  --muted: #2B2B2B;
+  --muted-foreground: #A3A3A3;
+  --accent: #2D2D2D;
+  --accent-foreground: #F4F3EF;
+  --destructive: #EF4444;
+  --border: #363636;
+  --input: #3D3D3D;
+  --ring: #F26B4B;
+
+  --sidebar: #1D1D1D;
+  --sidebar-foreground: #F4F3EF;
+  --sidebar-primary: #C43C1E;
+  --sidebar-primary-foreground: #FFFFFF;
+  --sidebar-accent: #2B2B2B;
+  --sidebar-accent-foreground: #F4F3EF;
+  --sidebar-border: #303030;
+  --sidebar-ring: #F26B4B;
+
+  --chart-1: #F26B4B;
+  --chart-2: #F59E0B;
+  --chart-3: #34D399;
+  --chart-4: #60A5FA;
+  --chart-5: #A78BFA;
+}
+
+/* ============================================================================
+ * Owner Portal Isolated Theme Tokens
+ * Scoped strictly to .owner-portal so Staff POS and other routes remain untouched.
+ * ============================================================================ */
+.owner-portal[data-owner-theme="light"] {
+  color-scheme: light;
+
+  --background: #F9F7DC;
+  --foreground: #222222;
+  --card: #FFFFFF;
+  --card-foreground: #222222;
+  --surface-elevated: #FAF8E8;
+  --surface-subtle: #EFECCB;
+  --popover: #FFFFFF;
+  --popover-foreground: #222222;
+  --primary: #C43C1E;
+  --primary-hover: #AB3419;
+  --primary-foreground: #FFFFFF;
+  --brand-text: #C43C1E;
+  --secondary: #FFFFFF;
+  --secondary-foreground: #222222;
+  --muted: #EFECCB;
+  --muted-foreground: #777777;
+  --accent: #FAF8E8;
+  --accent-foreground: #222222;
+  --destructive: #C43C1E;
+  --border: #E8E3C3;
+  --input: #E8E3C3;
+  --ring: #C43C1E;
+
+  --sidebar: #FFFFFF;
+  --sidebar-foreground: #222222;
+  --sidebar-primary: #C43C1E;
+  --sidebar-primary-foreground: #FFFFFF;
+  --sidebar-accent: #FAF8E8;
+  --sidebar-accent-foreground: #222222;
+  --sidebar-border: #E8E3C3;
+  --sidebar-ring: #C43C1E;
+
+  --chart-1: #C43C1E;
+  --chart-2: #D97706;
+  --chart-3: #059669;
+  --chart-4: #2563EB;
+  --chart-5: #7C3AED;
+}
+
+.owner-portal.dark {
+  color-scheme: dark;
+
+  --background: #111315;
+  --foreground: #F5F5F5;
+  --card: #202428;
+  --card-foreground: #F5F5F5;
+  --surface-elevated: #262B30;
+  --surface-subtle: #181B1E;
+  --popover: #202428;
+  --popover-foreground: #F5F5F5;
+  --primary: #C43C1E;
+  --primary-hover: #D94826;
+  --primary-foreground: #FFFFFF;
+  --brand-text: #F26B4B;
+  --secondary: #262B30;
+  --secondary-foreground: #F5F5F5;
+  --muted: #262B30;
+  --muted-foreground: #A1A1AA;
+  --accent: #262B30;
+  --accent-foreground: #F5F5F5;
+  --destructive: #EF4444;
+  --border: #343A40;
+  --input: #343A40;
+  --ring: #F26B4B;
+
+  --sidebar: #181B1E;
+  --sidebar-foreground: #F5F5F5;
+  --sidebar-primary: #C43C1E;
+  --sidebar-primary-foreground: #FFFFFF;
+  --sidebar-accent: #252A30;
+  --sidebar-accent-foreground: #F5F5F5;
+  --sidebar-border: #343A40;
+  --sidebar-ring: #F26B4B;
+
+  --chart-1: #F26B4B;
+  --chart-2: #F59E0B;
+  --chart-3: #34D399;
+  --chart-4: #60A5FA;
+  --chart-5: #A78BFA;
+}
+
+@media (prefers-color-scheme: dark) {
+  .owner-portal[data-owner-preference="system"] {
+    color-scheme: dark;
+
+    --background: #111315;
+    --foreground: #F5F5F5;
+    --card: #202428;
+    --card-foreground: #F5F5F5;
+    --surface-elevated: #262B30;
+    --surface-subtle: #181B1E;
+    --popover: #202428;
+    --popover-foreground: #F5F5F5;
+    --primary: #C43C1E;
+    --primary-hover: #D94826;
+    --primary-foreground: #FFFFFF;
+    --brand-text: #F26B4B;
+    --secondary: #262B30;
+    --secondary-foreground: #F5F5F5;
+    --muted: #262B30;
+    --muted-foreground: #A1A1AA;
+    --accent: #262B30;
+    --accent-foreground: #F5F5F5;
+    --destructive: #EF4444;
+    --border: #343A40;
+    --input: #343A40;
+    --ring: #F26B4B;
+
+    --sidebar: #181B1E;
+    --sidebar-foreground: #F5F5F5;
+    --sidebar-primary: #C43C1E;
+    --sidebar-primary-foreground: #FFFFFF;
+    --sidebar-accent: #252A30;
+    --sidebar-accent-foreground: #F5F5F5;
+    --sidebar-border: #343A40;
+    --sidebar-ring: #F26B4B;
+
+    --chart-1: #F26B4B;
+    --chart-2: #F59E0B;
+    --chart-3: #34D399;
+    --chart-4: #60A5FA;
+    --chart-5: #A78BFA;
+  }
+
+  body:has(.owner-portal[data-owner-preference="system"]) {
+    background-color: #111315;
+    color: #F5F5F5;
+    color-scheme: dark;
+  }
+}
+
+body:has(.owner-portal.dark) {
+  background-color: #111315;
+  color: #F5F5F5;
+  color-scheme: dark;
+}
+
+body:has(.owner-portal[data-owner-theme="light"][data-owner-preference="explicit"]) {
+  background-color: #F9F7DC;
+  color: #222222;
+  color-scheme: light;
 }
 
 @layer base {
@@ -93,6 +314,38 @@
   }
 
   body {
-    @apply bg-background text-foreground font-sans antialiased min-h-screen selection:bg-[#C43C1E]/20 selection:text-[#222222];
+    @apply bg-background text-foreground font-sans antialiased min-h-screen selection:bg-primary/25 selection:text-foreground;
+  }
+
+  /* Ensure native form controls inherit dark surface styling in dark mode */
+  .dark select option {
+    background-color: #242424;
+    color: #F4F3EF;
+  }
+
+  .owner-portal.dark select option {
+    background-color: #202428;
+    color: #F5F5F5;
+  }
+
+  .owner-portal[data-owner-theme="light"] select option {
+    background-color: #FFFFFF;
+    color: #222222;
+  }
+}
+
+@media print {
+  .dark,
+  .owner-portal.dark,
+  .owner-portal[data-owner-preference="system"] {
+    color-scheme: light;
+    --background: #FFFFFF;
+    --foreground: #111111;
+    --card: #FFFFFF;
+    --card-foreground: #111111;
+    --surface-elevated: #F8F8F8;
+    --surface-subtle: #F3F3F3;
+    --muted-foreground: #555555;
+    --border: #CCCCCC;
   }
 }
