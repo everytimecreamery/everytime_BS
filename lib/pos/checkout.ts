@@ -122,6 +122,7 @@ export interface FormattedCheckoutError {
   isPriceMismatch?: boolean;
   isAvailabilityIssue?: boolean;
   isBillingStopped?: boolean;
+  isAuthorizationInvalid?: boolean;
 }
 
 /**
@@ -147,6 +148,22 @@ export function formatCheckoutError(
         'Billing is currently stopped for this terminal. Your cart has been preserved — close this window and start a billing session before completing payment.',
       kind: 'validation',
       isBillingStopped: true,
+    };
+  }
+
+  // 1b. Live checkout authorization expired / tampered / replayed
+  if (
+    lower.includes('live checkout authorization') ||
+    lower.includes('checkout authorization token')
+  ) {
+    const isExpired = lower.includes('expired');
+    return {
+      title: isExpired ? 'Checkout Authorization Expired' : 'Checkout Authorization Invalidated',
+      message: isExpired
+        ? 'Your live checkout authorization expired before payment was confirmed. Your cart has been preserved — click Confirm Payment again to authorize and complete the order.'
+        : 'Order or payment details changed since checkout was authorized, or the token was already used. Your cart has been preserved — review payment details and confirm again.',
+      kind: 'validation',
+      isAuthorizationInvalid: true,
     };
   }
 

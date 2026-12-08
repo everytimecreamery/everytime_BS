@@ -273,19 +273,6 @@ describe('Portal Switching Navigation & Loading-State Cleanup Regression Suite',
     ).toHaveAttribute('data-prefetch', 'false');
     unmountSidebar();
 
-    const { unmount: unmountPosHeader } = render(
-      <PosHeader
-        activeOrderToken="T1-001"
-        activeOrderStatus="PROCESSING"
-        onNewOrder={vi.fn()}
-      />
-    );
-    expect(screen.getByTitle('Switch Portal')).toHaveAttribute(
-      'data-prefetch',
-      'false'
-    );
-    unmountPosHeader();
-
     render(<LoginPortal defaultMode="owner" />);
     expect(
       screen.getByRole('link', { name: /Staff Member\? Go to Counter POS/i })
@@ -384,5 +371,45 @@ describe('Portal Switching Navigation & Loading-State Cleanup Regression Suite',
 
     expect(ownerPageSrc).toMatch(/<OwnerPortalClient[\s\S]*key=\{user\.id\}/);
     expect(staffPageSrc).toMatch(/<StaffPOS[\s\S]*key=\{actorKey\}/);
+  });
+
+  it('8. Does not render Portals / Switch Portal button in Staff PosHeader while keeping Sign Out', () => {
+    render(
+      <PosHeader
+        activeOrderToken="T1-001"
+        activeOrderStatus="PROCESSING"
+        onNewOrder={vi.fn()}
+        onOpenOrderHistory={vi.fn()}
+      />
+    );
+
+    expect(screen.queryByTitle(/Switch Portal/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Portals/i)).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('link', { name: /Portals|Switch Portal/i })
+    ).not.toBeInTheDocument();
+
+    expect(
+      screen.getByRole('button', { name: /\+ New Order/i })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: /Order History/i })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: /Sign out of Staff POS/i })
+    ).toBeEnabled();
+  });
+
+  it('9. PosHeader BrandLogo does not render a home navigation link bypassing Staff restrictions', () => {
+    render(
+      <PosHeader
+        activeOrderToken="T1-001"
+        activeOrderStatus="PROCESSING"
+        onNewOrder={vi.fn()}
+        onOpenOrderHistory={vi.fn()}
+      />
+    );
+
+    expect(screen.queryByRole('link')).not.toBeInTheDocument();
   });
 });

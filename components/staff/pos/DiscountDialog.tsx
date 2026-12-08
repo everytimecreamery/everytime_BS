@@ -65,21 +65,21 @@ function DiscountDialogModal({
       aria-labelledby="discount-dialog-title"
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-2xs animate-in fade-in duration-150"
     >
-      <div className="bg-white rounded-2xl border border-[#E8E3C3] w-full max-w-sm shadow-2xl overflow-hidden p-6 text-center animate-in zoom-in-95 duration-150">
-        <div className="w-12 h-12 rounded-full bg-[#FAF8E8] text-[#C43C1E] border border-[#E8E3C3] flex items-center justify-center mx-auto mb-3">
+      <div className="bg-card rounded-2xl border border-border w-full max-w-sm shadow-2xl overflow-hidden p-6 text-center animate-in zoom-in-95 duration-150">
+        <div className="w-12 h-12 rounded-full bg-elevated text-brand border border-border flex items-center justify-center mx-auto mb-3">
           <Tag className="w-6 h-6" />
         </div>
 
-        <h3 id="discount-dialog-title" className="text-lg font-bold text-[#222222]">
+        <h3 id="discount-dialog-title" className="text-lg font-bold text-foreground">
           Apply Order Discount
         </h3>
-        <p className="text-xs text-[#777777] mt-1 mb-4">
+        <p className="text-xs text-muted-foreground mt-1 mb-4">
           Select standard or custom discount
         </p>
 
         {/* Prototype notice */}
-        <div className="mb-4 flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#FAF8E8] border border-[#E8E3C3] text-[10px] text-[#777777] text-left">
-          <Info className="w-3.5 h-3.5 text-[#C43C1E] shrink-0" />
+        <div className="mb-4 flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-elevated border border-border text-[10px] text-muted-foreground text-left">
+          <Info className="w-3.5 h-3.5 text-brand shrink-0" />
           <span>Discount prototype: Production authorization rules will be confirmed in Phase 3.</span>
         </div>
 
@@ -92,8 +92,8 @@ function DiscountDialogModal({
               setErrorMessage(null);
             }}
             className={`h-11 rounded-xl text-xs font-bold border transition-all cursor-pointer ${selectedType === 'none'
-              ? 'bg-[#C43C1E] text-white border-[#C43C1E] shadow-2xs'
-              : 'bg-white text-[#222222] border-[#E8E3C3] hover:bg-[#FAF8E8]'
+              ? 'bg-primary text-white border-primary shadow-2xs'
+              : 'bg-card text-foreground border-border hover:bg-elevated'
               }`}
           >
             No Discount
@@ -106,8 +106,8 @@ function DiscountDialogModal({
               setErrorMessage(null);
             }}
             className={`h-11 rounded-xl text-xs font-bold border transition-all cursor-pointer ${selectedType === 'percent_5'
-              ? 'bg-[#C43C1E] text-white border-[#C43C1E] shadow-2xs'
-              : 'bg-white text-[#222222] border-[#E8E3C3] hover:bg-[#FAF8E8]'
+              ? 'bg-primary text-white border-primary shadow-2xs'
+              : 'bg-card text-foreground border-border hover:bg-elevated'
               }`}
           >
             5% Discount
@@ -120,8 +120,8 @@ function DiscountDialogModal({
               setErrorMessage(null);
             }}
             className={`h-11 rounded-xl text-xs font-bold border transition-all cursor-pointer ${selectedType === 'percent_10'
-              ? 'bg-[#C43C1E] text-white border-[#C43C1E] shadow-2xs'
-              : 'bg-white text-[#222222] border-[#E8E3C3] hover:bg-[#FAF8E8]'
+              ? 'bg-primary text-white border-primary shadow-2xs'
+              : 'bg-card text-foreground border-border hover:bg-elevated'
               }`}
           >
             10% Discount
@@ -134,8 +134,8 @@ function DiscountDialogModal({
               setErrorMessage(null);
             }}
             className={`h-11 rounded-xl text-xs font-bold border transition-all cursor-pointer ${selectedType === 'custom'
-              ? 'bg-[#C43C1E] text-white border-[#C43C1E] shadow-2xs'
-              : 'bg-white text-[#222222] border-[#E8E3C3] hover:bg-[#FAF8E8]'
+              ? 'bg-primary text-white border-primary shadow-2xs'
+              : 'bg-card text-foreground border-border hover:bg-elevated'
               }`}
           >
             Custom %
@@ -145,7 +145,7 @@ function DiscountDialogModal({
         {/* Custom Input */}
         {selectedType === 'custom' && (
           <div className="mb-4 text-left">
-            <label htmlFor="custom-discount-input" className="block text-xs font-bold text-[#222222] mb-1.5">
+            <label htmlFor="custom-discount-input" className="block text-xs font-bold text-foreground mb-1.5">
               Enter Percentage (0 to below 100):
             </label>
             <div className="relative">
@@ -161,14 +161,14 @@ function DiscountDialogModal({
                   setErrorMessage(null);
                 }}
                 placeholder="e.g. 15"
-                className="w-full h-11 px-3 pr-8 rounded-xl border border-[#E8E3C3] text-sm text-[#222222] focus:outline-none focus:border-[#C43C1E] focus:ring-2 focus:ring-[#C43C1E]/20"
+                className="w-full h-11 px-3 pr-8 rounded-xl border border-border bg-card text-sm text-foreground focus:outline-none focus:border-primary focus:ring-2 focus:ring-ring/20"
               />
-              <span className="absolute inset-y-0 right-3 flex items-center text-sm font-bold text-[#777777]">
+              <span className="absolute inset-y-0 right-3 flex items-center text-sm font-bold text-muted-foreground">
                 %
               </span>
             </div>
             {errorMessage && (
-              <p className="text-[11px] font-semibold text-[#C43C1E] mt-1.5">
+              <p className="text-[11px] font-semibold text-brand mt-1.5">
                 {errorMessage}
               </p>
             )}
@@ -180,14 +180,14 @@ function DiscountDialogModal({
           <button
             type="button"
             onClick={onClose}
-            className="flex-1 h-11 rounded-xl border border-[#E8E3C3] bg-white hover:bg-[#FAF8E8] text-xs font-bold text-[#777777] hover:text-[#222222] transition-colors cursor-pointer"
+            className="flex-1 h-11 rounded-xl border border-border bg-card hover:bg-elevated text-xs font-bold text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
           >
             Cancel
           </button>
           <button
             type="button"
             onClick={handleApply}
-            className="flex-1 h-11 rounded-xl bg-[#C43C1E] hover:bg-[#AB3419] text-white text-xs font-bold transition-colors shadow-xs cursor-pointer"
+            className="flex-1 h-11 rounded-xl bg-primary hover:bg-primary-hover text-white text-xs font-bold transition-colors shadow-xs cursor-pointer"
           >
             Apply Discount
           </button>

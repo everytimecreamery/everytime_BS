@@ -120,18 +120,18 @@ export function MenuCategoryDialog({
       aria-label={category ? 'Edit Category' : 'New Category'}
       className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/60 backdrop-blur-2xs animate-in fade-in duration-150"
     >
-      <div className="bg-white rounded-2xl border border-[#E8E3C3] w-full max-w-md shadow-2xl flex flex-col overflow-hidden animate-in zoom-in-95 duration-150">
+      <div className="bg-card rounded-2xl border border-border w-full max-w-md shadow-2xl flex flex-col overflow-hidden animate-in zoom-in-95 duration-150">
         {/* Header */}
-        <div className="px-5 py-4 border-b border-[#E8E3C3] bg-[#FAF8E8]/80 flex items-center justify-between shrink-0">
+        <div className="px-5 py-4 border-b border-border bg-elevated flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-[#C43C1E] text-white flex items-center justify-center shadow-xs">
+            <div className="w-8 h-8 rounded-lg bg-primary text-white flex items-center justify-center shadow-xs">
               <Layers className="w-4 h-4" />
             </div>
             <div>
-              <h2 className="text-base font-black text-[#222222] tracking-tight">
+              <h2 className="text-base font-black text-foreground tracking-tight">
                 {category ? `Edit Category: ${category.label}` : 'Create Category'}
               </h2>
-              <p className="text-xs text-[#777777]">
+              <p className="text-xs text-muted-foreground">
                 Master Catalog Organization
               </p>
             </div>
@@ -141,7 +141,7 @@ export function MenuCategoryDialog({
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="w-8 h-8 rounded-lg flex items-center justify-center text-[#777777] hover:text-[#222222] hover:bg-zinc-100 transition-colors cursor-pointer"
+            className="w-8 h-8 rounded-lg flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted transition-colors cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
@@ -150,14 +150,14 @@ export function MenuCategoryDialog({
         {/* Form Body */}
         <form onSubmit={handleSubmit} className="p-5 space-y-4">
           {errorMessage && (
-            <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs flex items-center gap-2">
-              <Info className="w-4 h-4 shrink-0 text-red-600" />
+            <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/45 border border-red-200 dark:border-red-800/70 text-red-700 dark:text-red-300 text-xs flex items-center gap-2">
+              <Info className="w-4 h-4 shrink-0 text-red-600 dark:text-red-400" />
               <span>{errorMessage}</span>
             </div>
           )}
 
           <div>
-            <label className="block text-xs font-bold text-[#222222] mb-1">
+            <label className="block text-xs font-bold text-foreground mb-1">
               Category Label <span className="text-red-500">*</span>
             </label>
             <input
@@ -166,31 +166,31 @@ export function MenuCategoryDialog({
               placeholder="e.g. Sorbets & Popsicles"
               value={label}
               onChange={(e) => setLabel(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl border border-[#E8E3C3] bg-white text-xs font-bold text-[#222222] focus:outline-none focus:ring-2 focus:ring-[#C43C1E]/30"
+              className="w-full px-3 py-2 rounded-xl border border-border bg-elevated text-xs font-bold text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/30"
             />
           </div>
 
           <div>
-            <label className="block text-xs font-bold text-[#222222] mb-1">
+            <label className="block text-xs font-bold text-foreground mb-1">
               Display Sort Order
             </label>
             <input
               type="number"
               value={sortOrder}
               onChange={(e) => setSortOrder(parseInt(e.target.value, 10) || 0)}
-              className="w-full px-3 py-2 rounded-xl border border-[#E8E3C3] bg-white text-xs font-bold text-[#222222] focus:outline-none focus:ring-2 focus:ring-[#C43C1E]/30"
+              className="w-full px-3 py-2 rounded-xl border border-border bg-elevated text-xs font-bold text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/30"
             />
-            <span className="text-[10.5px] text-[#777777] mt-0.5 block">
+            <span className="text-[10.5px] text-muted-foreground mt-0.5 block">
               Lower numbers appear first on the staff counter sidebar.
             </span>
           </div>
 
           {/* Icon Selector */}
           <div>
-            <label className="block text-xs font-bold text-[#222222] mb-1.5">
+            <label className="block text-xs font-bold text-foreground mb-1.5">
               Select Icon (Approved Brand Symbols)
             </label>
-            <div className="grid grid-cols-5 gap-2 max-h-36 overflow-y-auto p-1 border border-[#E8E3C3] rounded-xl bg-[#FAF8E8]/30">
+            <div className="grid grid-cols-5 gap-2 max-h-36 overflow-y-auto p-1 border border-border rounded-xl bg-elevated">
               {APPROVED_LUCIDE_ICONS.map((ic) => {
                 const IconComp = ICON_COMPONENTS[ic] || IceCream;
                 const isSelected = iconName === ic;
@@ -201,8 +201,8 @@ export function MenuCategoryDialog({
                     onClick={() => setIconName(ic)}
                     className={`p-2 rounded-lg border flex flex-col items-center justify-center gap-1 cursor-pointer transition-all ${
                       isSelected
-                        ? 'border-[#C43C1E] bg-[#FAF8E8] text-[#C43C1E] shadow-xs'
-                        : 'border-transparent text-[#777777] hover:bg-white hover:text-[#222222]'
+                        ? 'border-primary bg-elevated text-brand shadow-xs'
+                        : 'border-transparent text-muted-foreground hover:bg-card hover:text-foreground'
                     }`}
                   >
                     <IconComp className="w-4 h-4" />
@@ -214,28 +214,28 @@ export function MenuCategoryDialog({
           </div>
 
           {/* Preview */}
-          <div className="p-3 rounded-xl bg-zinc-50 border border-zinc-200 flex items-center justify-between text-xs">
-            <span className="text-[#777777]">Sidebar Preview:</span>
-            <div className="flex items-center gap-2 font-bold text-[#222222]">
-              <SelectedIcon className="w-4 h-4 text-[#C43C1E]" />
+          <div className="p-3 rounded-xl bg-subtle border border-border flex items-center justify-between text-xs">
+            <span className="text-muted-foreground">Sidebar Preview:</span>
+            <div className="flex items-center gap-2 font-bold text-foreground">
+              <SelectedIcon className="w-4 h-4 text-brand" />
               <span>{label || 'Category Label'}</span>
             </div>
           </div>
 
           {/* Footer Actions */}
-          <div className="pt-2 flex items-center justify-end gap-2.5 border-t border-[#E8E3C3]">
+          <div className="pt-2 flex items-center justify-end gap-2.5 border-t border-border">
             <button
               type="button"
               onClick={onClose}
               disabled={isSubmitting}
-              className="px-4 py-2 rounded-xl border border-[#E8E3C3] bg-white hover:bg-[#FAF8E8] text-xs font-bold text-[#777777] hover:text-[#222222] transition-colors cursor-pointer"
+              className="px-4 py-2 rounded-xl border border-border bg-card hover:bg-elevated text-xs font-bold text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={isSubmitting}
-              className="px-5 py-2 rounded-xl bg-[#C43C1E] hover:bg-[#AB3419] text-white text-xs font-bold transition-all shadow-xs disabled:opacity-50 cursor-pointer"
+              className="px-5 py-2 rounded-xl bg-primary hover:bg-primary-hover text-white text-xs font-bold transition-all shadow-xs disabled:opacity-50 cursor-pointer"
             >
               {isSubmitting ? 'Saving...' : category ? 'Save Changes' : 'Create Category'}
             </button>

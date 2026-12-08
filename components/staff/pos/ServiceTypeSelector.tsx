@@ -17,7 +17,7 @@ export function ServiceTypeSelector({
     <div
       role="group"
       aria-label="Order Service Type"
-      className="inline-flex items-center p-1 bg-[#FAF8E8] border border-[#E8E3C3] rounded-xl shadow-2xs"
+      className="inline-flex items-center p-1 bg-elevated border border-border rounded-xl shadow-2xs"
     >
       <button
         type="button"
@@ -25,8 +25,8 @@ export function ServiceTypeSelector({
         aria-pressed={serviceType === 'dine_in'}
         className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all select-none cursor-pointer ${
           serviceType === 'dine_in'
-            ? 'bg-[#C43C1E] text-white shadow-xs'
-            : 'text-[#222222] hover:bg-white/60'
+            ? 'bg-primary text-white shadow-xs'
+            : 'text-foreground hover:bg-card/60'
         }`}
       >
         <Utensils className="w-3.5 h-3.5" />
@@ -39,8 +39,8 @@ export function ServiceTypeSelector({
         aria-pressed={serviceType === 'parcel'}
         className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all select-none cursor-pointer ${
           serviceType === 'parcel'
-            ? 'bg-[#C43C1E] text-white shadow-xs'
-            : 'text-[#222222] hover:bg-white/60'
+            ? 'bg-primary text-white shadow-xs'
+            : 'text-foreground hover:bg-card/60'
         }`}
       >
         <Package className="w-3.5 h-3.5" />

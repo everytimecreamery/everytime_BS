@@ -8,6 +8,7 @@ import {
   updateOrderAction,
   deleteOrderAction,
   submitOrderAction,
+  syncOfflineOrderAction,
   correctPaymentMethodAction,
 } from '@/app/actions/orders';
 
@@ -325,13 +326,13 @@ describe('Phase 2: Protected Server Actions Authorization Suite', () => {
         error: null,
       });
       mockRpc.mockResolvedValueOnce({
-        data: { order_id: 'order-123', cashier_id: 'staff-id', total_paise: 20790 },
+        data: { order_id: '11111111-1111-4111-8111-111111111123', cashier_id: 'staff-id', total_paise: 20790 },
         error: null,
       });
 
       const result = await submitOrderAction({
         order: {
-          id: 'order-123',
+          id: '11111111-1111-4111-8111-111111111123',
           token: 'T1-001',
           subtotalPaise: 19800,
           totalPaise: 20790,
@@ -355,7 +356,7 @@ describe('Phase 2: Protected Server Actions Authorization Suite', () => {
       expect(mockRpc).toHaveBeenCalledWith(
         'complete_pos_checkout',
         expect.objectContaining({
-          p_order_id: 'order-123',
+          p_order_id: '11111111-1111-4111-8111-111111111123',
           p_cashier_id: 'staff-id',
           p_expected_subtotal_paise: 19800,
           p_expected_total_paise: 20790,
@@ -376,7 +377,7 @@ describe('Phase 2: Protected Server Actions Authorization Suite', () => {
       // 1. Empty items rejected
       const emptyRes = await submitOrderAction({
         order: {
-          id: 'order-empty',
+          id: '11111111-1111-4111-8111-111111111002',
           token: 'T1-002',
           subtotalPaise: 0,
           totalPaise: 0,
@@ -391,7 +392,7 @@ describe('Phase 2: Protected Server Actions Authorization Suite', () => {
       // 2. Cashier impersonation rejected
       const impersonateRes = await submitOrderAction({
         order: {
-          id: 'order-imp',
+          id: '11111111-1111-4111-8111-111111111003',
           token: 'T1-003',
           subtotalPaise: 9900,
           totalPaise: 10395,
@@ -416,7 +417,7 @@ describe('Phase 2: Protected Server Actions Authorization Suite', () => {
       // 3. Split-payment mismatch rejected before RPC
       const splitMismatchRes = await submitOrderAction({
         order: {
-          id: 'order-split-bad',
+          id: '11111111-1111-4111-8111-111111111004',
           token: 'T1-004',
           subtotalPaise: 9900,
           totalPaise: 10395,
@@ -444,12 +445,12 @@ describe('Phase 2: Protected Server Actions Authorization Suite', () => {
 
       // 4. Valid split payment invokes RPC with normalized tenders
       mockRpc.mockResolvedValueOnce({
-        data: { order_id: 'order-split-ok', total_paise: 10395 },
+        data: { order_id: '11111111-1111-4111-8111-111111111005', total_paise: 10395 },
         error: null,
       });
       const splitOkRes = await submitOrderAction({
         order: {
-          id: 'order-split-ok',
+          id: '11111111-1111-4111-8111-111111111005',
           token: 'T1-005',
           subtotalPaise: 9900,
           totalPaise: 10395,
@@ -481,6 +482,127 @@ describe('Phase 2: Protected Server Actions Authorization Suite', () => {
           ],
         })
       );
+    });
+
+    it('rejects legacy non-UUID order IDs cleanly before invoking Supabase RPCs', async () => {
+      mockGetUser.mockResolvedValue({
+        data: { user: { id: 'staff-id' } },
+        error: null,
+      });
+      mockProfileMaybeSingle.mockResolvedValue({
+        data: { id: 'staff-id', role: 'staff', store_id: 'store-1', full_name: 'Cashier Staff' },
+        error: null,
+      });
+
+      const legacyOrderPayload = {
+        id: 'ord_8_f96hg',
+        token: '#008',
+        subtotalPaise: 16900,
+        totalPaise: 17745,
+        taxPreviewPaise: 845,
+        discount: { type: 'none', percent: 0 },
+        items: [
+          {
+            lineId: 'l1',
+            productId: 'gelato-classic-vanilla',
+            productName: 'Classic Vanilla',
+            unitPricePaise: 16900,
+            quantity: 1,
+            lineTotalPaise: 16900,
+          },
+        ],
+      } as any;
+
+      const liveRes = await submitOrderAction({
+        order: legacyOrderPayload,
+        method: 'CASH',
+      });
+      expect(liveRes.success).toBe(false);
+      expect(liveRes.error).toMatch(/Invalid order ID format \(UUID required\)/i);
+
+      const offlineRes = await syncOfflineOrderAction({
+        order: legacyOrderPayload,
+        method: 'CASH',
+      });
+      expect(offlineRes.success).toBe(false);
+      expect(offlineRes.error).toMatch(/Invalid order ID format \(UUID required\)/i);
+      expect(mockRpc).not.toHaveBeenCalled();
+    });
+
+    it('validates cash tendered against the cash leg on split UPI + CASH orders', async () => {
+      mockGetUser.mockResolvedValue({
+        data: { user: { id: 'staff-id' } },
+        error: null,
+      });
+      mockProfileMaybeSingle.mockResolvedValue({
+        data: { id: 'staff-id', role: 'staff', store_id: 'store-1', full_name: 'Cashier Staff' },
+        error: null,
+      });
+
+      const insufficientSplitRes = await submitOrderAction({
+        order: {
+          id: '11111111-1111-4111-8111-111111111099',
+          token: 'T1-099',
+          subtotalPaise: 9900,
+          totalPaise: 10395,
+          taxPreviewPaise: 495,
+          items: [
+            {
+              lineId: 'l1',
+              productId: 'gelato-madagascar-vanilla',
+              productName: 'Madagascar Vanilla',
+              unitPricePaise: 9900,
+              quantity: 1,
+              lineTotalPaise: 9900,
+            },
+          ],
+        } as any,
+        method: 'UPI',
+        tenderedPaise: 2000,
+        changePaise: 0,
+        payments: [
+          { method: 'UPI', amountPaise: 5000 },
+          { method: 'CASH', amountPaise: 5395 },
+        ],
+      });
+
+      expect(insufficientSplitRes.success).toBe(false);
+      expect(insufficientSplitRes.error).toMatch(/Insufficient cash tendered/i);
+      expect(mockRpc).not.toHaveBeenCalled();
+
+      mockRpc.mockResolvedValueOnce({
+        data: { order_id: '11111111-1111-4111-8111-111111111100', total_paise: 10395 },
+        error: null,
+      });
+
+      const cashlessSplitRes = await submitOrderAction({
+        order: {
+          id: '11111111-1111-4111-8111-111111111100',
+          token: 'T1-100',
+          subtotalPaise: 9900,
+          totalPaise: 10395,
+          taxPreviewPaise: 495,
+          items: [
+            {
+              lineId: 'l1',
+              productId: 'gelato-madagascar-vanilla',
+              productName: 'Madagascar Vanilla',
+              unitPricePaise: 9900,
+              quantity: 1,
+              lineTotalPaise: 9900,
+            },
+          ],
+        } as any,
+        method: 'CASH',
+        tenderedPaise: 2000,
+        payments: [
+          { method: 'UPI', amountPaise: 5000, upiUtr: '412345678901' },
+          { method: 'CARD', amountPaise: 5395 },
+        ],
+      });
+
+      expect(cashlessSplitRes.success).toBe(true);
+      expect(mockRpc).toHaveBeenCalledTimes(1);
     });
   });
 });

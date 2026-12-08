@@ -2,12 +2,12 @@
 
 import React from 'react';
 import { useFormStatus } from 'react-dom';
-import Link from 'next/link';
 import { BrandLogo } from '@/components/shared/BrandLogo';
 import { StatusBadge } from '@/components/shared/StatusBadge';
+import { ThemeToggle } from '@/components/theme/ThemeToggle';
 import { OrderStatus } from '@/lib/pos/order';
 import { logoutStaffAction } from '@/app/owner/login/actions';
-import { Plus, ArrowLeftRight, History, LogOut, Loader2 } from 'lucide-react';
+import { Plus, History, LogOut, Loader2 } from 'lucide-react';
 
 interface PosHeaderProps {
   activeOrderToken: string;
@@ -27,14 +27,14 @@ function StaffSignOutButton() {
       aria-disabled={pending}
       aria-label="Sign out of Staff POS"
       title="Sign Out"
-      className="h-9 px-2.5 rounded-xl bg-white hover:bg-red-50 border border-[#E8E3C3] hover:border-red-200 text-red-700 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500 shrink-0 disabled:opacity-60 disabled:cursor-not-allowed"
+      className="h-9 px-3 rounded-xl bg-card hover:bg-red-50 dark:hover:bg-red-950/50 border border-border hover:border-red-200 dark:hover:border-red-800/70 text-red-700 dark:text-red-400 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500 shrink-0 disabled:opacity-60 disabled:cursor-not-allowed"
     >
       {pending ? (
         <Loader2 className="w-3.5 h-3.5 animate-spin" />
       ) : (
         <LogOut className="w-3.5 h-3.5" />
       )}
-      <span className="hidden xl:inline">
+      <span className="hidden md:inline">
         {pending ? 'Signing Out...' : 'Sign Out'}
       </span>
     </button>
@@ -53,29 +53,29 @@ export function PosHeader({
   const statusConfig = {
     PROCESSING: {
       label: 'PROCESSING',
-      classes: 'bg-amber-100 text-amber-900 border-amber-300',
+      classes: 'bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200 border-amber-300 dark:border-amber-700/70',
       dotClass: 'bg-amber-500',
     },
     COMPLETED: {
       label: 'COMPLETED',
-      classes: 'bg-emerald-100 text-emerald-900 border-emerald-300',
+      classes: 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-900 dark:text-emerald-200 border-emerald-300 dark:border-emerald-800/70',
       dotClass: 'bg-emerald-500',
     },
   }[activeOrderStatus] || {
     label: 'PROCESSING',
-    classes: 'bg-amber-100 text-amber-900 border-amber-300',
+    classes: 'bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200 border-amber-300 dark:border-amber-700/70',
     dotClass: 'bg-amber-500',
   };
 
   return (
-      <header className="h-13 sm:h-14 bg-white border-b border-[#E8E3C3] px-3 sm:px-5 flex items-center justify-between shadow-2xs shrink-0 select-none">
+      <header className="h-13 sm:h-14 bg-card border-b border-border px-3 sm:px-5 flex items-center justify-between gap-2 sm:gap-4 shadow-2xs shrink-0 select-none">
         {/* 1. Left: Brand & Terminal Identification */}
         <div className="flex items-center gap-3">
-              <BrandLogo size="md" href="/" />
-              <div className="hidden lg:block h-5 w-px bg-[#E8E3C3]" />
+              <BrandLogo size="md" href="" />
+              <div className="hidden lg:block h-5 w-px bg-border" />
               <div className="hidden lg:flex items-center gap-2">
                 <StatusBadge label="Staff Counter Terminal" variant="brand" />
-                <span className="text-xs text-[#777777] font-semibold">
+                <span className="text-xs text-muted-foreground font-semibold">
                   Terminal #{terminalNumber} · {staffName}
                 </span>
               </div>
@@ -86,12 +86,12 @@ export function PosHeader({
               <div
                 role="status"
                 aria-label={`Active Order ${activeOrderToken} ${statusConfig.label}`}
-                className="flex items-center gap-2 px-3 py-1 rounded-xl bg-[#FAF8E8] border border-[#E8E3C3]"
+                className="flex items-center gap-2 px-3 py-1 rounded-xl bg-elevated border border-border"
               >
-                <span className="hidden sm:inline text-xs font-bold text-[#777777] uppercase tracking-wider">
+                <span className="hidden sm:inline text-xs font-bold text-muted-foreground uppercase tracking-wider">
                   ACTIVE ORDER —
                 </span>
-                <span className="text-xs sm:text-sm font-black text-[#222222] tracking-tight">
+                <span className="text-xs sm:text-sm font-black text-foreground tracking-tight">
                   {activeOrderToken}
                 </span>
                 <span
@@ -103,13 +103,13 @@ export function PosHeader({
               </div>
             </div>
 
-              {/* 3. Right: New Order, Order History, Portal Link */}
+              {/* 3. Right: New Order, Order History, Theme Toggle, Sign Out */}
               <div className="flex items-center gap-2 sm:gap-2.5">
                 <button
                   type="button"
                   onClick={onNewOrder}
                   aria-label="+ New Order"
-                  className="h-9 px-3.5 rounded-xl bg-[#C43C1E] hover:bg-[#AB3419] text-white text-xs font-black tracking-wide flex items-center gap-1.5 transition-all shadow-xs cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#C43C1E] active:scale-95 shrink-0"
+                  className="h-9 px-3.5 rounded-xl bg-primary hover:bg-primary-hover text-primary-foreground text-xs font-black tracking-wide flex items-center gap-1.5 transition-all shadow-xs cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-ring active:scale-95 shrink-0"
                 >
                   <Plus className="w-4 h-4 stroke-[3]" />
                   <span>+ New Order</span>
@@ -119,22 +119,16 @@ export function PosHeader({
                   type="button"
                   onClick={onOpenOrderHistory}
                   aria-label="Order History"
-                  className="h-9 px-3 rounded-xl bg-white hover:bg-[#FAF8E8] border border-[#E8E3C3] hover:border-[#C43C1E]/50 text-[#222222] text-xs font-bold flex items-center gap-1.5 transition-all shadow-2xs cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#C43C1E] active:scale-95 shrink-0"
+                  className="h-9 px-3 rounded-xl bg-card hover:bg-elevated border border-border hover:border-primary/50 text-foreground text-xs font-bold flex items-center gap-1.5 transition-all shadow-2xs cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-ring active:scale-95 shrink-0"
                 >
-                  <History className="w-4 h-4 text-[#C43C1E]" />
+                  <History className="w-4 h-4 text-brand" />
                   <span className="hidden sm:inline">Order History</span>
                   <span className="sm:hidden">History</span>
                 </button>
 
-                <Link
-                  href="/"
-                  prefetch={false}
-                  className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white hover:bg-[#FAF8E8] border border-[#E8E3C3] text-xs font-medium text-[#222222] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#C43C1E]"
-                  title="Switch Portal"
-                >
-                  <ArrowLeftRight className="w-3.5 h-3.5 text-[#777777]" />
-                  <span className="hidden xl:inline">Portals</span>
-                </Link>
+                <ThemeToggle compact />
+
+                <div className="hidden sm:block h-5 w-px bg-border" aria-hidden="true" />
 
                 <form action={logoutStaffAction}>
                   <StaffSignOutButton />

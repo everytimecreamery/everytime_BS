@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 
-export const MIN_PIN_LENGTH = 4;
-export const MAX_PIN_LENGTH = 8;
+const MIN_PIN_LENGTH = 4;
+const MAX_PIN_LENGTH = 8;
 export const PIN_REGEX = /^\d{4,8}$/;
 export const EMPLOYEE_CODE_REGEX = /^[A-Za-z0-9_-]{1,20}$/;
 

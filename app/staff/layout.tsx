@@ -11,7 +11,7 @@ export default function StaffLayout({
   children: React.ReactNode;
 }>) {
   return (
-        <div className="h-[100dvh] max-h-[100dvh] w-full overflow-hidden bg-[#F9F7DC] text-[#222222] flex flex-col font-sans select-none">
+        <div className="h-[100dvh] max-h-[100dvh] w-full overflow-hidden bg-background text-foreground flex flex-col font-sans select-none">
           <main className="flex-1 flex flex-col p-1.5 sm:p-2.5 overflow-hidden min-h-0">
             {children}
           </main>

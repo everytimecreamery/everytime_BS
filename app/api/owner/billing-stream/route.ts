@@ -1,5 +1,22 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { cookies } from 'next/headers';
+import { createClient } from '@/utils/supabase/server';
 import { getOwnerBillingMonitoringAction } from '@/app/actions/billing-sessions';
+import { fetchOwnerBillingMonitoringForStore } from '@/lib/billing/owner-monitoring';
+
+const SSE_POLL_INTERVAL_MS = 5000;
+const SSE_MAX_LIFETIME_MS = 4 * 60 * 1000; // Reconnect cleanly before JWT expiry so middleware can refresh cookies
+
+function resolveErrorStatus(errorMessage?: string): number {
+  const msg = errorMessage || '';
+  if (/authentication required|session expired|invalid jwt|not signed in/i.test(msg)) {
+    return 401;
+  }
+  if (/forbidden|unauthorized|profile not found|invalid role|deactivated/i.test(msg)) {
+    return 403;
+  }
+  return 400;
+}
 
 /**
  * Owner Billing Monitoring BFF & Server-Sent Events (SSE) Endpoint.
@@ -17,14 +34,9 @@ export async function GET(request: NextRequest) {
   });
 
   if (!initialResult.success) {
-    const status = /authentication required/i.test(initialResult.error || '')
-      ? 401
-      : /forbidden/i.test(initialResult.error || '')
-        ? 403
-        : 400;
     return NextResponse.json(
       { success: false, error: initialResult.error },
-      { status }
+      { status: resolveErrorStatus(initialResult.error) }
     );
   }
 
@@ -35,11 +47,48 @@ export async function GET(request: NextRequest) {
     });
   }
 
+  // Capture the initial verified store and access token so subsequent SSE ticks
+  // validate the token via getUser(accessToken) without triggering refresh-token
+  // rotation after SSE response headers are already flushed.
+  const verifiedStoreId = initialResult.data?.store_id ?? null;
+  let sseSupabase: ReturnType<typeof createClient> | null = null;
+  let initialAccessToken: string | null = null;
+  let tokenExpiresAtMs: number | null = null;
+
+  try {
+    const cookieStore = await cookies();
+    const client = createClient(cookieStore);
+    if (typeof client?.auth?.getSession === 'function') {
+      const { data: sessionData } = await client.auth.getSession();
+      if (sessionData?.session?.access_token) {
+        sseSupabase = client;
+        initialAccessToken = sessionData.session.access_token;
+        if (typeof sessionData.session.expires_at === 'number') {
+          tokenExpiresAtMs = sessionData.session.expires_at * 1000;
+        }
+      }
+    }
+  } catch {
+    // Fallback cleanly in unit test environments
+  }
+
+  const streamStartedAtMs = Date.now();
   const encoder = new TextEncoder();
 
   const stream = new ReadableStream({
     async start(controller) {
       let closed = false;
+
+      const closeStream = () => {
+        if (closed) return;
+        closed = true;
+        clearInterval(interval);
+        try {
+          controller.close();
+        } catch {
+          // already closed
+        }
+      };
 
       const sendEvent = (eventName: string, payload: unknown) => {
         if (closed) return;
@@ -47,7 +96,7 @@ export async function GET(request: NextRequest) {
           const chunk = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
           controller.enqueue(encoder.encode(chunk));
         } catch {
-          closed = true;
+          closeStream();
         }
       };
 
@@ -57,25 +106,77 @@ export async function GET(request: NextRequest) {
       const interval = setInterval(async () => {
         if (closed) return;
         try {
+          const elapsedMs = Date.now() - streamStartedAtMs;
+          const tokenNearExpiry =
+            tokenExpiresAtMs !== null && Date.now() >= tokenExpiresAtMs - 30_000;
+          if (elapsedMs >= SSE_MAX_LIFETIME_MS || tokenNearExpiry) {
+            sendEvent('stream_refresh', { reason: 'session_refresh_required' });
+            closeStream();
+            return;
+          }
+
+          if (sseSupabase && initialAccessToken && verifiedStoreId) {
+            const { data: userData, error: userErr } =
+              await sseSupabase.auth.getUser(initialAccessToken);
+            if (userErr || !userData?.user) {
+              sendEvent('auth_error', {
+                error: 'Authentication required. Session expired or signed out.',
+              });
+              closeStream();
+              return;
+            }
+
+            const { data: prof, error: profErr } = await sseSupabase
+              .from('profiles')
+              .select('role, is_active, store_id')
+              .eq('id', userData.user.id)
+              .maybeSingle();
+
+            if (
+              profErr ||
+              !prof ||
+              prof.role !== 'owner' ||
+              prof.is_active === false ||
+              prof.store_id !== verifiedStoreId
+            ) {
+              sendEvent('auth_error', {
+                error: 'Forbidden: Owner access revoked or inactive.',
+              });
+              closeStream();
+              return;
+            }
+
+            const latest = await fetchOwnerBillingMonitoringForStore(
+              sseSupabase,
+              verifiedStoreId
+            );
+            if (latest.success && latest.data) {
+              sendEvent('monitoring_update', latest.data);
+            }
+            return;
+          }
+
           const latest = await getOwnerBillingMonitoringAction({
             storeId: storeId || null,
           });
           if (latest.success && latest.data) {
             sendEvent('monitoring_update', latest.data);
+          } else if (
+            !latest.success &&
+            /authentication required|forbidden|unauthorized|profile not found|invalid role|deactivated/i.test(
+              latest.error || ''
+            )
+          ) {
+            sendEvent('auth_error', { error: latest.error });
+            closeStream();
           }
         } catch {
-          // keep stream alive
+          // keep stream alive on transient network errors
         }
-      }, 5000);
+      }, SSE_POLL_INTERVAL_MS);
 
       request.signal.addEventListener('abort', () => {
-        closed = true;
-        clearInterval(interval);
-        try {
-          controller.close();
-        } catch {
-          // already closed
-        }
+        closeStream();
       });
     },
   });

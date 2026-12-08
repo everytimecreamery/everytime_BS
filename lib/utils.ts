@@ -37,6 +37,16 @@ export function formatTerminalToken(terminalNumber: string = 'T1', seq: number =
   return `${t}-${num.toString().padStart(3, '0')}`;
 }
 
+const STANDARD_UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Validates whether a value is a standard PostgreSQL / RFC 4122 UUID string.
+ */
+export function isValidUUID(value: unknown): value is string {
+  return typeof value === 'string' && STANDARD_UUID_REGEX.test(value);
+}
+
 /**
  * Standard client-generated UUID (v4)
  */

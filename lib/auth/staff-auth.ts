@@ -17,9 +17,13 @@ import {
   createStaffSession,
   type VerifiedStaffSession,
 } from '@/lib/auth/staff-session';
+import {
+  activateBillingForStaffPin,
+  type AutoBillingActivationResult,
+} from '@/lib/billing/auto-activate';
 
-export const GENERIC_STAFF_AUTH_ERROR = 'Invalid employee code or PIN.';
-export const RATE_LIMIT_STAFF_AUTH_ERROR =
+const GENERIC_STAFF_AUTH_ERROR = 'Invalid employee code or PIN.';
+const RATE_LIMIT_STAFF_AUTH_ERROR =
   'Too many failed login attempts. Please wait 15 minutes before trying again.';
 
 export type StaffAuthResult =
@@ -27,6 +31,7 @@ export type StaffAuthResult =
       success: true;
       rawToken: string;
       session: VerifiedStaffSession;
+      billingActivation: AutoBillingActivationResult;
     }
   | {
       success: false;
@@ -45,6 +50,7 @@ export async function authenticateStaffWithPin(input: {
   pin: string;
   ipAddress?: string | null;
   userAgent?: string | null;
+  validatedTerminalId?: string | null;
 }): Promise<StaffAuthResult> {
   const codeCheck = normalizeEmployeeCode(input.employeeCode);
   if (!codeCheck.valid) {
@@ -192,6 +198,12 @@ export async function authenticateStaffWithPin(input: {
     recordMemoryAuthAttempt(memoryLimitChecks, true, nowMs);
     await recordPersistentAuthAttempt(attemptIdentifiers, true);
 
+    const billingActivation = await activateBillingForStaffPin({
+      sessionTokenHash: created.tokenHash,
+      storeId: staffRow.store_id,
+      validatedTerminalId: input.validatedTerminalId ?? null,
+    });
+
     return {
       success: true,
       rawToken: created.rawToken,
@@ -205,6 +217,7 @@ export async function authenticateStaffWithPin(input: {
         role: 'staff',
         expiresAt: created.expiresAt,
       },
+      billingActivation,
     };
   } catch {
     return {

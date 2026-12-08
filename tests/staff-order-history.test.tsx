@@ -33,7 +33,14 @@ vi.mock('@/lib/supabase/orders', async () => {
   );
   return {
     ...actual,
+    prepareLiveCheckout: vi.fn(async () => ({
+      success: true,
+      token: 'test-live-checkout-token',
+      payloadHash: 'test-payload-hash',
+      expiresAt: new Date(Date.now() + 120_000).toISOString(),
+    })),
     pushOrderToDatabase: (...args: any[]) => mockPushOrderToDatabase(...args),
+    syncOfflineOrderToDatabase: (...args: unknown[]) => mockPushOrderToDatabase(...args),
     fetchOrdersFromDatabaseWithStatus: vi.fn(async () => ({ orders: [] })),
   };
 });
@@ -92,8 +99,19 @@ vi.mock('@/app/actions/billing-sessions', () => ({
 
 import { StaffPOSWorkspace } from '@/components/staff/pos/StaffPOSWorkspace';
 import { OrderReceiptView } from '@/components/staff/pos/OrderReceiptView';
-import { clearOrderHistory, loadOrderHistory, addOrderToHistory } from '@/lib/pos/orderHistory';
-import { resetSessionTokenCounter, createNewPosOrder, addItemToOrder, completeOrderPayment } from '@/lib/pos/order';
+import {
+  clearOrderHistory,
+  loadOrderHistory,
+  addOrderToHistory,
+  reconcileConfirmedDatabaseOrdersInHistory,
+} from '@/lib/pos/orderHistory';
+import {
+  resetSessionTokenCounter,
+  createNewPosOrder,
+  addItemToOrder,
+  completeOrderPayment,
+  type PosOrder,
+} from '@/lib/pos/order';
 
 describe('Staff POS Order History Feature Tests', () => {
   beforeEach(() => {
@@ -331,5 +349,124 @@ describe('Staff POS Order History Feature Tests', () => {
     expect(screen.queryByText(/Amount Requiring Refund/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/\(Refund\)/i)).not.toBeInTheDocument();
     expect(screen.getAllByText(/No refunds are permitted/i).length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('9. Legacy Pre-Cloud Receipt View renders read-only banner with NO REFUNDS notice and no Retry Sync button', () => {
+    let order = createNewPosOrder('#008');
+    order = addItemToOrder(order, {
+      productId: 'gelato-classic-vanilla',
+      productName: 'Classic Vanilla',
+      unitPricePaise: 16900,
+    });
+    const legacyOrder = {
+      ...completeOrderPayment(order, 'CASH', 20000, 2255),
+      id: 'ord_8_f96hg',
+      syncStatus: undefined,
+    };
+
+    render(<OrderReceiptView order={legacyOrder} onRetrySync={vi.fn()} />);
+
+    expect(screen.getByText(/LEGACY LOCAL RECORD \(PRE-CLOUD — READ ONLY\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/Classic Vanilla/i)).toBeInTheDocument();
+    expect(screen.getByText(/No refunds are permitted/i)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Retry Sync/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Edit Order/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/ORDER CONFIRMED & PAID/i)).not.toBeInTheDocument();
+  });
+
+  it('10. Displays split CASH + UPI tenders, individual amounts, UPI UTR, Cash Tendered, and Change Returned accurately on receipt and OrderHistoryModal', () => {
+    let order = createNewPosOrder('T1-021');
+    order = addItemToOrder(order, {
+      productId: 'gelato-belgian-chocolate',
+      productName: 'Belgian Chocolate',
+      unitPricePaise: 20000,
+    });
+    const splitOrder: PosOrder = {
+      ...completeOrderPayment(order, 'CASH', 15000, 4000, undefined, {
+        upiUtr: '412345678901',
+        payments: [
+          { method: 'cash', amountPaise: 11000, upiUtr: null },
+          { method: 'upi', amountPaise: 10000, upiUtr: '412345678901' },
+        ],
+      }),
+      id: '11111111-1111-4111-8111-111111111021',
+      syncStatus: 'SYNCED',
+    };
+
+    const unsyncedWithoutSplit: PosOrder = {
+      ...splitOrder,
+      payments: undefined,
+      upiUtr: undefined,
+      syncStatus: 'SYNC_FAILED',
+    };
+    addOrderToHistory(unsyncedWithoutSplit);
+    const updatedFromDb = reconcileConfirmedDatabaseOrdersInHistory([splitOrder]);
+    expect(updatedFromDb).toHaveLength(1);
+    expect(updatedFromDb[0].payments).toHaveLength(2);
+    const stored = loadOrderHistory();
+    expect(stored[0].payments).toHaveLength(2);
+    expect(stored[0].upiUtr).toBe('412345678901');
+
+    const { unmount } = render(<OrderReceiptView order={splitOrder} />);
+    expect(screen.getByText('SPLIT (CASH + UPI)')).toBeInTheDocument();
+    expect(screen.getByText('Payment Breakdown')).toBeInTheDocument();
+    expect(screen.getByText(/\(UTR: 412345678901\)/)).toBeInTheDocument();
+    expect(screen.getByText('₹110')).toBeInTheDocument();
+    expect(screen.getByText('₹100')).toBeInTheDocument();
+    expect(screen.getByText('Total Paid')).toBeInTheDocument();
+    expect(screen.getByText('₹210')).toBeInTheDocument();
+    expect(screen.getByText('Cash Tendered')).toBeInTheDocument();
+    expect(screen.getByText('₹150')).toBeInTheDocument();
+    expect(screen.getByText('Change Returned')).toBeInTheDocument();
+    expect(screen.getByText('₹40')).toBeInTheDocument();
+    unmount();
+
+    render(<StaffPOSWorkspace />);
+    fireEvent.click(screen.getByRole('button', { name: /Order History/i }));
+    const historyDialog = screen.getByRole('dialog', { name: /Order History/i });
+    expect(within(historyDialog).getByText('SPLIT (CASH + UPI)')).toBeInTheDocument();
+    expect(within(historyDialog).getByText(/UTR: 412345678901/)).toBeInTheDocument();
+  });
+
+  it('11. Renders non-navigable BrandLogo, dynamic split method in immutability notice, and multiple UPI UTRs in OrderHistoryModal', () => {
+    let order = createNewPosOrder('T1-022');
+    order = addItemToOrder(order, {
+      productId: 'gelato-belgian-chocolate',
+      productName: 'Belgian Chocolate',
+      unitPricePaise: 20000,
+    });
+    const splitOrder: PosOrder = {
+      ...completeOrderPayment(order, 'CASH', 11000, 0, undefined, {
+        upiUtr: 'UTR-SPLIT-01',
+        payments: [
+          { method: 'cash', amountPaise: 11000, upiUtr: null },
+          { method: 'upi', amountPaise: 5000, upiUtr: 'UTR-SPLIT-01' },
+          { method: 'upi', amountPaise: 5000, upiUtr: 'UTR-SPLIT-02' },
+        ],
+      }),
+      id: '11111111-1111-4111-8111-111111111022',
+      originalPayment: {
+        totalPaise: 20500,
+        method: 'CASH',
+        paidAt: '2026-12-04T10:00:00.000Z',
+      },
+      syncStatus: 'SYNCED',
+    };
+
+    const { container, unmount } = render(<OrderReceiptView order={splitOrder} />);
+    expect(
+      screen.getByText(/Original payment method \(SPLIT \(CASH \+ UPI\)\)/i)
+    ).toBeInTheDocument();
+    expect(container.querySelector('a[href="#"]')).toBeNull();
+    expect(container.querySelector('a')).toBeNull();
+    unmount();
+
+    addOrderToHistory(splitOrder);
+    render(<StaffPOSWorkspace />);
+    fireEvent.click(screen.getByRole('button', { name: /Order History/i }));
+    const historyDialog = screen.getByRole('dialog', { name: /Order History/i });
+    expect(
+      within(historyDialog).getByText(/UTR: UTR-SPLIT-01, UTR-SPLIT-02/)
+    ).toBeInTheDocument();
   });
 });

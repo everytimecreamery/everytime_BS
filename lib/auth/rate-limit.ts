@@ -2,7 +2,7 @@ import { createServerAdminClient } from '@/lib/supabase/server';
 
 export const MAX_CODE_FAILURES = 5;
 export const MAX_IP_FAILURES = 15;
-export const WINDOW_MS = 15 * 60 * 1000;
+const WINDOW_MS = 15 * 60 * 1000;
 export const LOCKOUT_MS = 15 * 60 * 1000;
 
 interface AttemptEntry {

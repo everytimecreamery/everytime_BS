@@ -51,6 +51,49 @@ export const APPROVED_LUCIDE_ICONS = [
 
 export type ApprovedLucideIcon = (typeof APPROVED_LUCIDE_ICONS)[number];
 
+const DEFAULT_CATEGORY_ICON: ApprovedLucideIcon = 'IceCream';
+
+/**
+ * Deterministic shared default icon mapping for built-in menu categories.
+ * Kept aligned with public.categories seed data so SSR, offline fallback,
+ * and hydrated Supabase catalog resolve identical icons.
+ */
+export const DEFAULT_CATEGORY_ICON_BY_ID: Readonly<Record<string, ApprovedLucideIcon>> = {
+  frequent: 'Flame',
+  extra: 'Layers',
+  gelato: 'IceCream',
+  sundaes: 'Cherry',
+  waffle: 'UtensilsCrossed',
+  thickshakes: 'Milk',
+  tubs: 'Package',
+  hot_chocolate: 'Coffee',
+};
+
+const APPROVED_ICON_SET: ReadonlySet<string> = new Set(APPROVED_LUCIDE_ICONS);
+
+/**
+ * Deterministically resolves a category's approved Lucide icon name.
+ * Pure and environment-independent so server and client renders always agree.
+ */
+export function resolveCategoryIconName(
+  categoryId?: string | null,
+  iconName?: string | null
+): ApprovedLucideIcon {
+  if (typeof iconName === 'string') {
+    const trimmed = iconName.trim();
+    if (APPROVED_ICON_SET.has(trimmed)) {
+      return trimmed as ApprovedLucideIcon;
+    }
+  }
+  if (
+    typeof categoryId === 'string' &&
+    Object.prototype.hasOwnProperty.call(DEFAULT_CATEGORY_ICON_BY_ID, categoryId)
+  ) {
+    return DEFAULT_CATEGORY_ICON_BY_ID[categoryId];
+  }
+  return DEFAULT_CATEGORY_ICON;
+}
+
 /**
  * Derives interaction type based on category and variant structure (Rule 6).
  */

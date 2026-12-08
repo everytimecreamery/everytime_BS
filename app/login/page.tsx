@@ -10,7 +10,7 @@ export default function LoginPage() {
   return (
     <Suspense
       fallback={
-        <div className="min-h-screen bg-[#F9F7DC] flex items-center justify-center text-xs text-[#777777]">
+        <div className="min-h-screen bg-background flex items-center justify-center text-xs text-muted-foreground">
           Loading Everytime Creamery Sign In...
         </div>
       }

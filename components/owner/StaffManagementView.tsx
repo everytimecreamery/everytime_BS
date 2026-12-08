@@ -308,9 +308,9 @@ export function StaffManagementView() {
       {errorMessage && (
         <div
           role="alert"
-          className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs flex items-center gap-2"
+          className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/45 border border-red-200 dark:border-red-800/70 text-red-800 dark:text-red-200 text-xs flex items-center gap-2"
         >
-          <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
+          <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
           <span>{errorMessage}</span>
         </div>
       )}
@@ -318,24 +318,24 @@ export function StaffManagementView() {
       {successMessage && (
         <div
           role="status"
-          className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex items-center gap-2"
+          className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/45 border border-emerald-200 dark:border-emerald-800/70 text-emerald-800 dark:text-emerald-200 text-xs flex items-center gap-2"
         >
-          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+          <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
           <span>{successMessage}</span>
         </div>
       )}
 
       {/* Header Card */}
-      <div className="bg-white rounded-2xl border border-[#E8E3C3] p-5 shadow-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+      <div className="bg-card rounded-2xl border border-border p-5 shadow-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div className="flex items-start gap-3">
-          <div className="w-9 h-9 rounded-xl bg-[#FAF8E8] border border-[#E8E3C3] flex items-center justify-center text-[#C43C1E] shrink-0">
+          <div className="w-9 h-9 rounded-xl bg-elevated border border-border flex items-center justify-center text-brand shrink-0">
             <Users className="w-4 h-4" />
           </div>
           <div>
-            <h2 className="text-base font-black text-[#222222] tracking-tight">
+            <h2 className="text-base font-black text-foreground tracking-tight">
               Employees
             </h2>
-            <p className="text-xs text-[#777777] mt-0.5">
+            <p className="text-xs text-muted-foreground mt-0.5">
               {employees.length === 0
                 ? 'Maintain your store employee directory, cashier codes, and POS PINs.'
                 : `${activeCount} active · ${employees.length} total employee${employees.length === 1 ? '' : 's'}`}
@@ -349,16 +349,16 @@ export function StaffManagementView() {
             onClick={loadData}
             disabled={loading}
             aria-label="Refresh Employees"
-            className="h-9 px-3 rounded-xl border border-[#E8E3C3] bg-white hover:bg-[#FAF8E8] text-xs font-bold text-[#777777] hover:text-[#222222] flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+            className="h-9 px-3 rounded-xl border border-border bg-card hover:bg-elevated text-xs font-bold text-muted-foreground hover:text-foreground flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-[#C43C1E]' : ''}`} />
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-brand' : ''}`} />
             <span>Refresh</span>
           </button>
 
           <button
             type="button"
             onClick={openAddModal}
-            className="h-9 px-4 rounded-xl bg-[#C43C1E] hover:bg-[#AB3419] text-white text-xs font-bold flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+            className="h-9 px-4 rounded-xl bg-primary hover:bg-primary-hover text-white text-xs font-bold flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer"
           >
             <UserPlus className="w-3.5 h-3.5" />
             <span>Add Employee</span>
@@ -367,27 +367,27 @@ export function StaffManagementView() {
       </div>
 
       {/* Employee Table / Empty State */}
-      <div className="bg-white rounded-2xl border border-[#E8E3C3] shadow-xs overflow-hidden">
+      <div className="bg-card rounded-2xl border border-border shadow-xs overflow-hidden">
         {loading && employees.length === 0 ? (
-          <div className="py-12 text-center text-xs text-[#777777] flex items-center justify-center gap-2">
-            <Loader2 className="w-4 h-4 animate-spin text-[#C43C1E]" />
+          <div className="py-12 text-center text-xs text-muted-foreground flex items-center justify-center gap-2">
+            <Loader2 className="w-4 h-4 animate-spin text-brand" />
             <span>Loading employees...</span>
           </div>
         ) : employees.length === 0 ? (
           <div className="py-12 px-6 text-center space-y-3">
-            <div className="w-12 h-12 rounded-2xl bg-[#FAF8E8] border border-[#E8E3C3] flex items-center justify-center text-[#C43C1E] mx-auto">
+            <div className="w-12 h-12 rounded-2xl bg-elevated border border-border flex items-center justify-center text-brand mx-auto">
               <Users className="w-6 h-6" />
             </div>
             <div>
-              <h3 className="text-sm font-bold text-[#222222]">No employees added yet</h3>
-              <p className="text-xs text-[#777777] max-w-sm mx-auto mt-1">
+              <h3 className="text-sm font-bold text-foreground">No employees added yet</h3>
+              <p className="text-xs text-muted-foreground max-w-sm mx-auto mt-1">
                 Add your store employees with their unique cashier code and POS login PIN.
               </p>
             </div>
             <button
               type="button"
               onClick={openAddModal}
-              className="inline-flex items-center gap-1.5 h-9 px-4 rounded-xl bg-[#C43C1E] hover:bg-[#AB3419] text-white text-xs font-bold transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 h-9 px-4 rounded-xl bg-primary hover:bg-primary-hover text-white text-xs font-bold transition-colors cursor-pointer"
             >
               <UserPlus className="w-3.5 h-3.5" />
               <span>Add Employee</span>
@@ -396,7 +396,7 @@ export function StaffManagementView() {
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
-              <thead className="bg-[#FAF8E8] text-[#777777] font-bold border-b border-[#E8E3C3]">
+              <thead className="bg-elevated text-muted-foreground font-bold border-b border-border">
                 <tr>
                   <th className="py-3 px-4">Employee Name</th>
                   <th className="py-3 px-4">Email</th>
@@ -408,7 +408,7 @@ export function StaffManagementView() {
                   <th className="py-3 px-4 text-right">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#E8E3C3]/60">
+              <tbody className="divide-y divide-border">
                 {employees.map((employee) => {
                   const isActive = employee.is_active;
                   const hasPin = Boolean(employee.has_pin || employee.pin_updated_at);
@@ -421,24 +421,24 @@ export function StaffManagementView() {
                       data-status={isActive ? 'active' : 'inactive'}
                       className={
                         isActive
-                          ? 'bg-white hover:bg-[#FAF8E8]/40 transition-colors'
-                          : 'bg-zinc-50/90 text-[#777777] transition-colors'
+                          ? 'bg-card hover:bg-elevated transition-colors'
+                          : 'bg-subtle text-muted-foreground transition-colors'
                       }
                     >
-                      <td className="py-3 px-4 font-bold text-[#222222]">
-                        <span className={isActive ? '' : 'text-[#777777]'}>
+                      <td className="py-3 px-4 font-bold text-foreground">
+                        <span className={isActive ? '' : 'text-muted-foreground'}>
                           {employee.full_name}
                         </span>
                       </td>
-                      <td className="py-3 px-4 text-[#555555]">
-                        {employee.email || <span className="text-[#AAAAAA]">—</span>}
+                      <td className="py-3 px-4 text-foreground/80">
+                        {employee.email || <span className="text-muted-foreground/70">—</span>}
                       </td>
-                      <td className="py-3 px-4 text-[#555555] tabular-nums">
-                        {employee.phone || <span className="text-[#AAAAAA]">—</span>}
+                      <td className="py-3 px-4 text-foreground/80 tabular-nums">
+                        {employee.phone || <span className="text-muted-foreground/70">—</span>}
                       </td>
-                      <td className="py-3 px-4 text-[#555555]">{storeName}</td>
+                      <td className="py-3 px-4 text-foreground/80">{storeName}</td>
                       <td className="py-3 px-4">
-                        <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[#FAF8E8] border border-[#E8E3C3] font-bold text-[#C43C1E] tabular-nums">
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-elevated border border-border font-bold text-brand tabular-nums">
                           {employee.cashier_code}
                         </span>
                       </td>
@@ -446,8 +446,8 @@ export function StaffManagementView() {
                         <span
                           className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
                             hasPin
-                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                              : 'bg-amber-50 text-amber-800 border-amber-200'
+                              ? 'bg-emerald-50 dark:bg-emerald-950/45 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/70'
+                              : 'bg-amber-50 dark:bg-amber-950/45 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-700/70'
                           }`}
                         >
                           <KeyRound className="w-2.5 h-2.5" />
@@ -458,8 +458,8 @@ export function StaffManagementView() {
                         <span
                           className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
                             isActive
-                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                              : 'bg-zinc-100 text-zinc-600 border-zinc-300'
+                              ? 'bg-emerald-50 dark:bg-emerald-950/45 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/70'
+                              : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 border-zinc-300 dark:border-zinc-700'
                           }`}
                         >
                           {isActive ? 'Active' : 'Inactive'}
@@ -472,9 +472,9 @@ export function StaffManagementView() {
                             onClick={() => openPinModal(employee)}
                             disabled={isBusy}
                             aria-label={`${hasPin ? 'Change PIN' : 'Set PIN'} for ${employee.full_name}`}
-                            className="px-2.5 py-1.5 rounded-lg border border-[#E8E3C3] bg-white hover:bg-[#FAF8E8] text-[#222222] text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50"
+                            className="px-2.5 py-1.5 rounded-lg border border-border bg-card hover:bg-elevated text-foreground text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50"
                           >
-                            <KeyRound className="w-3 h-3 text-[#C43C1E]" />
+                            <KeyRound className="w-3 h-3 text-brand" />
                             <span>{hasPin ? 'Change PIN' : 'Set PIN'}</span>
                           </button>
 
@@ -483,9 +483,9 @@ export function StaffManagementView() {
                             onClick={() => openEditModal(employee)}
                             disabled={isBusy}
                             aria-label={`Edit ${employee.full_name}`}
-                            className="px-2.5 py-1.5 rounded-lg border border-[#E8E3C3] bg-white hover:bg-[#FAF8E8] text-[#222222] text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50"
+                            className="px-2.5 py-1.5 rounded-lg border border-border bg-card hover:bg-elevated text-foreground text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50"
                           >
-                            <Pencil className="w-3 h-3 text-[#777777]" />
+                            <Pencil className="w-3 h-3 text-muted-foreground" />
                             <span>Edit</span>
                           </button>
 
@@ -495,7 +495,7 @@ export function StaffManagementView() {
                               onClick={() => setDeactivateTarget(employee)}
                               disabled={isBusy}
                               aria-label={`Deactivate ${employee.full_name}`}
-                              className="px-2.5 py-1.5 rounded-lg border border-red-200 bg-white hover:bg-red-50 text-red-700 text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50"
+                              className="px-2.5 py-1.5 rounded-lg border border-red-200 dark:border-red-800/70 bg-card hover:bg-red-50 dark:hover:bg-red-950/50 text-red-700 dark:text-red-300 text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50"
                             >
                               <Ban className="w-3 h-3" />
                               <span>Deactivate</span>
@@ -506,7 +506,7 @@ export function StaffManagementView() {
                               onClick={() => handleToggleActive(employee, true)}
                               disabled={isBusy}
                               aria-label={`Activate ${employee.full_name}`}
-                              className="px-2.5 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50"
+                              className="px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50 dark:bg-emerald-950/45 hover:bg-emerald-100 dark:hover:bg-emerald-950/75 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50"
                             >
                               {isBusy ? (
                                 <Loader2 className="w-3 h-3 animate-spin" />
@@ -535,17 +535,17 @@ export function StaffManagementView() {
           aria-label={editingEmployee ? 'Edit Employee' : 'Add Employee'}
           className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/60 backdrop-blur-2xs"
         >
-          <div className="bg-white rounded-2xl border border-[#E8E3C3] w-full max-w-md shadow-2xl overflow-hidden">
-            <div className="px-5 py-4 border-b border-[#E8E3C3] bg-[#FAF8E8]/80 flex items-center justify-between">
+          <div className="bg-card rounded-2xl border border-border w-full max-w-md shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-border bg-elevated flex items-center justify-between">
               <div className="flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-lg bg-[#C43C1E] text-white flex items-center justify-center shadow-xs">
+                <div className="w-8 h-8 rounded-lg bg-primary text-white flex items-center justify-center shadow-xs">
                   <UserPlus className="w-4 h-4" />
                 </div>
                 <div>
-                  <h3 className="text-sm font-black text-[#222222]">
+                  <h3 className="text-sm font-black text-foreground">
                     {editingEmployee ? `Edit Employee: ${editingEmployee.full_name}` : 'Add Employee'}
                   </h3>
-                  <p className="text-[11px] text-[#777777]">
+                  <p className="text-[11px] text-muted-foreground">
                     Store employee record & cashier code
                   </p>
                 </div>
@@ -556,7 +556,7 @@ export function StaffManagementView() {
                 onClick={closeFormModal}
                 disabled={isSaving}
                 aria-label="Close employee dialog"
-                className="p-1.5 rounded-lg text-[#777777] hover:text-[#222222] hover:bg-[#E8E3C3]/40 transition-colors cursor-pointer"
+                className="p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-border/40 transition-colors cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -566,16 +566,16 @@ export function StaffManagementView() {
               {formError && (
                 <div
                   role="alert"
-                  className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs flex items-start gap-2"
+                  className="p-3 rounded-xl bg-red-50 dark:bg-red-950/45 border border-red-200 dark:border-red-800/70 text-red-700 dark:text-red-300 text-xs flex items-start gap-2"
                 >
-                  <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                  <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
                   <span>{formError}</span>
                 </div>
               )}
 
               <div>
-                <label htmlFor="employee-full-name" className="block text-xs font-bold text-[#222222] mb-1">
-                  Full Name <span className="text-[#C43C1E]">*</span>
+                <label htmlFor="employee-full-name" className="block text-xs font-bold text-foreground mb-1">
+                  Full Name <span className="text-brand">*</span>
                 </label>
                 <input
                   id="employee-full-name"
@@ -585,13 +585,13 @@ export function StaffManagementView() {
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
                   disabled={isSaving}
-                  className="w-full h-9 px-3 rounded-xl border border-[#E8E3C3] text-xs text-[#222222] focus:outline-none focus:border-[#C43C1E]"
+                  className="w-full h-9 px-3 rounded-xl border border-border bg-elevated text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary"
                 />
               </div>
 
               <div>
-                <label htmlFor="employee-cashier-code" className="block text-xs font-bold text-[#222222] mb-1">
-                  Unique Cashier Code <span className="text-[#C43C1E]">*</span>
+                <label htmlFor="employee-cashier-code" className="block text-xs font-bold text-foreground mb-1">
+                  Unique Cashier Code <span className="text-brand">*</span>
                 </label>
                 <input
                   id="employee-cashier-code"
@@ -601,14 +601,14 @@ export function StaffManagementView() {
                   value={cashierCode}
                   onChange={(e) => setCashierCode(e.target.value)}
                   disabled={isSaving}
-                  className="w-full h-9 px-3 rounded-xl border border-[#E8E3C3] text-xs text-[#222222] uppercase focus:outline-none focus:border-[#C43C1E]"
+                  className="w-full h-9 px-3 rounded-xl border border-border bg-elevated text-xs text-foreground placeholder:text-muted-foreground uppercase focus:outline-none focus:border-primary"
                 />
               </div>
 
               {!editingEmployee && (
                 <div>
-                  <label htmlFor="employee-initial-pin" className="block text-xs font-bold text-[#222222] mb-1">
-                    Initial POS PIN <span className="text-[#777777] font-normal">(optional, 4–8 digits)</span>
+                  <label htmlFor="employee-initial-pin" className="block text-xs font-bold text-foreground mb-1">
+                    Initial POS PIN <span className="text-muted-foreground font-normal">(optional, 4–8 digits)</span>
                   </label>
                   <div className="relative">
                     <input
@@ -620,13 +620,13 @@ export function StaffManagementView() {
                       value={initialPin}
                       onChange={(e) => setInitialPin(e.target.value.replace(/\D/g, '').slice(0, 8))}
                       disabled={isSaving}
-                      className="w-full h-9 pl-3 pr-9 rounded-xl border border-[#E8E3C3] text-xs text-[#222222] tracking-widest focus:outline-none focus:border-[#C43C1E]"
+                      className="w-full h-9 pl-3 pr-9 rounded-xl border border-border bg-elevated text-xs text-foreground placeholder:text-muted-foreground tracking-widest focus:outline-none focus:border-primary"
                     />
                     <button
                       type="button"
                       onClick={() => setShowInitialPin(!showInitialPin)}
                       aria-label={showInitialPin ? 'Hide initial PIN' : 'Show initial PIN'}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#777777] hover:text-[#222222] p-0.5 cursor-pointer"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground p-0.5 cursor-pointer"
                     >
                       {showInitialPin ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                     </button>
@@ -635,8 +635,8 @@ export function StaffManagementView() {
               )}
 
               <div>
-                <label htmlFor="employee-email" className="block text-xs font-bold text-[#222222] mb-1">
-                  Employee Email <span className="text-[#777777] font-normal">(optional)</span>
+                <label htmlFor="employee-email" className="block text-xs font-bold text-foreground mb-1">
+                  Employee Email <span className="text-muted-foreground font-normal">(optional)</span>
                 </label>
                 <input
                   id="employee-email"
@@ -645,13 +645,13 @@ export function StaffManagementView() {
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   disabled={isSaving}
-                  className="w-full h-9 px-3 rounded-xl border border-[#E8E3C3] text-xs text-[#222222] focus:outline-none focus:border-[#C43C1E]"
+                  className="w-full h-9 px-3 rounded-xl border border-border bg-elevated text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary"
                 />
               </div>
 
               <div>
-                <label htmlFor="employee-phone" className="block text-xs font-bold text-[#222222] mb-1">
-                  Contact Number <span className="text-[#777777] font-normal">(optional)</span>
+                <label htmlFor="employee-phone" className="block text-xs font-bold text-foreground mb-1">
+                  Contact Number <span className="text-muted-foreground font-normal">(optional)</span>
                 </label>
                 <input
                   id="employee-phone"
@@ -660,23 +660,23 @@ export function StaffManagementView() {
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
                   disabled={isSaving}
-                  className="w-full h-9 px-3 rounded-xl border border-[#E8E3C3] text-xs text-[#222222] focus:outline-none focus:border-[#C43C1E]"
+                  className="w-full h-9 px-3 rounded-xl border border-border bg-elevated text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary"
                 />
               </div>
 
-              <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#E8E3C3]">
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-border">
                 <button
                   type="button"
                   onClick={closeFormModal}
                   disabled={isSaving}
-                  className="h-9 px-4 rounded-xl border border-[#E8E3C3] bg-white hover:bg-[#FAF8E8] text-xs font-bold text-[#777777] hover:text-[#222222] transition-colors cursor-pointer"
+                  className="h-9 px-4 rounded-xl border border-border bg-card hover:bg-elevated text-xs font-bold text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={isSaving}
-                  className="h-9 px-4 rounded-xl bg-[#C43C1E] hover:bg-[#AB3419] text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer disabled:opacity-60"
+                  className="h-9 px-4 rounded-xl bg-primary hover:bg-primary-hover text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer disabled:opacity-60"
                 >
                   {isSaving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   <span>
@@ -701,17 +701,17 @@ export function StaffManagementView() {
           aria-label={`Set PIN for ${pinTarget.full_name}`}
           className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/60 backdrop-blur-2xs"
         >
-          <div className="bg-white rounded-2xl border border-[#E8E3C3] w-full max-w-md shadow-2xl overflow-hidden">
-            <div className="px-5 py-4 border-b border-[#E8E3C3] bg-[#FAF8E8]/80 flex items-center justify-between">
+          <div className="bg-card rounded-2xl border border-border w-full max-w-md shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-border bg-elevated flex items-center justify-between">
               <div className="flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-lg bg-[#222222] text-white flex items-center justify-center shadow-xs">
+                <div className="w-8 h-8 rounded-lg bg-[#222222] dark:bg-elevated dark:border dark:border-border text-white flex items-center justify-center shadow-xs">
                   <KeyRound className="w-4 h-4" />
                 </div>
                 <div>
-                  <h3 className="text-sm font-black text-[#222222]">
+                  <h3 className="text-sm font-black text-foreground">
                     {pinTarget.has_pin || pinTarget.pin_updated_at ? 'Change POS PIN' : 'Set POS PIN'}
                   </h3>
-                  <p className="text-[11px] text-[#777777]">
+                  <p className="text-[11px] text-muted-foreground">
                     {pinTarget.full_name} ({pinTarget.cashier_code})
                   </p>
                 </div>
@@ -722,7 +722,7 @@ export function StaffManagementView() {
                 onClick={closePinModal}
                 disabled={isSavingPin}
                 aria-label="Close PIN dialog"
-                className="p-1.5 rounded-lg text-[#777777] hover:text-[#222222] hover:bg-[#E8E3C3]/40 transition-colors cursor-pointer"
+                className="p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-border/40 transition-colors cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -732,16 +732,16 @@ export function StaffManagementView() {
               {pinError && (
                 <div
                   role="alert"
-                  className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs flex items-start gap-2"
+                  className="p-3 rounded-xl bg-red-50 dark:bg-red-950/45 border border-red-200 dark:border-red-800/70 text-red-700 dark:text-red-300 text-xs flex items-start gap-2"
                 >
-                  <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                  <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
                   <span>{pinError}</span>
                 </div>
               )}
 
               <div>
-                <label htmlFor="staff-new-pin" className="block text-xs font-bold text-[#222222] mb-1">
-                  New PIN (4–8 digits) <span className="text-[#C43C1E]">*</span>
+                <label htmlFor="staff-new-pin" className="block text-xs font-bold text-foreground mb-1">
+                  New PIN (4–8 digits) <span className="text-brand">*</span>
                 </label>
                 <div className="relative">
                   <input
@@ -754,13 +754,13 @@ export function StaffManagementView() {
                     value={newPin}
                     onChange={(e) => setNewPin(e.target.value.replace(/\D/g, '').slice(0, 8))}
                     disabled={isSavingPin}
-                    className="w-full h-9 pl-3 pr-9 rounded-xl border border-[#E8E3C3] text-xs text-[#222222] tracking-widest focus:outline-none focus:border-[#C43C1E]"
+                    className="w-full h-9 pl-3 pr-9 rounded-xl border border-border bg-elevated text-xs text-foreground placeholder:text-muted-foreground tracking-widest focus:outline-none focus:border-primary"
                   />
                   <button
                     type="button"
                     onClick={() => setShowPinFields(!showPinFields)}
                     aria-label={showPinFields ? 'Hide PIN inputs' : 'Show PIN inputs'}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#777777] hover:text-[#222222] p-0.5 cursor-pointer"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground p-0.5 cursor-pointer"
                   >
                     {showPinFields ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                   </button>
@@ -768,8 +768,8 @@ export function StaffManagementView() {
               </div>
 
               <div>
-                <label htmlFor="staff-confirm-pin" className="block text-xs font-bold text-[#222222] mb-1">
-                  Confirm PIN <span className="text-[#C43C1E]">*</span>
+                <label htmlFor="staff-confirm-pin" className="block text-xs font-bold text-foreground mb-1">
+                  Confirm PIN <span className="text-brand">*</span>
                 </label>
                 <input
                   id="staff-confirm-pin"
@@ -781,27 +781,27 @@ export function StaffManagementView() {
                   value={confirmPin}
                   onChange={(e) => setConfirmPin(e.target.value.replace(/\D/g, '').slice(0, 8))}
                   disabled={isSavingPin}
-                  className="w-full h-9 px-3 rounded-xl border border-[#E8E3C3] text-xs text-[#222222] tracking-widest focus:outline-none focus:border-[#C43C1E]"
+                  className="w-full h-9 px-3 rounded-xl border border-border bg-elevated text-xs text-foreground placeholder:text-muted-foreground tracking-widest focus:outline-none focus:border-primary"
                 />
               </div>
 
-              <p className="text-[11px] text-[#777777] bg-[#FAF8E8] p-3 rounded-xl border border-[#E8E3C3]">
+              <p className="text-[11px] text-muted-foreground bg-elevated p-3 rounded-xl border border-border">
                 PINs are stored using salted scrypt hashing and are never visible after saving. Saving a new PIN signs the employee out of active POS sessions.
               </p>
 
-              <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#E8E3C3]">
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-border">
                 <button
                   type="button"
                   onClick={closePinModal}
                   disabled={isSavingPin}
-                  className="h-9 px-4 rounded-xl border border-[#E8E3C3] bg-white hover:bg-[#FAF8E8] text-xs font-bold text-[#777777] hover:text-[#222222] transition-colors cursor-pointer"
+                  className="h-9 px-4 rounded-xl border border-border bg-card hover:bg-elevated text-xs font-bold text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={isSavingPin}
-                  className="h-9 px-4 rounded-xl bg-[#222222] hover:bg-[#333333] text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer disabled:opacity-60"
+                  className="h-9 px-4 rounded-xl bg-[#222222] dark:bg-elevated dark:border dark:border-border hover:bg-[#333333] dark:hover:bg-[#2F353C] text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer disabled:opacity-60"
                 >
                   {isSavingPin && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   <span>{isSavingPin ? 'Saving PIN...' : 'Save PIN'}</span>
@@ -820,31 +820,31 @@ export function StaffManagementView() {
           aria-label={`Deactivate ${deactivateTarget.full_name}`}
           className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/60 backdrop-blur-2xs"
         >
-          <div className="bg-white rounded-2xl border border-[#E8E3C3] w-full max-w-md shadow-2xl p-5 space-y-4">
+          <div className="bg-card rounded-2xl border border-border w-full max-w-md shadow-2xl p-5 space-y-4">
             <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-red-50 text-red-700 border border-red-200 flex items-center justify-center shrink-0">
+              <div className="w-10 h-10 rounded-xl bg-red-50 dark:bg-red-950/45 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800/70 flex items-center justify-center shrink-0">
                 <AlertTriangle className="w-5 h-5" />
               </div>
               <div>
-                <h3 className="text-sm font-black text-[#222222]">
+                <h3 className="text-sm font-black text-foreground">
                   Deactivate {deactivateTarget.full_name}?
                 </h3>
-                <p className="text-xs text-[#777777] mt-0.5">
+                <p className="text-xs text-muted-foreground mt-0.5">
                   Cashier Code: {deactivateTarget.cashier_code}
                 </p>
               </div>
             </div>
 
-            <p className="text-xs text-[#555555] bg-[#FAF8E8] p-3.5 rounded-xl border border-[#E8E3C3] leading-relaxed">
+            <p className="text-xs text-foreground/80 bg-elevated p-3.5 rounded-xl border border-border leading-relaxed">
               This employee will be marked as <strong>Inactive</strong>, immediately revoked from active POS sessions, and denied POS login until reactivated. Their record will stay visible in the employee list and can be reactivated at any time.
             </p>
 
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#E8E3C3]">
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-border">
               <button
                 type="button"
                 onClick={() => setDeactivateTarget(null)}
                 disabled={busyStatusId === deactivateTarget.id}
-                className="h-9 px-4 rounded-xl border border-[#E8E3C3] bg-white hover:bg-[#FAF8E8] text-xs font-bold text-[#777777] hover:text-[#222222] transition-colors cursor-pointer"
+                className="h-9 px-4 rounded-xl border border-border bg-card hover:bg-elevated text-xs font-bold text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
               >
                 Cancel
               </button>

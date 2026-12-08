@@ -60,12 +60,17 @@ export function OwnerThemeProvider({
   );
 
   const themeRef = useRef<Theme>(deterministicInitial);
-  themeRef.current = theme;
-
   const preferenceRef = useRef<OwnerThemePreference>(
     hasServerPreference ? 'explicit' : 'system'
   );
-  preferenceRef.current = preference;
+
+  useEffect(() => {
+    themeRef.current = theme;
+  }, [theme]);
+
+  useEffect(() => {
+    preferenceRef.current = preference;
+  }, [preference]);
 
   // Post-mount synchronization only: never reads localStorage/matchMedia/document.cookie during render.
   useEffect(() => {
@@ -211,7 +216,10 @@ export function useOwnerTheme(): OwnerThemeContextValue {
   const [fallbackPreference, setFallbackPreference] =
     useState<OwnerThemePreference>('system');
   const fallbackRef = useRef<Theme>(OWNER_DEFAULT_THEME);
-  fallbackRef.current = fallbackTheme;
+
+  useEffect(() => {
+    fallbackRef.current = fallbackTheme;
+  }, [fallbackTheme]);
 
   useEffect(() => {
     if (context) return;

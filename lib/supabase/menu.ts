@@ -39,6 +39,15 @@ export async function fetchAllOwnerMenuData(): Promise<{
   items: any[];
 }> {
   try {
+    if (typeof (supabase as { auth?: { getSession?: () => Promise<{ data?: { session?: unknown } }> } }).auth?.getSession === 'function') {
+      const { data: sessionData } = await (
+        supabase as { auth: { getSession: () => Promise<{ data?: { session?: unknown } }> } }
+      ).auth.getSession();
+      if (!sessionData?.session) {
+        return { categories: [], items: [] };
+      }
+    }
+
     const { data: catData, error: catError } = await supabase
       .from('categories')
       .select('*')

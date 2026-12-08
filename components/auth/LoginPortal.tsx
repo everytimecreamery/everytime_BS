@@ -4,6 +4,7 @@ import React, { useLayoutEffect, useRef, useState, useTransition } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { BrandLogo } from '@/components/shared/BrandLogo';
+import { ThemeToggle } from '@/components/theme/ThemeToggle';
 import { StatusBadge } from '@/components/shared/StatusBadge';
 import {
   loginOwnerAction,
@@ -244,25 +245,29 @@ export function LoginPortal({ defaultMode = 'owner' }: LoginPortalProps) {
   const isOwner = mode === 'owner';
 
   return (
-    <div className="min-h-screen bg-[#F9F7DC] text-[#222222] flex flex-col justify-center items-center px-4 py-8 sm:py-12 select-none">
+    <div className="min-h-screen bg-background text-foreground flex flex-col justify-center items-center px-4 py-8 sm:py-12 select-none relative">
+      {/* Theme Switcher */}
+      <div className="absolute top-4 right-4 sm:top-6 sm:right-6">
+        <ThemeToggle />
+      </div>
+
       {/* Top Branding */}
       <div className="mb-6 flex flex-col items-center">
         <BrandLogo size="lg" showTagline={true} href="/" />
       </div>
 
       {/* Login Card */}
-      <div className="w-full max-w-md bg-white rounded-2xl border border-[#E8E3C3] shadow-sm p-6 sm:p-8 flex flex-col relative overflow-hidden">
+      <div className="w-full max-w-md bg-card rounded-2xl border border-border shadow-sm p-6 sm:p-8 flex flex-col relative overflow-hidden">
         <div
-          className={`absolute top-0 right-0 w-24 h-24 rounded-bl-full pointer-events-none transition-colors ${
-            isOwner ? 'bg-[#222222]/5' : 'bg-[#C43C1E]/8'
-          }`}
+          className={`absolute top-0 right-0 w-24 h-24 rounded-bl-full pointer-events-none transition-colors ${isOwner ? 'bg-foreground/5' : 'bg-primary/10 dark:bg-primary/15'
+            }`}
         />
 
         {/* Mode Switcher */}
         <div
           role="tablist"
           aria-label="Login Mode"
-          className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#FAF8E8] border border-[#E8E3C3] mb-6"
+          className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-elevated border border-border mb-6"
         >
           <button
             type="button"
@@ -270,11 +275,10 @@ export function LoginPortal({ defaultMode = 'owner' }: LoginPortalProps) {
             aria-selected={!isOwner}
             onClick={() => handleSwitchMode('staff')}
             disabled={isPending || Boolean(successMessage)}
-            className={`h-9 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer disabled:opacity-60 ${
-              !isOwner
-                ? 'bg-[#C43C1E] text-white shadow-xs'
-                : 'text-[#555555] hover:text-[#222222]'
-            }`}
+            className={`h-9 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer disabled:opacity-60 ${!isOwner
+              ? 'bg-primary text-white shadow-xs'
+              : 'text-foreground/80 hover:text-foreground'
+              }`}
           >
             <Store className="w-3.5 h-3.5" />
             <span>Staff Login</span>
@@ -286,11 +290,10 @@ export function LoginPortal({ defaultMode = 'owner' }: LoginPortalProps) {
             aria-selected={isOwner}
             onClick={() => handleSwitchMode('owner')}
             disabled={isPending || Boolean(successMessage)}
-            className={`h-9 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer disabled:opacity-60 ${
-              isOwner
-                ? 'bg-[#222222] text-white shadow-xs'
-                : 'text-[#555555] hover:text-[#222222]'
-            }`}
+            className={`h-9 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer disabled:opacity-60 ${isOwner
+              ? 'bg-[#222222] dark:bg-elevated dark:border dark:border-border text-white shadow-xs'
+              : 'text-foreground/80 hover:text-foreground'
+              }`}
           >
             <Lock className="w-3.5 h-3.5" />
             <span>Owner Login</span>
@@ -300,9 +303,8 @@ export function LoginPortal({ defaultMode = 'owner' }: LoginPortalProps) {
         {/* Header */}
         <div className="flex items-center justify-between mb-4">
           <div
-            className={`w-11 h-11 rounded-xl text-white flex items-center justify-center shadow-xs transition-colors ${
-              isOwner ? 'bg-[#222222]' : 'bg-[#C43C1E]'
-            }`}
+            className={`w-11 h-11 rounded-xl text-white flex items-center justify-center shadow-xs transition-colors ${isOwner ? 'bg-[#222222] dark:bg-elevated dark:border dark:border-border' : 'bg-primary'
+              }`}
           >
             {isOwner ? (
               <Lock className="w-5 h-5 text-white" />
@@ -317,10 +319,10 @@ export function LoginPortal({ defaultMode = 'owner' }: LoginPortalProps) {
         </div>
 
         <div>
-          <h1 className="text-2xl font-black text-[#222222] tracking-tight">
+          <h1 className="text-2xl font-black text-foreground tracking-tight">
             {isOwner ? 'Owner Portal Login' : 'Staff POS Login'}
           </h1>
-          <p className="text-xs text-[#777777] mt-1.5 leading-relaxed">
+          <p className="text-xs text-muted-foreground mt-1.5 leading-relaxed">
             {isOwner
               ? 'Enter your owner credentials to access store oversight, menu governance, and revenue analytics.'
               : 'Sign in with your assigned employee code and personal PIN to open the counter billing terminal.'}
@@ -331,9 +333,9 @@ export function LoginPortal({ defaultMode = 'owner' }: LoginPortalProps) {
         {activeError && (
           <div
             role="alert"
-            className="mt-5 p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs flex items-start gap-2.5 animate-fadeIn"
+            className="mt-5 p-3.5 rounded-xl bg-red-50 dark:bg-red-950/45 border border-red-200 dark:border-red-800/70 text-red-700 dark:text-red-300 text-xs flex items-start gap-2.5 animate-fadeIn"
           >
-            <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+            <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
             <div className="flex-1 font-medium leading-relaxed">{activeError}</div>
           </div>
         )}
@@ -342,9 +344,9 @@ export function LoginPortal({ defaultMode = 'owner' }: LoginPortalProps) {
         {successMessage && (
           <div
             role="status"
-            className="mt-5 p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex items-center gap-2.5"
+            className="mt-5 p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/45 border border-emerald-200 dark:border-emerald-800/70 text-emerald-800 dark:text-emerald-200 text-xs flex items-center gap-2.5"
           >
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
             <div className="font-semibold">{successMessage}</div>
           </div>
         )}
@@ -358,12 +360,12 @@ export function LoginPortal({ defaultMode = 'owner' }: LoginPortalProps) {
             <div>
               <label
                 htmlFor="owner-email"
-                className="block text-xs font-bold text-[#222222] mb-1.5"
+                className="block text-xs font-bold text-foreground mb-1.5"
               >
-                Owner Email Address <span className="text-[#C43C1E]">*</span>
+                Owner Email Address <span className="text-brand">*</span>
               </label>
               <div className="relative">
-                <Mail className="w-4 h-4 text-[#777777] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Mail className="w-4 h-4 text-muted-foreground absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   id="owner-email"
                   name="email"
@@ -377,7 +379,7 @@ export function LoginPortal({ defaultMode = 'owner' }: LoginPortalProps) {
                     setEmail(e.target.value);
                     clearErrors();
                   }}
-                  className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-[#E8E3C3] bg-white text-xs sm:text-sm font-medium text-[#222222] placeholder:text-[#AAAAAA] focus:outline-none focus:ring-2 focus:ring-[#C43C1E]/30 focus:border-[#C43C1E] transition-all disabled:opacity-60"
+                  className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-border bg-card text-xs sm:text-sm font-medium text-foreground placeholder:text-muted-foreground/70 focus:outline-none focus:ring-2 focus:ring-ring/30 focus:border-primary transition-all disabled:opacity-60"
                 />
               </div>
             </div>
@@ -385,12 +387,12 @@ export function LoginPortal({ defaultMode = 'owner' }: LoginPortalProps) {
             <div>
               <label
                 htmlFor="owner-password"
-                className="block text-xs font-bold text-[#222222] mb-1.5"
+                className="block text-xs font-bold text-foreground mb-1.5"
               >
-                Password <span className="text-[#C43C1E]">*</span>
+                Password <span className="text-brand">*</span>
               </label>
               <div className="relative">
-                <Lock className="w-4 h-4 text-[#777777] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Lock className="w-4 h-4 text-muted-foreground absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   id="owner-password"
                   name="password"
@@ -404,14 +406,14 @@ export function LoginPortal({ defaultMode = 'owner' }: LoginPortalProps) {
                     setPassword(e.target.value);
                     clearErrors();
                   }}
-                  className="w-full pl-10 pr-11 py-2.5 rounded-xl border border-[#E8E3C3] bg-white text-xs sm:text-sm font-medium text-[#222222] placeholder:text-[#AAAAAA] focus:outline-none focus:ring-2 focus:ring-[#C43C1E]/30 focus:border-[#C43C1E] transition-all disabled:opacity-60"
+                  className="w-full pl-10 pr-11 py-2.5 rounded-xl border border-border bg-card text-xs sm:text-sm font-medium text-foreground placeholder:text-muted-foreground/70 focus:outline-none focus:ring-2 focus:ring-ring/30 focus:border-primary transition-all disabled:opacity-60"
                 />
                 <button
                   type="button"
                   onClick={() => setShowPassword(!showPassword)}
                   aria-label={showPassword ? 'Hide password' : 'Show password'}
                   disabled={isPending || Boolean(successMessage)}
-                  className="absolute right-3.5 top-1/2 -translate-y-1/2 text-[#777777] hover:text-[#222222] transition-colors p-1 cursor-pointer disabled:opacity-50"
+                  className="absolute right-3.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors p-1 cursor-pointer disabled:opacity-50"
                 >
                   {showPassword ? (
                     <EyeOff className="w-4 h-4" />
@@ -426,7 +428,7 @@ export function LoginPortal({ defaultMode = 'owner' }: LoginPortalProps) {
               <button
                 type="submit"
                 disabled={isPending || Boolean(successMessage)}
-                className="w-full h-11 rounded-xl bg-[#222222] text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 hover:bg-[#333333] transition-colors shadow-xs disabled:opacity-60 cursor-pointer"
+                className="w-full h-11 rounded-xl bg-[#222222] dark:bg-elevated dark:border dark:border-border text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 hover:bg-[#333333] dark:hover:bg-[#383838] transition-colors shadow-xs disabled:opacity-60 cursor-pointer"
               >
                 {isPending ? (
                   <>
@@ -456,12 +458,12 @@ export function LoginPortal({ defaultMode = 'owner' }: LoginPortalProps) {
             <div>
               <label
                 htmlFor="staff-employee-code"
-                className="block text-xs font-bold text-[#222222] mb-1.5"
+                className="block text-xs font-bold text-foreground mb-1.5"
               >
-                Employee Code <span className="text-[#C43C1E]">*</span>
+                Employee Code <span className="text-brand">*</span>
               </label>
               <div className="relative">
-                <UserCheck className="w-4 h-4 text-[#777777] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <UserCheck className="w-4 h-4 text-muted-foreground absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   id="staff-employee-code"
                   name="employeeCode"
@@ -477,7 +479,7 @@ export function LoginPortal({ defaultMode = 'owner' }: LoginPortalProps) {
                     setEmployeeCode(e.target.value.toUpperCase());
                     clearErrors();
                   }}
-                  className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-[#E8E3C3] bg-white text-xs sm:text-sm font-bold uppercase tracking-wider text-[#222222] placeholder:text-[#AAAAAA] placeholder:font-normal placeholder:normal-case placeholder:tracking-normal focus:outline-none focus:ring-2 focus:ring-[#C43C1E]/30 focus:border-[#C43C1E] transition-all disabled:opacity-60"
+                  className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-border bg-card text-xs sm:text-sm font-bold uppercase tracking-wider text-foreground placeholder:text-muted-foreground/70 placeholder:font-normal placeholder:normal-case placeholder:tracking-normal focus:outline-none focus:ring-2 focus:ring-ring/30 focus:border-primary transition-all disabled:opacity-60"
                 />
               </div>
             </div>
@@ -485,12 +487,12 @@ export function LoginPortal({ defaultMode = 'owner' }: LoginPortalProps) {
             <div>
               <label
                 htmlFor="staff-pin"
-                className="block text-xs font-bold text-[#222222] mb-1.5"
+                className="block text-xs font-bold text-foreground mb-1.5"
               >
-                Personal PIN (4–8 digits) <span className="text-[#C43C1E]">*</span>
+                Personal PIN (4–8 digits) <span className="text-brand">*</span>
               </label>
               <div className="relative">
-                <KeyRound className="w-4 h-4 text-[#777777] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <KeyRound className="w-4 h-4 text-muted-foreground absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   id="staff-pin"
                   name="pin"
@@ -508,14 +510,14 @@ export function LoginPortal({ defaultMode = 'owner' }: LoginPortalProps) {
                     setPin(digitsOnly);
                     clearErrors();
                   }}
-                  className="w-full pl-10 pr-11 py-2.5 rounded-xl border border-[#E8E3C3] bg-white text-xs sm:text-sm font-bold tracking-[0.35em] text-[#222222] placeholder:text-[#AAAAAA] placeholder:tracking-normal focus:outline-none focus:ring-2 focus:ring-[#C43C1E]/30 focus:border-[#C43C1E] transition-all disabled:opacity-60"
+                  className="w-full pl-10 pr-11 py-2.5 rounded-xl border border-border bg-card text-xs sm:text-sm font-bold tracking-[0.35em] text-foreground placeholder:text-muted-foreground/70 placeholder:tracking-normal focus:outline-none focus:ring-2 focus:ring-ring/30 focus:border-primary transition-all disabled:opacity-60"
                 />
                 <button
                   type="button"
                   onClick={() => setShowPin(!showPin)}
                   aria-label={showPin ? 'Hide PIN' : 'Show PIN'}
                   disabled={isPending || Boolean(successMessage)}
-                  className="absolute right-3.5 top-1/2 -translate-y-1/2 text-[#777777] hover:text-[#222222] transition-colors p-1 cursor-pointer disabled:opacity-50"
+                  className="absolute right-3.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors p-1 cursor-pointer disabled:opacity-50"
                 >
                   {showPin ? (
                     <EyeOff className="w-4 h-4" />
@@ -530,7 +532,7 @@ export function LoginPortal({ defaultMode = 'owner' }: LoginPortalProps) {
               <button
                 type="submit"
                 disabled={isPending || Boolean(successMessage)}
-                className="w-full h-11 rounded-xl bg-[#C43C1E] text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 hover:bg-[#AB3419] transition-colors shadow-xs disabled:opacity-60 cursor-pointer"
+                className="w-full h-11 rounded-xl bg-primary text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 hover:bg-primary-hover transition-colors shadow-xs disabled:opacity-60 cursor-pointer"
               >
                 {isPending ? (
                   <>
@@ -554,35 +556,35 @@ export function LoginPortal({ defaultMode = 'owner' }: LoginPortalProps) {
         )}
 
         {/* Footer / Portal Links */}
-        <div className="mt-6 pt-5 border-t border-[#E8E3C3] flex flex-col gap-3">
+        <div className="mt-6 pt-5 border-t border-border flex flex-col gap-3">
           {isOwner ? (
             <Link
               href="/staff"
               prefetch={false}
-              className="flex items-center justify-between w-full px-3.5 py-2.5 rounded-xl bg-[#FAF8E8] border border-[#E8E3C3] text-xs font-semibold text-[#222222] hover:bg-[#FAF8E8]/70 hover:border-[#C43C1E]/40 transition-colors"
+              className="flex items-center justify-between w-full px-3.5 py-2.5 rounded-xl bg-elevated border border-border text-xs font-semibold text-foreground hover:bg-elevated hover:border-primary/40 transition-colors"
             >
               <span className="flex items-center gap-2">
-                <Store className="w-3.5 h-3.5 text-[#C43C1E]" />
+                <Store className="w-3.5 h-3.5 text-brand" />
                 Staff Member? Go to Counter POS
               </span>
-              <ArrowRight className="w-3.5 h-3.5 text-[#777777]" />
+              <ArrowRight className="w-3.5 h-3.5 text-muted-foreground" />
             </Link>
           ) : (
             <button
               type="button"
               onClick={() => handleSwitchMode('owner')}
-              className="flex items-center justify-between w-full px-3.5 py-2.5 rounded-xl bg-[#FAF8E8] border border-[#E8E3C3] text-xs font-semibold text-[#222222] hover:bg-[#FAF8E8]/70 hover:border-[#222222]/30 transition-colors cursor-pointer"
+              className="flex items-center justify-between w-full px-3.5 py-2.5 rounded-xl bg-elevated border border-border text-xs font-semibold text-foreground hover:bg-elevated hover:border-foreground/30 transition-colors cursor-pointer"
             >
               <span className="flex items-center gap-2">
-                <Lock className="w-3.5 h-3.5 text-[#222222]" />
+                <Lock className="w-3.5 h-3.5 text-foreground" />
                 Store Owner? Sign in to Back Office
               </span>
-              <ArrowRight className="w-3.5 h-3.5 text-[#777777]" />
+              <ArrowRight className="w-3.5 h-3.5 text-muted-foreground" />
             </button>
           )}
 
-          <div className="flex items-center justify-center gap-1.5 text-[11px] text-[#777777] pt-1">
-            <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
+          <div className="flex items-center justify-center gap-1.5 text-[11px] text-muted-foreground pt-1">
+            <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
             <span>
               {isOwner
                 ? 'Secure Cookie-Based Session • Supabase SSR'

@@ -2,6 +2,7 @@
 
 import { cookies } from 'next/headers';
 import { createClient } from '@/utils/supabase/server';
+import type { Database } from '@/lib/supabase/database.types';
 import { AuthError, requireOwner } from '@/lib/auth/rbac';
 import { hashPin, validatePinFormat } from '@/lib/auth/pin';
 
@@ -336,7 +337,7 @@ export async function listStaffManagementDataAction(): Promise<
   try {
     await requireOwner();
     const cookieStore = await cookies();
-    const supabase = createClient(cookieStore) as any;
+    const supabase = createClient(cookieStore);
 
     const [storesRes, staffRes] = await Promise.all([
       supabase
@@ -403,7 +404,7 @@ export async function createStaffMemberAction(
     }
 
     const cookieStore = await cookies();
-    const supabase = createClient(cookieStore) as any;
+    const supabase = createClient(cookieStore);
 
     const storeResolution = await resolveSingleStoreId(
       supabase,
@@ -454,7 +455,13 @@ export async function createStaffMemberAction(
             'Employee created, but failed to initialize POS PIN. Please set the PIN from the employee list.',
         };
       }
-      pinUpdatedAt = pinData?.pin_updated_at || new Date().toISOString();
+      pinUpdatedAt =
+        pinData &&
+        typeof pinData === 'object' &&
+        !Array.isArray(pinData) &&
+        typeof pinData.pin_updated_at === 'string'
+          ? pinData.pin_updated_at
+          : new Date().toISOString();
     }
 
     return {
@@ -497,7 +504,7 @@ export async function updateStaffMemberAction(
     }
 
     const cookieStore = await cookies();
-    const supabase = createClient(cookieStore) as any;
+    const supabase = createClient(cookieStore);
 
     const { data: existing, error: lookupError } = await supabase
       .from('staff_members')
@@ -528,7 +535,7 @@ export async function updateStaffMemberAction(
       return { success: false, error: dupError };
     }
 
-    const updatePayload: Record<string, unknown> = {
+    const updatePayload: Database['public']['Tables']['staff_members']['Update'] = {
       ...parsed.value,
       ...(explicitStoreId ? { store_id: explicitStoreId } : {}),
       updated_at: new Date().toISOString(),
@@ -576,7 +583,7 @@ export async function setStaffMemberActiveAction(
     }
 
     const cookieStore = await cookies();
-    const supabase = createClient(cookieStore) as any;
+    const supabase = createClient(cookieStore);
 
     const { data: existing, error: lookupError } = await supabase
       .from('staff_members')
@@ -642,7 +649,7 @@ export async function setStaffMemberPinAction(
     const pinHash = hashPin(pinCheck.pin);
 
     const cookieStore = await cookies();
-    const supabase = createClient(cookieStore) as any;
+    const supabase = createClient(cookieStore);
 
     const { data, error } = await supabase.rpc('set_staff_member_pin', {
       p_staff_member_id: targetId,
@@ -660,7 +667,13 @@ export async function setStaffMemberPinAction(
       success: true,
       data: {
         staff_member_id: targetId,
-        pin_updated_at: data?.pin_updated_at || new Date().toISOString(),
+        pin_updated_at:
+          data &&
+          typeof data === 'object' &&
+          !Array.isArray(data) &&
+          typeof data.pin_updated_at === 'string'
+            ? data.pin_updated_at
+            : new Date().toISOString(),
       },
     };
   } catch (err: unknown) {

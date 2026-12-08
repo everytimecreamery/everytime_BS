@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { hashSessionToken } from '@/lib/auth/staff-session';
 
-describe('Phase 2 Task 1 — Server-Side Universal Product Variant Validation (Isolated PostgreSQL, Migrations 00–13)', () => {
+describe('Phase 2 Tasks 1 & 2 — Server-Side Universal & Hot Chocolate Variant Validation (Isolated PostgreSQL, Migrations 00–14)', () => {
   let db: PGlite;
 
   const STORE_1_ID = '00000000-0000-0000-0000-000000000001';
@@ -103,6 +103,7 @@ describe('Phase 2 Task 1 — Server-Side Universal Product Variant Validation (I
       '20261129000011_business_operations_financials.sql',
       '20261129000012_staff_pin_authentication.sql',
       '20261130000013_checkout_authoritative_business_date.sql',
+      '20261201000014_hot_chocolate_variants.sql',
     ];
     for (const f of post) {
       await db.exec(
@@ -193,7 +194,15 @@ describe('Phase 2 Task 1 — Server-Side Universal Product Variant Validation (I
     // Subtotal = 24900 + 25900 + 24900 + 18900 + 1500 = 96100
     // 5% GST = (96100 * 500 + 5000) / 10000 = 4805 (CGST 2403, SGST 2402)
     // Total = 100905
-    const res = await db.query<{ checkout: any }>(`
+    const res = await db.query<{
+      checkout: {
+        subtotal_paise: number;
+        tax_paise: number;
+        cgst_paise: number;
+        sgst_paise: number;
+        total_paise: number;
+      };
+    }>(`
       SELECT public.complete_pos_checkout(
         '${orderId}',
         '${TERMINAL_1_ID}',
@@ -259,7 +268,15 @@ describe('Phase 2 Task 1 — Server-Side Universal Product Variant Validation (I
     const orderId = crypto.randomUUID();
 
     // Thickshake Small (14900) + Sundae Regular (17900) = 32800; 5% tax = 1640; total = 34440
-    const res = await db.query<{ checkout: any }>(`
+    const res = await db.query<{
+      checkout: {
+        subtotal_paise: number;
+        tax_paise: number;
+        cgst_paise: number;
+        sgst_paise: number;
+        total_paise: number;
+      };
+    }>(`
       SELECT public.complete_pos_checkout_as_staff(
         '${staffTokenHash}',
         '${orderId}',
@@ -355,5 +372,299 @@ describe('Phase 2 Task 1 — Server-Side Universal Product Variant Validation (I
         );
       `)
     ).rejects.toThrow(/Price manipulation rejected/i);
+  });
+
+  it('4. Migration 14 configures Option B Hot Chocolate products idempotently without modifying unrelated products or creating duplicates', async () => {
+    await setSession('postgres');
+
+    // Verify both existing Hot Chocolate products preserved their IDs, names, availability, and archive status
+    const itemsRes = await db.query<Record<string, unknown>>(`
+      SELECT id, category_id, name, base_price_paise, interaction_type, is_available, is_archived, is_premium
+      FROM public.menu_items
+      WHERE id IN ('hot-choc-classic', 'hot-choc-hazelnut')
+      ORDER BY id;
+    `);
+    expect(itemsRes.rows).toHaveLength(2);
+    expect(itemsRes.rows[0]).toMatchObject({
+      id: 'hot-choc-classic',
+      category_id: 'hot_chocolate',
+      name: 'Classic Thick Hot Chocolate',
+      base_price_paise: 7900,
+      interaction_type: 'hot_chocolate_options',
+      is_available: true,
+      is_archived: false,
+      is_premium: false,
+    });
+    expect(itemsRes.rows[1]).toMatchObject({
+      id: 'hot-choc-hazelnut',
+      category_id: 'hot_chocolate',
+      name: 'Hazelnut Hot Chocolate',
+      base_price_paise: 7900,
+      interaction_type: 'hot_chocolate_options',
+      is_available: true,
+      is_archived: false,
+      is_premium: true,
+    });
+
+    // Verify exactly two active variants per product with exact integer paise prices
+    const variantsRes = await db.query<Record<string, unknown>>(`
+      SELECT id, menu_item_id, label, price_paise, is_archived
+      FROM public.menu_variants
+      WHERE menu_item_id IN ('hot-choc-classic', 'hot-choc-hazelnut')
+        AND is_archived = false
+      ORDER BY menu_item_id, price_paise;
+    `);
+    expect(variantsRes.rows).toEqual([
+      {
+        id: 'hot-choc-classic-small',
+        menu_item_id: 'hot-choc-classic',
+        label: 'Small',
+        price_paise: 7900,
+        is_archived: false,
+      },
+      {
+        id: 'hot-choc-classic-large',
+        menu_item_id: 'hot-choc-classic',
+        label: 'Large',
+        price_paise: 14900,
+        is_archived: false,
+      },
+      {
+        id: 'hot-choc-hazelnut-small',
+        menu_item_id: 'hot-choc-hazelnut',
+        label: 'Small',
+        price_paise: 7900,
+        is_archived: false,
+      },
+      {
+        id: 'hot-choc-hazelnut-large',
+        menu_item_id: 'hot-choc-hazelnut',
+        label: 'Large',
+        price_paise: 14900,
+        is_archived: false,
+      },
+    ]);
+
+    // Verify unrelated product remains untouched
+    const unrelatedRes = await db.query<Record<string, unknown>>(`
+      SELECT id, name, base_price_paise, interaction_type
+      FROM public.menu_items
+      WHERE id = 'sundae-hot-choc-fudge';
+    `);
+    expect(unrelatedRes.rows[0]).toMatchObject({
+      id: 'sundae-hot-choc-fudge',
+      name: 'Hot Chocolate Fudge',
+      base_price_paise: 14900,
+      interaction_type: 'direct',
+    });
+
+    // Re-running Migration 14 must be idempotent and produce zero duplicate variants
+    const migration14Sql = cleanSql(
+      fs.readFileSync(
+        path.join(process.cwd(), 'supabase/migrations', '20261201000014_hot_chocolate_variants.sql'),
+        'utf-8'
+      )
+    );
+    await db.exec(migration14Sql);
+
+    const afterRerun = await db.query<{ is_archived: boolean }>(`
+      SELECT id, menu_item_id, label, price_paise, is_archived
+      FROM public.menu_variants
+      WHERE menu_item_id IN ('hot-choc-classic', 'hot-choc-hazelnut')
+      ORDER BY menu_item_id, price_paise;
+    `);
+    expect(afterRerun.rows).toHaveLength(4);
+    expect(afterRerun.rows.every((r) => r.is_archived === false)).toBe(true);
+  });
+
+  it('5. Server checkout validates all four Option B Hot Chocolate combinations with unchanged 5% GST and rejects invalid variant/product pairings', async () => {
+    await setSession('authenticated', SUPABASE_STAFF_ID);
+    const orderId = crypto.randomUUID();
+
+    // All 4 combinations:
+    // Classic Small (7900) + Classic Large (14900) + Hazelnut Small (7900) + Hazelnut Large (14900) = 45600
+    // 5% GST = (45600 * 500 + 5000) / 10000 = 2280 (CGST 1140 + SGST 1140)
+    // Total = 47880
+    const res = await db.query<{
+      checkout: {
+        subtotal_paise: number;
+        tax_paise: number;
+        cgst_paise: number;
+        sgst_paise: number;
+        total_paise: number;
+      };
+    }>(`
+      SELECT public.complete_pos_checkout(
+        '${orderId}',
+        '${TERMINAL_1_ID}',
+        'T1',
+        20,
+        '[
+          {"menu_item_id":"hot-choc-classic","variant_id":"hot-choc-classic-small","quantity":1,"expected_unit_price_paise":7900},
+          {"menu_item_id":"hot-choc-classic","variant_id":"hot-choc-classic-large","quantity":1,"expected_unit_price_paise":14900},
+          {"menu_item_id":"hot-choc-hazelnut","variant_id":"hot-choc-hazelnut-small","quantity":1,"expected_unit_price_paise":7900},
+          {"menu_item_id":"hot-choc-hazelnut","variant_id":"hot-choc-hazelnut-large","quantity":1,"expected_unit_price_paise":14900}
+        ]'::jsonb,
+        0, NULL, NULL,
+        '[{"method":"upi","amount_paise":47880}]'::jsonb,
+        now(), NULL, '${SUPABASE_STAFF_ID}',
+        45600, 47880,
+        '${staffMemberId}',
+        '${activeSessionId}'
+      ) AS checkout;
+    `);
+
+    const checkout = res.rows[0].checkout;
+    expect(Number(checkout.subtotal_paise)).toBe(45600);
+    expect(Number(checkout.tax_paise)).toBe(2280);
+    expect(Number(checkout.cgst_paise)).toBe(1140);
+    expect(Number(checkout.sgst_paise)).toBe(1140);
+    expect(Number(checkout.total_paise)).toBe(47880);
+
+    const savedItems = await db.query<Record<string, unknown>>(`
+      SELECT menu_item_id, product_name, variant_label, unit_price_paise, total_price_paise
+      FROM public.order_items
+      WHERE order_id = '${orderId}'
+      ORDER BY menu_item_id, unit_price_paise;
+    `);
+    expect(savedItems.rows).toEqual([
+      {
+        menu_item_id: 'hot-choc-classic',
+        product_name: 'Classic Thick Hot Chocolate',
+        variant_label: 'Small',
+        unit_price_paise: 7900,
+        total_price_paise: 7900,
+      },
+      {
+        menu_item_id: 'hot-choc-classic',
+        product_name: 'Classic Thick Hot Chocolate',
+        variant_label: 'Large',
+        unit_price_paise: 14900,
+        total_price_paise: 14900,
+      },
+      {
+        menu_item_id: 'hot-choc-hazelnut',
+        product_name: 'Hazelnut Hot Chocolate',
+        variant_label: 'Small',
+        unit_price_paise: 7900,
+        total_price_paise: 7900,
+      },
+      {
+        menu_item_id: 'hot-choc-hazelnut',
+        product_name: 'Hazelnut Hot Chocolate',
+        variant_label: 'Large',
+        unit_price_paise: 14900,
+        total_price_paise: 14900,
+      },
+    ]);
+
+    // 5A. Reject cross-product variant: Classic Thick paired with Hazelnut's Small variant ID
+    await expect(
+      db.query(`
+        SELECT public.complete_pos_checkout(
+          '${crypto.randomUUID()}', '${TERMINAL_1_ID}', 'T1', 21,
+          '[{"menu_item_id":"hot-choc-classic","variant_id":"hot-choc-hazelnut-small","quantity":1,"expected_unit_price_paise":7900}]'::jsonb,
+          0, NULL, NULL,
+          '[{"method":"cash","amount_paise":8295}]'::jsonb,
+          now(), NULL, '${SUPABASE_STAFF_ID}',
+          7900, 8295, '${staffMemberId}', '${activeSessionId}'
+        );
+      `)
+    ).rejects.toThrow(/belongs to a different menu item/i);
+
+    // 5B. Reject cross-product variant: Hazelnut paired with Classic's Large variant ID
+    await expect(
+      db.query(`
+        SELECT public.complete_pos_checkout(
+          '${crypto.randomUUID()}', '${TERMINAL_1_ID}', 'T1', 22,
+          '[{"menu_item_id":"hot-choc-hazelnut","variant_id":"hot-choc-classic-large","quantity":1,"expected_unit_price_paise":14900}]'::jsonb,
+          0, NULL, NULL,
+          '[{"method":"cash","amount_paise":15645}]'::jsonb,
+          now(), NULL, '${SUPABASE_STAFF_ID}',
+          14900, 15645, '${staffMemberId}', '${activeSessionId}'
+        );
+      `)
+    ).rejects.toThrow(/belongs to a different menu item/i);
+
+    // 5C. Reject missing variant on Hot Chocolate product
+    await expect(
+      db.query(`
+        SELECT public.complete_pos_checkout(
+          '${crypto.randomUUID()}', '${TERMINAL_1_ID}', 'T1', 23,
+          '[{"menu_item_id":"hot-choc-classic","quantity":1,"expected_unit_price_paise":7900}]'::jsonb,
+          0, NULL, NULL,
+          '[{"method":"cash","amount_paise":8295}]'::jsonb,
+          now(), NULL, '${SUPABASE_STAFF_ID}',
+          7900, 8295, '${staffMemberId}', '${activeSessionId}'
+        );
+      `)
+    ).rejects.toThrow(/Variant selection is required/i);
+
+    // 5D. Reject tampered variant price (Large 14900 submitted as 7900)
+    await expect(
+      db.query(`
+        SELECT public.complete_pos_checkout(
+          '${crypto.randomUUID()}', '${TERMINAL_1_ID}', 'T1', 24,
+          '[{"menu_item_id":"hot-choc-hazelnut","variant_id":"hot-choc-hazelnut-large","quantity":1,"expected_unit_price_paise":7900}]'::jsonb,
+          0, NULL, NULL,
+          '[{"method":"cash","amount_paise":8295}]'::jsonb,
+          now(), NULL, '${SUPABASE_STAFF_ID}',
+          7900, 8295, '${staffMemberId}', '${activeSessionId}'
+        );
+      `)
+    ).rejects.toThrow(/Price manipulation rejected/i);
+
+    // 5E. PIN-authenticated checkout also accepts valid Hot Chocolate variants and rejects cross-product pairings
+    await setSession('service_role');
+    const pinOrderId = crypto.randomUUID();
+    const pinRes = await db.query<{
+      checkout: {
+        subtotal_paise: number;
+        tax_paise: number;
+        cgst_paise: number;
+        sgst_paise: number;
+        total_paise: number;
+      };
+    }>(`
+      SELECT public.complete_pos_checkout_as_staff(
+        '${staffTokenHash}',
+        '${pinOrderId}',
+        '${TERMINAL_1_ID}',
+        'T1',
+        25,
+        '[
+          {"menu_item_id":"hot-choc-classic","variant_id":"hot-choc-classic-small","quantity":1,"expected_unit_price_paise":7900},
+          {"menu_item_id":"hot-choc-hazelnut","variant_id":"hot-choc-hazelnut-large","quantity":1,"expected_unit_price_paise":14900}
+        ]'::jsonb,
+        0, NULL, NULL,
+        '[{"method":"cash","amount_paise":23940}]'::jsonb,
+        now(), NULL,
+        22800, 23940,
+        '${staffMemberId}',
+        '${activeSessionId}'
+      ) AS checkout;
+    `);
+    expect(Number(pinRes.rows[0].checkout.subtotal_paise)).toBe(22800);
+    expect(Number(pinRes.rows[0].checkout.tax_paise)).toBe(1140);
+    expect(Number(pinRes.rows[0].checkout.total_paise)).toBe(23940);
+
+    await expect(
+      db.query(`
+        SELECT public.complete_pos_checkout_as_staff(
+          '${staffTokenHash}',
+          '${crypto.randomUUID()}',
+          '${TERMINAL_1_ID}',
+          'T1',
+          26,
+          '[{"menu_item_id":"hot-choc-classic","variant_id":"hot-choc-hazelnut-large","quantity":1,"expected_unit_price_paise":14900}]'::jsonb,
+          0, NULL, NULL,
+          '[{"method":"cash","amount_paise":15645}]'::jsonb,
+          now(), NULL,
+          14900, 15645,
+          '${staffMemberId}',
+          '${activeSessionId}'
+        );
+      `)
+    ).rejects.toThrow(/not found or archived/i);
   });
 });

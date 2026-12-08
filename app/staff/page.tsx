@@ -1,6 +1,8 @@
 import React, { Suspense } from 'react';
+import { cookies } from 'next/headers';
 import { connection } from 'next/server';
 import { requireStaff } from '@/lib/auth/rbac';
+import { readBillingActivationWarningCookie } from '@/lib/billing/auto-activate';
 import { StaffPOS, type AuthenticatedStaffActor } from '@/components/staff/StaffPOS';
 
 async function StaffContent() {
@@ -16,13 +18,21 @@ async function StaffContent() {
   };
 
   const actorKey = `${authenticatedActor.authType}:${authenticatedActor.staffMemberId ?? auth.user.id}:${authenticatedActor.role}`;
+  const cookieStore = await cookies();
+  const initialBillingWarning = readBillingActivationWarningCookie(cookieStore);
 
-  return <StaffPOS key={actorKey} authenticatedActor={authenticatedActor} />;
+  return (
+    <StaffPOS
+      key={actorKey}
+      authenticatedActor={authenticatedActor}
+      initialBillingWarning={initialBillingWarning}
+    />
+  );
 }
 
 export default function StaffPage() {
   return (
-    <Suspense fallback={<div className="p-4 text-xs text-[#777777]">Loading Staff POS...</div>}>
+    <Suspense fallback={<div className="p-4 text-xs text-muted-foreground">Loading Staff POS...</div>}>
       <StaffContent />
     </Suspense>
   );

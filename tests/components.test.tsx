@@ -32,7 +32,7 @@ describe('Shared UI Components', () => {
 
     it('applies variant classes correctly', () => {
       const { container } = render(<StatusBadge label="Neutral Test" variant="neutral" />);
-      expect(container.firstChild).toHaveClass('bg-white');
+      expect(container.firstChild).toHaveClass('bg-card', 'text-foreground', 'border-border');
     });
   });
 });

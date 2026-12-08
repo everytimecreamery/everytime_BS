@@ -8,6 +8,7 @@ import {
   STAFF_SESSION_COOKIE_NAME,
   clearStaffSessionCookie,
   getStaffSessionCookieOptions,
+  logoutStaffSessionByToken,
   readCookieFromStore,
   revokeStaffSessionByToken,
 } from '@/lib/auth/staff-session';
@@ -16,10 +17,17 @@ import {
   LOGIN_PROFILE_LEGACY_COLUMNS,
   fetchUserProfileById,
 } from '@/lib/auth/profile-lookup';
+import {
+  clearBillingActivationWarningCookie,
+  setBillingActivationWarningCookie,
+  type AutoBillingActivationResult,
+} from '@/lib/billing/auto-activate';
 
 export interface AuthActionResult {
   success: boolean;
   error?: string;
+  billingWarning?: string;
+  billingActivation?: AutoBillingActivationResult;
   staff?: {
     id: string;
     fullName: string;
@@ -168,7 +176,13 @@ export async function loginOwnerAction(
     // Clear any stale staff PIN cookie so browser holds a single clean owner identity
     await revokeAndClearExistingStaffCookie(cookieStore, 'SUPERSEDED_BY_OWNER_LOGIN');
 
-    return { success: true };
+    // Owner login must never automatically start or reactivate billing;
+    // clear any stale staff billing activation warning cookie from the browser.
+    clearBillingActivationWarningCookie(cookieStore);
+
+    return {
+      success: true,
+    };
   } catch (err: unknown) {
     return {
       success: false,
@@ -223,8 +237,21 @@ export async function loginStaffPinAction(
       getStaffSessionCookieOptions()
     );
 
+    if (result.billingActivation.activated) {
+      clearBillingActivationWarningCookie(cookieStore);
+    } else if (result.billingActivation.warning) {
+      setBillingActivationWarningCookie(
+        cookieStore,
+        result.billingActivation.warning
+      );
+    }
+
     return {
       success: true,
+      billingActivation: result.billingActivation,
+      ...(result.billingActivation.warning
+        ? { billingWarning: result.billingActivation.warning }
+        : {}),
       staff: {
         id: result.session.staffMemberId,
         fullName: result.session.fullName,
@@ -360,6 +387,7 @@ export async function logoutOwnerAction(): Promise<void> {
     const supabase = createClient(cookieStore);
     await supabase.auth.signOut();
     await revokeAndClearExistingStaffCookie(cookieStore, 'OWNER_LOGOUT');
+    clearBillingActivationWarningCookie(cookieStore);
   } catch (err) {
     console.error('Logout error:', err);
   }
@@ -368,19 +396,41 @@ export async function logoutOwnerAction(): Promise<void> {
 
 /**
  * Server-side logout handler for Staff POS sessions (PIN or owner-on-POS).
+ * - For Staff PIN sessions: atomically stops active terminal billing, revokes
+ *   the staff session, records STAFF_LOGOUT + BILLING_SESSION_STOPPED, and
+ *   clears staff auth + billing warning cookies.
+ * - For Owner-on-POS sessions (no staff PIN cookie): signs out Supabase Auth
+ *   only and leaves Owner billing unchanged.
  */
 export async function logoutStaffAction(): Promise<void> {
-  try {
-    const cookieStore = await cookies();
-    await revokeAndClearExistingStaffCookie(cookieStore, 'USER_LOGOUT');
-    try {
-      const supabase = createClient(cookieStore);
-      await supabase.auth.signOut();
-    } catch {
-      // Ignore if no Supabase session existed
+  const cookieStore = await cookies();
+  const existingStaffToken = readCookieFromStore(
+    cookieStore,
+    STAFF_SESSION_COOKIE_NAME
+  );
+
+  if (existingStaffToken) {
+    const logoutResult = await logoutStaffSessionByToken(
+      existingStaffToken,
+      'USER_LOGOUT',
+      'Staff logout'
+    );
+    if (!logoutResult.success) {
+      // Do not clear cookie or redirect when atomic logout fails; preserve safe retry path.
+      throw new Error(
+        logoutResult.error ||
+          'Failed to sign out and stop billing. Please try again.'
+      );
     }
-  } catch (err) {
-    console.error('Staff logout error:', err);
+    clearStaffSessionCookie(cookieStore);
+  }
+
+  clearBillingActivationWarningCookie(cookieStore);
+  try {
+    const supabase = createClient(cookieStore);
+    await supabase.auth.signOut();
+  } catch {
+    // Ignore if no Supabase session existed
   }
   redirect('/owner/login?mode=staff');
 }

@@ -57,7 +57,7 @@ export const MIDDLEWARE_PROFILE_LEGACY_COLUMNS = 'role';
  * `is_active` column does not exist on `public.profiles` (i.e., before
  * migration 20261122000007_staff_onboarding_and_discount_bounds.sql is applied).
  */
-export function isMissingIsActiveColumnError(
+function isMissingIsActiveColumnError(
   error: ProfileLookupError | null | undefined
 ): boolean {
   if (!error) return false;

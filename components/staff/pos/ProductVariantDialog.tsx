@@ -4,7 +4,7 @@ import React, { useEffect } from 'react';
 import { CategoryId, MenuItem } from '@/lib/mock/menu';
 import { formatPaise } from '@/lib/pos/calculations';
 import { getSelectableVariantsForProduct } from '@/lib/pos/menuCatalog';
-import { AlertCircle, Coffee, IceCream, SlidersHorizontal } from 'lucide-react';
+import { Coffee, IceCream, SlidersHorizontal } from 'lucide-react';
 
 export interface ProductVariantDialogProps {
   isOpen: boolean;
@@ -41,15 +41,8 @@ export function ProductVariantDialog({
   const variants = getSelectableVariantsForProduct(item, activeCategoryId);
   const isTubContext = item.categoryId === 'tubs' || activeCategoryId === 'tubs';
   const isHotChocolate = item.categoryId === 'hot_chocolate';
-  const hasPlaceholderOptionLabels =
-    isHotChocolate &&
-    variants.some((v) => /^option\s*\d+$/i.test(v.label.trim()));
 
-  const subtitle = isTubContext
-    ? 'Choose your size'
-    : isHotChocolate
-      ? 'Select price option'
-      : 'Choose a variant';
+  const subtitle = isTubContext ? 'Choose your size' : 'Choose a variant';
 
   return (
     <div
@@ -58,8 +51,8 @@ export function ProductVariantDialog({
       aria-labelledby="product-variant-dialog-title"
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-2xs animate-in fade-in duration-150"
     >
-      <div className="bg-white rounded-2xl border border-[#E8E3C3] w-full max-w-sm shadow-2xl overflow-hidden p-6 text-center animate-in zoom-in-95 duration-150">
-        <div className="w-12 h-12 rounded-full bg-[#FAF8E8] text-[#C43C1E] border border-[#E8E3C3] flex items-center justify-center mx-auto mb-3">
+      <div className="bg-card rounded-2xl border border-border w-full max-w-sm shadow-2xl overflow-hidden p-6 text-center animate-in zoom-in-95 duration-150">
+        <div className="w-12 h-12 rounded-full bg-elevated text-brand border border-border flex items-center justify-center mx-auto mb-3">
           {isTubContext ? (
             <IceCream className="w-6 h-6" />
           ) : isHotChocolate ? (
@@ -69,24 +62,17 @@ export function ProductVariantDialog({
           )}
         </div>
 
-        <h3 id="product-variant-dialog-title" className="text-lg font-bold text-[#222222]">
+        <h3 id="product-variant-dialog-title" className="text-lg font-bold text-foreground">
           {item.name}
         </h3>
-        <p className="text-xs text-[#777777] mt-1 mb-4">
+        <p className="text-xs text-muted-foreground mt-1 mb-4">
           {subtitle}
         </p>
-
-        {hasPlaceholderOptionLabels && (
-          <div className="mb-4 flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#FAF8E8] border border-[#E8E3C3] text-[11px] text-[#777777] text-left">
-            <AlertCircle className="w-3.5 h-3.5 text-[#C43C1E] shrink-0" />
-            <span>Awaiting owner confirmation on exact option meanings.</span>
-          </div>
-        )}
 
         {variants.length === 0 ? (
           <div
             role="alert"
-            className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-800 font-semibold"
+            className="p-3 rounded-xl bg-red-50 dark:bg-red-950/45 border border-red-200 dark:border-red-800/70 text-xs text-red-800 dark:text-red-200 font-semibold"
           >
             No valid variants are currently available for this product.
           </div>
@@ -100,10 +86,10 @@ export function ProductVariantDialog({
                   onSelectVariant(item, v.id, v.label, v.pricePaise);
                   onClose();
                 }}
-                className="w-full h-14 rounded-xl border border-[#E8E3C3] bg-white hover:border-[#C43C1E] hover:bg-[#FAF8E8] transition-all flex items-center justify-between px-5 font-bold text-sm text-[#222222] shadow-2xs group cursor-pointer"
+                className="w-full h-14 rounded-xl border border-border bg-card hover:border-primary hover:bg-elevated transition-all flex items-center justify-between px-5 font-bold text-sm text-foreground shadow-2xs group cursor-pointer"
               >
-                <span className="group-hover:text-[#C43C1E] transition-colors">{v.label}</span>
-                <span className="text-[#C43C1E] tabular-nums font-extrabold">
+                <span className="group-hover:text-brand transition-colors">{v.label}</span>
+                <span className="text-brand tabular-nums font-extrabold">
                   {formatPaise(v.pricePaise)}
                 </span>
               </button>
@@ -114,7 +100,7 @@ export function ProductVariantDialog({
         <button
           type="button"
           onClick={onClose}
-          className="w-full mt-4 h-11 rounded-xl border border-[#E8E3C3] bg-white hover:bg-[#FAF8E8] text-xs font-bold text-[#777777] hover:text-[#222222] transition-colors cursor-pointer"
+          className="w-full mt-4 h-11 rounded-xl border border-border bg-card hover:bg-elevated text-xs font-bold text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
         >
           CANCEL
         </button>

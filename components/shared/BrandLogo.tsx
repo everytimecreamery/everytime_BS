@@ -36,17 +36,17 @@ export function BrandLogo({
     <div className={`flex items-center gap-3 ${className}`}>
       {/* Gelato Scoop Stylized Mark */}
       <div
-        className={`${sizeClasses.mark} rounded-full bg-[#C43C1E] text-white flex items-center justify-center font-black shadow-sm shrink-0 border-2 border-white`}
+        className={`${sizeClasses.mark} rounded-full bg-primary text-primary-foreground flex items-center justify-center font-black shadow-sm shrink-0 border-2 border-card`}
         aria-hidden="true"
       >
         <span>EC</span>
       </div>
       <div className="flex flex-col leading-tight">
-        <span className={`text-[#222222] ${sizeClasses.title}`}>
+        <span className={`text-foreground ${sizeClasses.title}`}>
           Everytime Creamery
         </span>
         {showTagline && (
-          <span className={`text-[#777777] font-medium ${sizeClasses.tagline}`}>
+          <span className={`text-muted-foreground font-medium ${sizeClasses.tagline}`}>
             Artisan Gelato & POS
           </span>
         )}
@@ -56,7 +56,7 @@ export function BrandLogo({
 
   if (href) {
     return (
-      <Link href={href} className="inline-flex focus:outline-none focus-visible:ring-2 focus-visible:ring-[#C43C1E] rounded-md">
+      <Link href={href} className="inline-flex focus:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-md">
         {content}
       </Link>
     );

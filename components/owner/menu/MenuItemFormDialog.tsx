@@ -141,18 +141,18 @@ export function MenuItemFormDialog({
       aria-label={item ? 'Edit Menu Item' : 'New Menu Item'}
       className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/60 backdrop-blur-2xs animate-in fade-in duration-150"
     >
-      <div className="bg-white rounded-2xl border border-[#E8E3C3] w-full max-w-xl shadow-2xl flex flex-col overflow-hidden max-h-[90vh] animate-in zoom-in-95 duration-150">
+      <div className="bg-card rounded-2xl border border-border w-full max-w-xl shadow-2xl flex flex-col overflow-hidden max-h-[90vh] animate-in zoom-in-95 duration-150">
         {/* Header */}
-        <div className="px-5 py-4 border-b border-[#E8E3C3] bg-[#FAF8E8]/80 flex items-center justify-between shrink-0">
+        <div className="px-5 py-4 border-b border-border bg-elevated flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-[#C43C1E] text-white flex items-center justify-center shadow-xs">
+            <div className="w-8 h-8 rounded-lg bg-primary text-white flex items-center justify-center shadow-xs">
               <IceCream className="w-4 h-4" />
             </div>
             <div>
-              <h2 className="text-base font-black text-[#222222] tracking-tight">
+              <h2 className="text-base font-black text-foreground tracking-tight">
                 {item ? `Edit: ${item.name}` : 'Create Menu Item'}
               </h2>
-              <p className="text-xs text-[#777777]">
+              <p className="text-xs text-muted-foreground">
                 Master Menu Catalog • Supabase Source of Truth
               </p>
             </div>
@@ -162,7 +162,7 @@ export function MenuItemFormDialog({
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="w-8 h-8 rounded-lg flex items-center justify-center text-[#777777] hover:text-[#222222] hover:bg-zinc-100 transition-colors cursor-pointer"
+            className="w-8 h-8 rounded-lg flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted transition-colors cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
@@ -171,8 +171,8 @@ export function MenuItemFormDialog({
         {/* Form Body */}
         <form onSubmit={handleSubmit} className="p-5 space-y-4 overflow-y-auto">
           {errorMessage && (
-            <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs flex items-center gap-2">
-              <Info className="w-4 h-4 shrink-0 text-red-600" />
+            <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/45 border border-red-200 dark:border-red-800/70 text-red-700 dark:text-red-300 text-xs flex items-center gap-2">
+              <Info className="w-4 h-4 shrink-0 text-red-600 dark:text-red-400" />
               <span>{errorMessage}</span>
             </div>
           )}
@@ -180,7 +180,7 @@ export function MenuItemFormDialog({
           {/* Name & Category */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-bold text-[#222222] mb-1">
+              <label className="block text-xs font-bold text-foreground mb-1">
                 Item Name <span className="text-red-500">*</span>
               </label>
               <input
@@ -189,18 +189,18 @@ export function MenuItemFormDialog({
                 placeholder="e.g. Madagascar Vanilla"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border border-[#E8E3C3] bg-white text-xs font-medium text-[#222222] focus:outline-none focus:ring-2 focus:ring-[#C43C1E]/30"
+                className="w-full px-3 py-2 rounded-xl border border-border bg-elevated text-xs font-medium text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/30"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-[#222222] mb-1">
+              <label className="block text-xs font-bold text-foreground mb-1">
                 Category <span className="text-red-500">*</span>
               </label>
               <select
                 value={categoryId}
                 onChange={(e) => setCategoryId(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border border-[#E8E3C3] bg-white text-xs font-bold text-[#222222] focus:outline-none focus:ring-2 focus:ring-[#C43C1E]/30 cursor-pointer"
+                className="w-full px-3 py-2 rounded-xl border border-border bg-elevated text-xs font-bold text-foreground focus:outline-none focus:ring-2 focus:ring-ring/30 cursor-pointer"
               >
                 {categories
                   .filter((c) => c.id !== 'frequent' && !c.is_archived)
@@ -216,11 +216,11 @@ export function MenuItemFormDialog({
           {/* Price & Portion */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-bold text-[#222222] mb-1">
+              <label className="block text-xs font-bold text-foreground mb-1">
                 Base Price (₹ Rupees) <span className="text-red-500">*</span>
               </label>
               <div className="relative">
-                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-[#777777]">₹</span>
+                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-muted-foreground">₹</span>
                 <input
                   type="number"
                   min="1"
@@ -229,27 +229,27 @@ export function MenuItemFormDialog({
                   placeholder="99"
                   value={priceRupees}
                   onChange={(e) => setPriceRupees(e.target.value)}
-                  className="w-full pl-7 pr-3 py-2 rounded-xl border border-[#E8E3C3] bg-white text-xs font-black text-[#222222] focus:outline-none focus:ring-2 focus:ring-[#C43C1E]/30"
+                  className="w-full pl-7 pr-3 py-2 rounded-xl border border-border bg-elevated text-xs font-black text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/30"
                 />
               </div>
-              <div className="text-[10.5px] text-[#777777] mt-0.5">
+              <div className="text-[10.5px] text-muted-foreground mt-0.5">
                 Saved as integer paise ({rupeesToPaise(parseFloat(priceRupees) || 0)} paise)
               </div>
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-[#222222] mb-1">Portion Weight (grams)</label>
+              <label className="block text-xs font-bold text-foreground mb-1">Portion Weight (grams)</label>
               <input
                 type="number"
                 disabled={isGelatoCategory}
                 value={isGelatoCategory ? 85 : portionGrams}
                 onChange={(e) => setPortionGrams(parseInt(e.target.value, 10) || 85)}
-                className={`w-full px-3 py-2 rounded-xl border border-[#E8E3C3] text-xs font-bold ${
-                  isGelatoCategory ? 'bg-zinc-100 text-zinc-500 cursor-not-allowed' : 'bg-white text-[#222222]'
+                className={`w-full px-3 py-2 rounded-xl border border-border text-xs font-bold ${
+                  isGelatoCategory ? 'bg-subtle text-muted-foreground cursor-not-allowed' : 'bg-elevated text-foreground'
                 }`}
               />
               {isGelatoCategory && (
-                <div className="text-[10.5px] text-amber-700 mt-0.5">
+                <div className="text-[10.5px] text-amber-700 dark:text-amber-300 mt-0.5">
                   Locked to 85g single scoop for artisan gelato (Invariant 2)
                 </div>
               )}
@@ -257,29 +257,29 @@ export function MenuItemFormDialog({
           </div>
 
           {/* Flags: Premium & Frequent */}
-          <div className="grid grid-cols-2 gap-3 p-3 rounded-xl bg-[#FAF8E8]/60 border border-[#E8E3C3]">
-            <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-[#222222]">
+          <div className="grid grid-cols-2 gap-3 p-3 rounded-xl bg-elevated border border-border">
+            <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-foreground">
               <input
                 type="checkbox"
                 checked={isPremium}
                 onChange={(e) => setIsPremium(e.target.checked)}
-                className="w-4 h-4 rounded text-[#C43C1E] focus:ring-[#C43C1E]"
+                className="w-4 h-4 rounded accent-primary text-brand focus:ring-ring/30"
               />
               <span className="flex items-center gap-1">
-                <Star className="w-3.5 h-3.5 text-amber-600 fill-amber-500" />
+                <Star className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 fill-amber-500" />
                 <span>Premium Flavor</span>
               </span>
             </label>
 
-            <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-[#222222]">
+            <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-foreground">
               <input
                 type="checkbox"
                 checked={isFrequent}
                 onChange={(e) => setIsFrequent(e.target.checked)}
-                className="w-4 h-4 rounded text-[#C43C1E] focus:ring-[#C43C1E]"
+                className="w-4 h-4 rounded accent-primary text-brand focus:ring-ring/30"
               />
               <span className="flex items-center gap-1">
-                <Sparkles className="w-3.5 h-3.5 text-[#C43C1E]" />
+                <Sparkles className="w-3.5 h-3.5 text-brand" />
                 <span>Show in Frequent View</span>
               </span>
             </label>
@@ -287,30 +287,30 @@ export function MenuItemFormDialog({
 
           {/* Description */}
           <div>
-            <label className="block text-xs font-bold text-[#222222] mb-1">Description / Notes (Optional)</label>
+            <label className="block text-xs font-bold text-foreground mb-1">Description / Notes (Optional)</label>
             <textarea
               rows={2}
               placeholder="e.g. Pure Bourbon vanilla bean with rich creamy custard base..."
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl border border-[#E8E3C3] bg-white text-xs text-[#222222] focus:outline-none focus:ring-2 focus:ring-[#C43C1E]/30 resize-none"
+              className="w-full px-3 py-2 rounded-xl border border-border bg-elevated text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/30 resize-none"
             />
           </div>
 
           {/* Variants Section (Only non-gelato categories) */}
           {!isGelatoCategory ? (
-            <div className="border-t border-[#E8E3C3] pt-3">
+            <div className="border-t border-border pt-3">
               <div className="flex items-center justify-between mb-2">
                 <div>
-                  <div className="text-xs font-bold text-[#222222]">Size & Add-on Variants</div>
-                  <div className="text-[10.5px] text-[#777777]">
+                  <div className="text-xs font-bold text-foreground">Size & Add-on Variants</div>
+                  <div className="text-[10.5px] text-muted-foreground">
                     Tubs (250ml/500ml), hot chocolates, waffle pairings.
                   </div>
                 </div>
                 <button
                   type="button"
                   onClick={handleAddVariant}
-                  className="px-2.5 py-1 rounded-lg border border-[#E8E3C3] bg-[#FAF8E8] text-[#C43C1E] hover:bg-[#C43C1E] hover:text-white text-xs font-bold flex items-center gap-1 transition-colors cursor-pointer"
+                  className="px-2.5 py-1 rounded-lg border border-border bg-elevated text-brand hover:bg-primary hover:text-white text-xs font-bold flex items-center gap-1 transition-colors cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>Add Variant</span>
@@ -318,7 +318,7 @@ export function MenuItemFormDialog({
               </div>
 
               {effectiveVariants.length === 0 ? (
-                <div className="text-center py-4 bg-zinc-50 rounded-xl border border-dashed border-zinc-200 text-xs text-[#777777]">
+                <div className="text-center py-4 bg-subtle rounded-xl border border-dashed border-border text-xs text-muted-foreground">
                   No variants defined. This item uses <strong>Direct Add</strong> (one-tap counter add).
                 </div>
               ) : (
@@ -326,17 +326,17 @@ export function MenuItemFormDialog({
                   {variants.map((v, idx) => (
                     <div
                       key={idx}
-                      className="flex items-center gap-2 p-2.5 rounded-xl border border-[#E8E3C3] bg-[#FAF8E8]/30"
+                      className="flex items-center gap-2 p-2.5 rounded-xl border border-border bg-elevated"
                     >
                       <input
                         type="text"
                         placeholder="Label (e.g. 250ml)"
                         value={v.label}
                         onChange={(e) => handleUpdateVariant(idx, { label: e.target.value })}
-                        className="flex-1 px-2.5 py-1.5 rounded-lg border border-[#E8E3C3] bg-white text-xs font-bold text-[#222222]"
+                        className="flex-1 px-2.5 py-1.5 rounded-lg border border-border bg-card text-xs font-bold text-foreground"
                       />
                       <div className="relative w-24">
-                        <span className="absolute left-2 top-1/2 -translate-y-1/2 text-xs font-bold text-[#777777]">₹</span>
+                        <span className="absolute left-2 top-1/2 -translate-y-1/2 text-xs font-bold text-muted-foreground">₹</span>
                         <input
                           type="number"
                           placeholder="Price"
@@ -346,7 +346,7 @@ export function MenuItemFormDialog({
                               price_paise: rupeesToPaise(parseFloat(e.target.value) || 0),
                             })
                           }
-                          className="w-full pl-5 pr-2 py-1.5 rounded-lg border border-[#E8E3C3] bg-white text-xs font-black text-[#222222]"
+                          className="w-full pl-5 pr-2 py-1.5 rounded-lg border border-border bg-card text-xs font-black text-foreground"
                         />
                       </div>
                       <input
@@ -358,12 +358,12 @@ export function MenuItemFormDialog({
                             volume_ml: e.target.value ? parseInt(e.target.value, 10) : null,
                           })
                         }
-                        className="w-20 px-2 py-1.5 rounded-lg border border-[#E8E3C3] bg-white text-xs text-[#222222]"
+                        className="w-20 px-2 py-1.5 rounded-lg border border-border bg-card text-xs text-foreground"
                       />
                       <button
                         type="button"
                         onClick={() => handleRemoveVariant(idx)}
-                        className="p-1.5 text-zinc-400 hover:text-red-600 transition-colors"
+                        className="p-1.5 text-muted-foreground hover:text-red-600 dark:hover:text-red-400 transition-colors"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -373,8 +373,8 @@ export function MenuItemFormDialog({
               )}
             </div>
           ) : (
-            <div className="p-3 rounded-xl bg-blue-50 border border-blue-200 text-xs text-blue-900 flex items-center gap-2">
-              <Info className="w-4 h-4 text-blue-700 shrink-0" />
+            <div className="p-3 rounded-xl bg-blue-50 dark:bg-blue-950/45 border border-blue-200 dark:border-blue-800/70 text-xs text-blue-900 dark:text-blue-200 flex items-center gap-2">
+              <Info className="w-4 h-4 text-blue-700 dark:text-blue-300 shrink-0" />
               <span>
                 <strong>Direct Add Active:</strong> Gelato flavors are locked to an 85g portion and single base price.
               </span>
@@ -382,27 +382,27 @@ export function MenuItemFormDialog({
           )}
 
           {/* Interaction Summary Banner */}
-          <div className="flex items-center justify-between p-3 rounded-xl bg-zinc-50 border border-zinc-200 text-xs">
-            <span className="text-[#777777]">Derived Add Mode:</span>
-            <span className="font-bold text-[#222222] bg-white px-2.5 py-0.5 rounded-md border border-zinc-200">
+          <div className="flex items-center justify-between p-3 rounded-xl bg-subtle border border-border text-xs">
+            <span className="text-muted-foreground">Derived Add Mode:</span>
+            <span className="font-bold text-foreground bg-card px-2.5 py-0.5 rounded-md border border-border">
               {interactionType === 'direct' ? 'Direct Add (One-Tap)' : 'Options Dialog Mode'}
             </span>
           </div>
 
           {/* Footer Actions */}
-          <div className="pt-2 flex items-center justify-end gap-2.5 border-t border-[#E8E3C3]">
+          <div className="pt-2 flex items-center justify-end gap-2.5 border-t border-border">
             <button
               type="button"
               onClick={onClose}
               disabled={isSubmitting}
-              className="px-4 py-2 rounded-xl border border-[#E8E3C3] bg-white hover:bg-[#FAF8E8] text-xs font-bold text-[#777777] hover:text-[#222222] transition-colors cursor-pointer"
+              className="px-4 py-2 rounded-xl border border-border bg-card hover:bg-elevated text-xs font-bold text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={isSubmitting}
-              className="px-5 py-2 rounded-xl bg-[#C43C1E] hover:bg-[#AB3419] text-white text-xs font-bold transition-all shadow-xs disabled:opacity-50 cursor-pointer"
+              className="px-5 py-2 rounded-xl bg-primary hover:bg-primary-hover text-white text-xs font-bold transition-all shadow-xs disabled:opacity-50 cursor-pointer"
             >
               {isSubmitting ? 'Saving...' : item ? 'Save Changes' : 'Create Product'}
             </button>

@@ -1,24 +1,28 @@
 /**
  * Everytime Creamery — Business-Day & Z-Report Pure Financial Utilities
+ * (Revision 6: Midnight IST Business-Date Rollover)
  *
  * Rules:
  * - Never use raw UTC calendar dates blindly as business dates.
- * - Normal operating hours are ~11:00 AM to ~2:00 AM IST the next calendar day.
- * - Authoritative business-date boundary uses Asia/Kolkata (UTC+05:30) minus
- *   the configured cutoff hour (default 04:00 AM IST), matching SQL resolve_business_date().
+ * - Business date changes strictly at 12:00 AM Asia/Kolkata (UTC+05:30, cutoffHour = 0).
+ * - Orders after midnight belong to the new IST calendar date; billing remains ON
+ *   across midnight and is never automatically stopped.
  * - All monetary amounts are strictly integer paise.
  */
 
-export const DEFAULT_BUSINESS_DAY_CUTOFF_HOUR = 4;
+export const DEFAULT_BUSINESS_DAY_CUTOFF_HOUR = 0;
 const IST_OFFSET_MS = (5 * 60 + 30) * 60 * 1000;
 
+export type OwnerApprovalDateChoice = 'SERVER_RECEIVED_DATE' | 'CLAIMED_DATE';
+
 /**
- * Resolves the authoritative business date (`YYYY-MM-DD`) in `Asia/Kolkata`
- * using the configured cutoff hour (default 4 AM IST).
+ * Resolves the authoritative business date (`YYYY-MM-DD`) in `Asia/Kolkata`.
+ * Default cutoff hour is 0 (12:00 AM midnight IST rollover, Revision 6).
  *
- * Example:
- * - `2026-11-30T01:30:00+05:30` -> `2026-11-29`
- * - `2026-11-30T04:00:00+05:30` -> `2026-11-30`
+ * Example (default midnight IST):
+ * - `2026-11-30T23:59:59+05:30` -> `2026-11-30`
+ * - `2026-12-01T00:00:00+05:30` -> `2026-12-01`
+ * - `2026-12-01T01:30:00+05:30` -> `2026-12-01`
  */
 export function resolveBusinessDate(
   input?: Date | string,
@@ -45,6 +49,64 @@ export function resolveBusinessDate(
   const month = String(shifted.getUTCMonth() + 1).padStart(2, '0');
   const day = String(shifted.getUTCDate()).padStart(2, '0');
   return `${year}-${month}-${day}`;
+}
+
+/**
+ * Strict two-choice approval-date validator matching PostgreSQL review_delayed_offline_order().
+ * Only SERVER_RECEIVED_DATE or a validated CLAIMED_DATE may be approved; arbitrary dates are rejected.
+ */
+export function validateOwnerApprovalDateSelection(params: {
+  serverReceivedDate: string;
+  claimedBusinessDate: string | null;
+  claimedBusinessDateValid: boolean;
+  choice: string;
+  explicitApprovedDate?: string | null;
+}): {
+  valid: boolean;
+  choice?: OwnerApprovalDateChoice;
+  resolvedDate?: string;
+  error?: string;
+} {
+  const normalizedChoice = String(params.choice || '').trim().toUpperCase();
+  if (
+    normalizedChoice !== 'SERVER_RECEIVED_DATE' &&
+    normalizedChoice !== 'CLAIMED_DATE'
+  ) {
+    return {
+      valid: false,
+      error:
+        'Approval date choice must be strictly SERVER_RECEIVED_DATE or CLAIMED_DATE.',
+    };
+  }
+
+  let resolvedDate: string;
+  if (normalizedChoice === 'SERVER_RECEIVED_DATE') {
+    resolvedDate = params.serverReceivedDate;
+  } else {
+    if (!params.claimedBusinessDateValid || !params.claimedBusinessDate) {
+      return {
+        valid: false,
+        error: `Claimed business date is unavailable or failed validation; only SERVER_RECEIVED_DATE (${params.serverReceivedDate}) may be approved.`,
+      };
+    }
+    resolvedDate = params.claimedBusinessDate;
+  }
+
+  if (
+    params.explicitApprovedDate &&
+    params.explicitApprovedDate.trim() !== resolvedDate
+  ) {
+    return {
+      valid: false,
+      error: `Arbitrary approval date (${params.explicitApprovedDate}) rejected. Allowed date for ${normalizedChoice} is ${resolvedDate}.`,
+    };
+  }
+
+  return {
+    valid: true,
+    choice: normalizedChoice as OwnerApprovalDateChoice,
+    resolvedDate,
+  };
 }
 
 /**

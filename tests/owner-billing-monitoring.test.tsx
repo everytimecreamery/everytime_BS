@@ -1,11 +1,13 @@
 import React from 'react';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within, act } from '@testing-library/react';
 import { NextRequest } from 'next/server';
 
 const mockGetOwnerBillingMonitoringAction = vi.fn();
 const mockGetBillingSessionDetailsAction = vi.fn();
 const mockReviewDelayedOfflineOrderAction = vi.fn();
+const mockEnsureActiveBillingSessionAction = vi.fn();
+const mockStartBillingSessionAction = vi.fn();
 
 vi.mock('@/app/actions/billing-sessions', () => ({
   getOwnerBillingMonitoringAction: (...args: any[]) =>
@@ -14,9 +16,25 @@ vi.mock('@/app/actions/billing-sessions', () => ({
     mockGetBillingSessionDetailsAction(...args),
   reviewDelayedOfflineOrderAction: (...args: unknown[]) =>
     mockReviewDelayedOfflineOrderAction(...args),
+  ensureActiveBillingSessionAction: (...args: unknown[]) =>
+    mockEnsureActiveBillingSessionAction(...args),
+  startBillingSessionAction: (...args: unknown[]) =>
+    mockStartBillingSessionAction(...args),
 }));
 
-  vi.mock('@/utils/supabase/client', () => ({
+const mockChannelOn = vi.fn();
+const mockChannelSubscribe = vi.fn();
+const mockChannel = vi.fn(() => {
+  const ch = {
+    on: mockChannelOn,
+    subscribe: mockChannelSubscribe,
+  };
+  mockChannelOn.mockReturnValue(ch);
+  mockChannelSubscribe.mockReturnValue(ch);
+  return ch;
+});
+
+vi.mock('@/utils/supabase/client', () => ({
   createClient: vi.fn(() => ({
     from: vi.fn((table: string) => {
       if (table === 'orders') {
@@ -47,10 +65,7 @@ vi.mock('@/app/actions/billing-sessions', () => ({
       }
       return { select: vi.fn().mockResolvedValue({ data: [], error: null }) };
     }),
-    channel: vi.fn(() => ({
-      on: vi.fn().mockReturnThis(),
-      subscribe: vi.fn().mockReturnThis(),
-    })),
+    channel: mockChannel,
     removeChannel: vi.fn(),
   })),
 }));
@@ -58,6 +73,7 @@ vi.mock('@/app/actions/billing-sessions', () => ({
 import { BillingMonitoringView } from '@/components/owner/BillingMonitoringView';
 import { OwnerSectionView } from '@/components/owner/OwnerSectionView';
 import { GET as billingStreamGET } from '@/app/api/owner/billing-stream/route';
+import { createClient } from '@/utils/supabase/client';
 
 const STORE_1_ID = '00000000-0000-0000-0000-000000000001';
 const TERMINAL_1_ID = '00000000-0000-0000-0000-000000000002';
@@ -686,7 +702,382 @@ describe('Owner Portal Live Billing Monitoring, Detailed Reports & SSE/Polling F
       expect(mockReviewDelayedOfflineOrderAction).toHaveBeenCalledWith({
         delayedOrderId: delayedOrderPending.id,
         decision: 'APPROVED',
+        approvalDateChoice: 'SERVER_RECEIVED_DATE',
+        approvedBusinessDate: delayedOrderPending.business_date,
       });
     });
+  });
+
+  it('8. BFF /api/owner/billing-stream returns 403 for cross-store requests and BillingMonitoringView scopes Realtime subscriptions strictly to store_id', async () => {
+    const OTHER_STORE_ID = '00000000-0000-0000-0000-000000000099';
+
+    mockGetOwnerBillingMonitoringAction.mockResolvedValueOnce({
+      success: false,
+      error: 'Forbidden: Owner does not have access to the requested store.',
+    });
+
+    const crossStoreReq = new NextRequest(
+      `http://localhost:3000/api/owner/billing-stream?mode=snapshot&storeId=${OTHER_STORE_ID}`
+    );
+    const crossStoreRes = await billingStreamGET(crossStoreReq);
+    expect(crossStoreRes.status).toBe(403);
+    expect(mockGetOwnerBillingMonitoringAction).toHaveBeenCalledWith({
+      storeId: OTHER_STORE_ID,
+    });
+
+    mockGetOwnerBillingMonitoringAction.mockResolvedValue({
+      success: true,
+      data: {
+        ...initialMonitoringPayload,
+        store_id: STORE_1_ID,
+      },
+    });
+
+    render(
+      <BillingMonitoringView enableSse={false} pollIntervalMs={0} storeId={STORE_1_ID} />
+    );
+
+    await waitFor(() => {
+      expect(mockChannelOn).toHaveBeenCalled();
+    });
+
+    const subscribedConfigs = mockChannelOn.mock.calls.map((c) => c[1] as { table: string; filter?: string });
+    const tables = subscribedConfigs.map((cfg) => cfg.table).sort();
+    expect(tables).toEqual([
+      'billing_session_events',
+      'billing_sessions',
+      'delayed_offline_orders',
+      'orders',
+    ]);
+    for (const cfg of subscribedConfigs) {
+      expect(cfg.filter).toBe(`store_id=eq.${STORE_1_ID}`);
+    }
+  });
+
+  it('9. SalesView filters non-COMPLETED Realtime orders, prevents duplicates, and DashboardView updates Today feed label on historical date selection', async () => {
+    const initialCompletedOrder = {
+      id: 'ord-sales-1',
+      store_id: STORE_1_ID,
+      token_terminal: 'T1',
+      token_seq: 1,
+      status: 'COMPLETED',
+      subtotal_paise: 10000,
+      discount_paise: 0,
+      tax_paise: 500,
+      total_paise: 10500,
+      client_completed_at: '2026-12-04T10:00:00.000Z',
+      business_date: '2026-12-04',
+      payments: [{ method: 'cash', amount_paise: 10500 }],
+    };
+
+    const salesHandlers: Record<string, (payload: any) => void> = {};
+    const salesChannel = {
+      on: vi.fn((_type: string, cfg: { event: string; table: string }, cb: (p: any) => void) => {
+        salesHandlers[cfg.event] = cb;
+        return salesChannel;
+      }),
+      subscribe: vi.fn(() => salesChannel),
+    };
+
+    let currentQueryData: any[] = [initialCompletedOrder];
+    const makeFluentOrdersQuery = () => {
+      const chain: any = {
+        select: vi.fn(() => chain),
+        eq: vi.fn(() => chain),
+        order: vi.fn(() => chain),
+        limit: vi.fn().mockImplementation(async () => ({ data: currentQueryData, error: null })),
+        then: (resolve: any) =>
+          Promise.resolve({ data: currentQueryData, error: null }).then(resolve),
+      };
+      return chain;
+    };
+
+    const prevCreateClientImpl = (createClient as any).getMockImplementation();
+    (createClient as any).mockImplementation(() => ({
+      from: vi.fn(() => makeFluentOrdersQuery()),
+      channel: vi.fn(() => salesChannel),
+      removeChannel: vi.fn(),
+    }));
+
+    try {
+      const { unmount } = render(<OwnerSectionView sectionId="sales" storeId={STORE_1_ID} />);
+
+      await waitFor(() => {
+        expect(screen.getByText('T1-001')).toBeInTheDocument();
+        expect(screen.getAllByText('₹105').length).toBeGreaterThanOrEqual(1);
+      });
+
+      await act(async () => {
+        // Non-COMPLETED INSERT must be excluded
+        salesHandlers['INSERT']({
+          new: {
+            ...initialCompletedOrder,
+            id: 'ord-pending-review',
+            token_seq: 99,
+            status: 'PENDING_OWNER_REVIEW',
+          },
+        });
+        // Cross-store INSERT must be excluded
+        salesHandlers['INSERT']({
+          new: {
+            ...initialCompletedOrder,
+            id: 'ord-other-store',
+            store_id: '00000000-0000-0000-0000-000000000099',
+            token_seq: 88,
+            status: 'COMPLETED',
+          },
+        });
+        // Duplicate COMPLETED INSERT must not duplicate existing row
+        salesHandlers['INSERT']({
+          new: initialCompletedOrder,
+        });
+      });
+
+      expect(screen.queryByText('T1-099')).not.toBeInTheDocument();
+      expect(screen.queryByText('T1-088')).not.toBeInTheDocument();
+      expect(screen.getAllByText('T1-001')).toHaveLength(1);
+
+      // Non-COMPLETED UPDATE removes existing order and prunes its payment total cleanly
+      await act(async () => {
+        salesHandlers['UPDATE']({
+          new: { ...initialCompletedOrder, status: 'VOID' },
+        });
+      });
+      expect(screen.queryByText('T1-001')).not.toBeInTheDocument();
+      expect(screen.queryByText('₹105')).not.toBeInTheDocument();
+      unmount();
+
+      // DashboardView updates "Today" feed copy when viewing a historical business date
+      currentQueryData = [];
+      mockGetOwnerBillingMonitoringAction.mockResolvedValue({
+        success: true,
+        data: initialMonitoringPayload,
+      });
+      render(<OwnerSectionView sectionId="dashboard" storeId={STORE_1_ID} />);
+      const dateInput = await screen.findByLabelText(/Business Date \(IST\):/i);
+      fireEvent.change(dateInput, { target: { value: '2026-12-01' } });
+
+      await waitFor(() => {
+        expect(screen.getByText('Live Synced Orders Feed (2026-12-01)')).toBeInTheDocument();
+        expect(
+          screen.getByText(/No orders recorded in Supabase for 2026-12-01\./i)
+        ).toBeInTheDocument();
+      });
+    } finally {
+      if (prevCreateClientImpl) {
+        (createClient as any).mockImplementation(prevCreateClientImpl);
+      }
+    }
+  });
+
+  it('10. Owner dashboard initialization and refresh read actual OFF/ON billing status without ever activating billing', async () => {
+    const offMonitoringPayload = {
+      server_now: '2026-12-05T10:00:00.000Z',
+      store_id: STORE_1_ID,
+      terminals: [
+        {
+          store_id: STORE_1_ID,
+          store_name: 'Everytime Creamery - Flagship',
+          terminal_id: TERMINAL_1_ID,
+          terminal_number: '01',
+          device_name: 'Counter Terminal #01',
+          billing_active: false,
+          status: 'OFF' as const,
+          active_session: null,
+          last_session: stoppedSessionSummary,
+          last_event: null,
+        },
+      ],
+      active_sessions: [],
+      historical_sessions: [stoppedSessionSummary],
+      recent_events: [],
+    };
+
+    const makeFluentTableQuery = (rows: any[]) => {
+      const chain: any = {
+        select: vi.fn(() => chain),
+        eq: vi.fn(() => chain),
+        order: vi.fn(() => chain),
+        then: (resolve: any) => Promise.resolve({ data: rows, error: null }).then(resolve),
+      };
+      return chain;
+    };
+
+    const prevCreateClientImpl = (createClient as any).getMockImplementation();
+    (createClient as any).mockImplementation(() => ({
+      from: vi.fn((table: string) =>
+        makeFluentTableQuery(
+          table === 'terminals'
+            ? [
+                {
+                  id: TERMINAL_1_ID,
+                  terminal_number: '01',
+                  device_name: 'Counter Terminal #01',
+                  last_synced_at: new Date().toISOString(),
+                },
+              ]
+            : []
+        )
+      ),
+      channel: mockChannel,
+      removeChannel: vi.fn(),
+    }));
+
+    try {
+      mockGetOwnerBillingMonitoringAction.mockResolvedValue({
+        success: true,
+        data: offMonitoringPayload,
+      });
+
+      const { unmount } = render(
+        <OwnerSectionView sectionId="dashboard" storeId={STORE_1_ID} />
+      );
+
+      const billingCard = await screen.findByLabelText(
+        'Live Terminal Billing and Session Attribution'
+      );
+      await waitFor(() => {
+        expect(within(billingCard).getByText('Billing OFF')).toBeInTheDocument();
+        expect(
+          within(billingCard).getByText(/Billing OFF — Counter checkout disabled/i)
+        ).toBeInTheDocument();
+      });
+
+      // Manual dashboard refresh reads status again and keeps billing OFF without calling activation
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh Dashboard' }));
+      await waitFor(() => {
+        expect(mockGetOwnerBillingMonitoringAction).toHaveBeenCalledTimes(2);
+      });
+      expect(within(billingCard).getByText('Billing OFF')).toBeInTheDocument();
+      expect(mockEnsureActiveBillingSessionAction).not.toHaveBeenCalled();
+      expect(mockStartBillingSessionAction).not.toHaveBeenCalled();
+
+      unmount();
+
+      // When Staff has started billing, Owner dashboard and refresh reflect Billing ON without reactivating
+      mockGetOwnerBillingMonitoringAction.mockClear();
+      mockGetOwnerBillingMonitoringAction.mockResolvedValue({
+        success: true,
+        data: initialMonitoringPayload,
+      });
+
+      render(<OwnerSectionView sectionId="dashboard" storeId={STORE_1_ID} />);
+      const activeCard = await screen.findByLabelText(
+        'Live Terminal Billing and Session Attribution'
+      );
+      await waitFor(() => {
+        expect(within(activeCard).getByText('Billing ON')).toBeInTheDocument();
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh Dashboard' }));
+      await waitFor(() => {
+        expect(mockGetOwnerBillingMonitoringAction).toHaveBeenCalledTimes(2);
+      });
+      expect(within(activeCard).getByText('Billing ON')).toBeInTheDocument();
+      expect(mockEnsureActiveBillingSessionAction).not.toHaveBeenCalled();
+      expect(mockStartBillingSessionAction).not.toHaveBeenCalled();
+    } finally {
+      if (prevCreateClientImpl) {
+        (createClient as any).mockImplementation(prevCreateClientImpl);
+      }
+    }
+  });
+
+  it('11. OwnerSectionView Dashboard skips Supabase browser REST queries when auth.getSession returns null and shows session-expired alert', async () => {
+    const fromSpy = vi.fn();
+    const prevCreateClientImpl = (createClient as any).getMockImplementation();
+    (createClient as any).mockImplementation(() => ({
+      auth: {
+        getSession: vi.fn().mockResolvedValue({ data: { session: null }, error: null }),
+      },
+      from: fromSpy,
+      channel: mockChannel,
+      removeChannel: vi.fn(),
+    }));
+
+    try {
+      mockGetOwnerBillingMonitoringAction.mockResolvedValue({
+        success: false,
+        error: 'Authentication required. Please sign in to continue.',
+      });
+
+      render(<OwnerSectionView sectionId="dashboard" storeId={STORE_1_ID} />);
+
+      await waitFor(() => {
+        expect(
+          screen.getByText(/Owner session expired or signed out\. Please sign in again\./i)
+        ).toBeInTheDocument();
+      });
+      expect(fromSpy).not.toHaveBeenCalled();
+    } finally {
+      if (prevCreateClientImpl) {
+        (createClient as any).mockImplementation(prevCreateClientImpl);
+      }
+    }
+  });
+
+  it('12. BillingMonitoringView stops polling and closes EventSource cleanly on auth_error / 401 snapshot response', async () => {
+    const originalEventSource = (globalThis as any).EventSource;
+    const originalFetch = globalThis.fetch;
+
+    const esInstances: Array<{
+      url: string;
+      listeners: Record<string, (ev: any) => void>;
+      onerror: ((ev: any) => void) | null;
+      close: ReturnType<typeof vi.fn>;
+    }> = [];
+
+    class MockEventSource {
+      url: string;
+      listeners: Record<string, (ev: any) => void> = {};
+      onerror: ((ev: any) => void) | null = null;
+      close = vi.fn();
+      constructor(url: string) {
+        this.url = url;
+        esInstances.push(this);
+      }
+      addEventListener(type: string, cb: (ev: any) => void) {
+        this.listeners[type] = cb;
+      }
+    }
+
+    (globalThis as any).EventSource = MockEventSource;
+    const fetchMock = vi.fn().mockResolvedValue({
+      status: 401,
+      ok: false,
+      json: async () => ({
+        success: false,
+        error: 'Authentication required. Please sign in to continue.',
+      }),
+    });
+    globalThis.fetch = fetchMock as any;
+
+    try {
+      mockGetOwnerBillingMonitoringAction.mockResolvedValue({
+        success: true,
+        data: initialMonitoringPayload,
+      });
+
+      render(<BillingMonitoringView storeId={STORE_1_ID} />);
+
+      await waitFor(() => {
+        expect(esInstances.length).toBe(1);
+      });
+
+      await act(async () => {
+        esInstances[0].listeners['auth_error']?.({
+          data: JSON.stringify({
+            error: 'Authentication required. Session expired or signed out.',
+          }),
+        });
+      });
+
+      expect(esInstances[0].close).toHaveBeenCalledTimes(1);
+      expect(
+        await screen.findByText(/Authentication required\. Session expired or signed out\./i)
+      ).toBeInTheDocument();
+    } finally {
+      (globalThis as any).EventSource = originalEventSource;
+      globalThis.fetch = originalFetch;
+    }
   });
 });

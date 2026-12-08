@@ -37,7 +37,14 @@ vi.mock('@/lib/supabase/orders', async () => {
   const actual = await vi.importActual<typeof import('@/lib/supabase/orders')>('@/lib/supabase/orders');
   return {
     ...actual,
+    prepareLiveCheckout: vi.fn(async () => ({
+      success: true,
+      token: 'test-live-checkout-token',
+      payloadHash: 'test-payload-hash',
+      expiresAt: new Date(Date.now() + 120_000).toISOString(),
+    })),
     pushOrderToDatabase: (...args: any[]) => mockPushOrderToDatabase(...args),
+    syncOfflineOrderToDatabase: (...args: unknown[]) => mockPushOrderToDatabase(...args),
     fetchOrdersFromDatabaseWithStatus: (...args: any[]) => mockFetchOrdersFromDatabaseWithStatus(...args),
     fetchOrdersFromDatabase: async () => {
       const res = await mockFetchOrdersFromDatabaseWithStatus();
@@ -631,6 +638,262 @@ describe('Offline POS Reconciliation, Local Order History & Cloud Sync Recovery'
       expect(
         within(historyDialog).queryByText(/ORDER CONFIRMED & PAID/i)
       ).not.toBeInTheDocument();
+    });
+  });
+
+  describe('3. Six-State Local Reconciliation & Legacy Pre-Cloud Record Preservation', () => {
+    const buildSeededOrder = (
+      id: string,
+      token: string,
+      unitPricePaise: number,
+      completedAt: string,
+      syncStatus?: PosOrder['syncStatus'],
+      extra?: Partial<PosOrder>
+    ): PosOrder => ({
+      ...completeOrderPayment(
+        addItemToOrder(createNewPosOrder(token), {
+          productId: 'gelato-classic-vanilla',
+          productName: 'Classic Vanilla',
+          unitPricePaise,
+        }),
+        'CASH',
+        undefined,
+        undefined,
+        completedAt
+      ),
+      id,
+      syncStatus,
+      ...extra,
+    });
+
+    it('preserves all 4 legacy ord_* records without auto-deleting, shows Cloud Live, keeps finalized totals fail-closed, and never retries them', async () => {
+      const legacyRecords: PosOrder[] = [
+        buildSeededOrder('ord_8_f96hg', '#008', 16900, '2026-11-08T10:00:00Z', undefined),
+        buildSeededOrder('ord_1_x7vy5', '#001', 21900, '2026-11-08T11:00:00Z', 'LOCAL_ONLY'),
+        buildSeededOrder('ord_1_pqtrp', '#001', 16900, '2026-11-09T10:00:00Z', 'SYNC_FAILED', {
+          syncError: 'invalid input syntax for type uuid',
+          syncErrorKind: 'unknown',
+        }),
+        buildSeededOrder('ord_3_lucyk', '#003', 21900, '2026-11-10T10:00:00Z', undefined),
+      ];
+
+      const localSyncedRecords: PosOrder[] = [
+        buildSeededOrder('33333333-3333-4333-8333-333333333301', 'T1-001', 16900, '2026-12-01T10:00:00Z', 'SYNCED'),
+        buildSeededOrder('33333333-3333-4333-8333-333333333302', 'T1-002', 16900, '2026-12-01T11:00:00Z', 'SYNCED'),
+        buildSeededOrder('33333333-3333-4333-8333-333333333303', 'T1-003', 16900, '2026-12-01T12:00:00Z', 'SYNCED'),
+        buildSeededOrder('33333333-3333-4333-8333-333333333304', 'T1-004', 16900, '2026-12-02T10:00:00Z', 'SYNCED'),
+        buildSeededOrder('33333333-3333-4333-8333-333333333305', 'T1-005', 16900, '2026-12-02T11:00:00Z', 'SYNCED'),
+      ];
+
+      for (const rec of [...localSyncedRecords, ...legacyRecords]) {
+        addOrderToHistory(rec);
+      }
+
+      const dbLiveOrders: PosOrder[] = [
+        buildSeededOrder('44444444-4444-4444-8444-444444444408', 'T1-008', 10000, '2026-12-03T12:00:00Z', 'SYNCED'),
+        buildSeededOrder('44444444-4444-4444-8444-444444444409', 'T1-009', 20000, '2026-12-03T13:00:00Z', 'SYNCED'),
+      ];
+
+      let resolveDbFetch!: (val: { orders: PosOrder[] }) => void;
+      mockFetchOrdersFromDatabaseWithStatus.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveDbFetch = resolve;
+          })
+      );
+
+      render(<StaffPOSWorkspace />);
+
+      await waitFor(() => {
+        expect(screen.getByText('BILLING ON')).toBeInTheDocument();
+      });
+
+      // 0 pending sync warnings in workspace despite 4 legacy records (including 1 previously corrupted to SYNC_FAILED)
+      expect(screen.queryByRole('button', { name: /Retry Sync/i })).not.toBeInTheDocument();
+      expect(screen.queryByText(/Cloud checkout sync warning/i)).not.toBeInTheDocument();
+
+      // Online event must NEVER auto-retry legacy records
+      window.dispatchEvent(new Event('online'));
+      expect(mockPushOrderToDatabase).not.toHaveBeenCalled();
+
+      // Open Order History (DB fetch still pending)
+      fireEvent.click(screen.getByRole('button', { name: /Order History/i }));
+      const historyDialog = screen.getByRole('dialog', { name: /Order History/i });
+
+      // Even before DB resolves: shows Cloud Live (NOT "4 Unsynced"), and does NOT alarm with "+4 pending/excluded"
+      expect(within(historyDialog).getByText('Cloud Live')).toBeInTheDocument();
+      expect(within(historyDialog).queryByText(/Unsynced/i)).not.toBeInTheDocument();
+      expect(within(historyDialog).queryByText(/pending\/excluded/i)).not.toBeInTheDocument();
+      expect(within(historyDialog).getByRole('tab', { name: /Legacy Local \(4\)/i })).toBeInTheDocument();
+
+      // Resolve live DB fetch with T1-008 (₹105) and T1-009 (₹210)
+      resolveDbFetch({ orders: dbLiveOrders });
+
+      await waitFor(() => {
+        expect(within(historyDialog).getByText('T1-008')).toBeInTheDocument();
+        expect(within(historyDialog).getByText('T1-009')).toBeInTheDocument();
+      });
+
+      // Active view shows Cloud Live, Finalized Orders = 2, Finalized Sales = ₹315 (excludes 4 legacy records)
+      expect(within(historyDialog).getByText('Cloud Live')).toBeInTheDocument();
+      expect(within(historyDialog).queryByText(/Unsynced/i)).not.toBeInTheDocument();
+      expect(within(historyDialog).getByText('₹315')).toBeInTheDocument();
+      expect(within(historyDialog).queryByRole('button', { name: /Retry Sync/i })).not.toBeInTheDocument();
+
+      // Switch to Legacy Local (4) tab — read-only with NO Retry Sync buttons
+      fireEvent.click(within(historyDialog).getByRole('tab', { name: /Legacy Local \(4\)/i }));
+      expect(within(historyDialog).getAllByText('Legacy Local')).toHaveLength(4);
+      expect(within(historyDialog).queryByRole('button', { name: /Retry Sync/i })).not.toBeInTheDocument();
+
+      // Open a legacy receipt -> dedicated read-only banner, full details, NO REFUNDS notice, no edit/retry buttons
+      fireEvent.click(within(historyDialog).getByRole('button', { name: /View receipt for order #008/i }));
+      expect(
+        within(historyDialog).getByText(/LEGACY LOCAL RECORD \(PRE-CLOUD — READ ONLY\)/i)
+      ).toBeInTheDocument();
+      expect(within(historyDialog).getByText(/No refunds are permitted/i)).toBeInTheDocument();
+      expect(within(historyDialog).queryByRole('button', { name: /Retry Sync/i })).not.toBeInTheDocument();
+      expect(within(historyDialog).queryByRole('button', { name: /Edit Order/i })).not.toBeInTheDocument();
+      expect(within(historyDialog).queryByText(/ORDER CONFIRMED & PAID/i)).not.toBeInTheDocument();
+
+      // localStorage MUST still retain all 9 records verbatim (never auto-cleared/deleted)
+      const persistedAfterModal = loadOrderHistory();
+      expect(persistedAfterModal).toHaveLength(9);
+      expect(persistedAfterModal.filter((o) => o.id.startsWith('ord_'))).toHaveLength(4);
+    });
+
+    it('keeps a legitimate UUID offline order visible and retryable alongside the 4 legacy records', async () => {
+      const legacyIds = ['ord_8_f96hg', 'ord_1_x7vy5', 'ord_1_pqtrp', 'ord_3_lucyk'];
+      for (const id of legacyIds) {
+        addOrderToHistory(buildSeededOrder(id, '#008', 16900, '2026-11-08T10:00:00Z', undefined));
+      }
+
+      const offlineUuid = '55555555-5555-4555-8555-555555555599';
+      addOrderToHistory(
+        buildSeededOrder(offlineUuid, '#015', 14900, '2026-12-03T12:30:00Z', 'SYNC_FAILED', {
+          syncError: 'Failed to fetch: offline',
+          syncErrorKind: 'network',
+          terminalId: '00000000-0000-0000-0000-000000000002',
+          billingSessionId: '55555555-5555-5555-5555-555555555551',
+          staffMemberId: '44444444-4444-4444-4444-444444444441',
+        })
+      );
+
+      mockFetchOrdersFromDatabaseWithStatus.mockResolvedValue({ orders: [] });
+      mockPushOrderToDatabase.mockResolvedValueOnce({
+        success: true,
+        orderId: offlineUuid,
+        data: {
+          order_id: offlineUuid,
+          token_terminal: 'T1',
+          token_seq: 15,
+          subtotal_paise: 14900,
+          discount_paise: 0,
+          tax_paise: 745,
+          cgst_paise: 373,
+          sgst_paise: 372,
+          total_paise: 15645,
+        },
+      });
+
+      render(<StaffPOSWorkspace />);
+
+      await waitFor(() => {
+        expect(screen.getByText('BILLING ON')).toBeInTheDocument();
+      });
+
+      // Workspace banner counts ONLY the 1 legitimate UUID offline order (not the 4 legacy records)
+      expect(screen.getByRole('button', { name: /Retry Sync \(1\)/i })).toBeInTheDocument();
+
+      // Open Order History -> shows "1 Unsynced" (not 5) and renders Retry Sync only for the UUID order
+      fireEvent.click(screen.getByRole('button', { name: /Order History/i }));
+      const historyDialog = screen.getByRole('dialog', { name: /Order History/i });
+
+      await waitFor(() => {
+        expect(within(historyDialog).getByText('1 Unsynced')).toBeInTheDocument();
+      });
+      expect(within(historyDialog).getByText('#015')).toBeInTheDocument();
+      expect(within(historyDialog).getAllByRole('button', { name: /Retry Sync/i })).toHaveLength(1);
+
+      // Click Retry Sync -> syncs ONLY the UUID order; legacy records are never pushed and remain intact
+      fireEvent.click(within(historyDialog).getByRole('button', { name: /Retry Sync/i }));
+
+      await waitFor(() => {
+        const stored = loadOrderHistory();
+        expect(stored).toHaveLength(5);
+        expect(stored.find((o) => o.id === offlineUuid)?.syncStatus).toBe('SYNCED');
+        expect(stored.find((o) => o.id === offlineUuid)?.token).toBe('T1-015');
+      });
+
+      expect(mockPushOrderToDatabase).toHaveBeenCalledTimes(1);
+      expect(mockPushOrderToDatabase.mock.calls[0][0].id).toBe(offlineUuid);
+    });
+
+    it('handles Supabase fetch failure without losing cached SYNCED, pending UUID, or legacy records', async () => {
+      const cachedSyncedId = '66666666-6666-4666-8666-666666666601';
+      const pendingUuidId = '66666666-6666-4666-8666-666666666602';
+
+      addOrderToHistory(buildSeededOrder(cachedSyncedId, 'T1-020', 10000, '2026-12-03T10:00:00Z', 'SYNCED'));
+      addOrderToHistory(buildSeededOrder(pendingUuidId, '#021', 20000, '2026-12-03T11:00:00Z', 'PENDING_SYNC'));
+      addOrderToHistory(buildSeededOrder('ord_8_f96hg', '#008', 16900, '2026-11-08T10:00:00Z', undefined));
+
+      mockFetchOrdersFromDatabaseWithStatus.mockResolvedValueOnce({
+        orders: [],
+        error: 'Failed to fetch: Supabase unreachable',
+      });
+
+      render(<StaffPOSWorkspace />);
+
+      fireEvent.click(screen.getByRole('button', { name: /Order History/i }));
+      const historyDialog = screen.getByRole('dialog', { name: /Order History/i });
+
+      await waitFor(() => {
+        expect(within(historyDialog).getByText('Offline / Local')).toBeInTheDocument();
+      });
+
+      // Cached SYNCED order and PENDING_SYNC order remain visible; legacy tab preserved; localStorage intact
+      expect(within(historyDialog).getByText('T1-020')).toBeInTheDocument();
+      expect(within(historyDialog).getByText('#021')).toBeInTheDocument();
+      expect(within(historyDialog).getByRole('tab', { name: /Legacy Local \(1\)/i })).toBeInTheDocument();
+      expect(loadOrderHistory()).toHaveLength(3);
+    });
+
+    it('reconciles an Owner-approved PENDING_OWNER_REVIEW order to SYNCED when confirmed in DB fetch', async () => {
+      const reviewUuid = '77777777-7777-4777-8777-777777777701';
+      addOrderToHistory(
+        buildSeededOrder(reviewUuid, '#030', 10000, '2026-12-03T10:00:00Z', 'PENDING_OWNER_REVIEW')
+      );
+      addOrderToHistory(buildSeededOrder('ord_1_x7vy5', '#001', 16900, '2026-11-08T10:00:00Z', undefined));
+
+      const confirmedDbOrder = buildSeededOrder(
+        reviewUuid,
+        'T1-030',
+        10000,
+        '2026-12-03T10:00:00Z',
+        'SYNCED'
+      );
+      mockFetchOrdersFromDatabaseWithStatus.mockResolvedValueOnce({
+        orders: [confirmedDbOrder],
+      });
+
+      render(<StaffPOSWorkspace />);
+
+      // Initially shows Delayed Offline Order Review alert banner
+      expect(screen.getByText(/Delayed Offline Order Review/i)).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: /Order History/i }));
+      const historyDialog = screen.getByRole('dialog', { name: /Order History/i });
+
+      await waitFor(() => {
+        expect(within(historyDialog).getByText('T1-030')).toBeInTheDocument();
+        expect(within(historyDialog).getByText('Cloud Live')).toBeInTheDocument();
+      });
+
+      // LocalStorage record promoted to SYNCED and workspace banner cleared; legacy record preserved
+      const stored = loadOrderHistory();
+      expect(stored).toHaveLength(2);
+      expect(stored.find((o) => o.id === reviewUuid)?.syncStatus).toBe('SYNCED');
+      expect(stored.find((o) => o.id === 'ord_1_x7vy5')).toBeDefined();
+      expect(screen.queryByText(/Delayed Offline Order Review/i)).not.toBeInTheDocument();
     });
   });
 });

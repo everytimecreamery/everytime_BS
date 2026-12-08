@@ -46,7 +46,7 @@ export async function saveMenuItemAction(
       `${slugify(payload.category_id)}-${slugify(trimmedName)}-${generateUUID().slice(0, 4)}`;
 
     // 2. Upsert menu_items
-    const { error: itemErr } = await (supabase as any).from('menu_items').upsert({
+    const { error: itemErr } = await supabase.from('menu_items').upsert({
       id: itemId,
       category_id: payload.category_id,
       name: trimmedName,
@@ -66,7 +66,7 @@ export async function saveMenuItemAction(
     }
 
     // 3. Synchronize menu_variants: soft-archive removed variants, upsert kept/new variants
-    const { data: existingVariants, error: fetchVarErr } = await (supabase as any)
+    const { data: existingVariants, error: fetchVarErr } = await supabase
       .from('menu_variants')
       .select('id')
       .eq('menu_item_id', itemId);
@@ -79,11 +79,11 @@ export async function saveMenuItemAction(
       rawVariants.filter((v) => v.id && !v.is_archived).map((v) => v.id as string)
     );
     const toArchiveIds = (existingVariants || [])
-      .map((ev: { id: string }) => ev.id)
-      .filter((eid: string) => !keptVariantIds.has(eid));
+      .map((ev) => ev.id)
+      .filter((eid) => !keptVariantIds.has(eid));
 
     if (toArchiveIds.length > 0) {
-      const { error: archVarErr } = await (supabase as any)
+      const { error: archVarErr } = await supabase
         .from('menu_variants')
         .update({ is_archived: true })
         .in('id', toArchiveIds);
@@ -105,7 +105,7 @@ export async function saveMenuItemAction(
         is_archived: Boolean(v.is_archived),
       }));
 
-      const { error: varErr } = await (supabase as any)
+      const { error: varErr } = await supabase
         .from('menu_variants')
         .upsert(variantRows, { onConflict: 'id' });
 
@@ -134,7 +134,7 @@ export async function toggleMenuItemAvailabilityAction(
     const cookieStore = await cookies();
     const supabase = createClient(cookieStore);
 
-    const { error } = await (supabase as any)
+    const { error } = await supabase
       .from('menu_items')
       .update({
         is_available: !currentAvailability,
@@ -164,7 +164,7 @@ export async function setMenuItemArchivedAction(
     const cookieStore = await cookies();
     const supabase = createClient(cookieStore);
 
-    const { error } = await (supabase as any)
+    const { error } = await supabase
       .from('menu_items')
       .update({
         is_archived: Boolean(isArchived),
@@ -215,7 +215,7 @@ export async function saveCategoryAction(
 
     const catId = payload.id || slugify(trimmedLabel) || `cat-${generateUUID().slice(0, 8)}`;
 
-    const { error } = await (supabase as any).from('categories').upsert({
+    const { error } = await supabase.from('categories').upsert({
       id: catId,
       label: trimmedLabel,
       icon_name: iconName,
@@ -259,7 +259,7 @@ export async function setCategoryArchivedAction(
     const supabase = createClient(cookieStore);
 
     if (isArchived) {
-      const { data: activeItems, error: checkErr } = await (supabase as any)
+      const { data: activeItems, error: checkErr } = await supabase
         .from('menu_items')
         .select('id, name')
         .eq('category_id', categoryId)
@@ -275,7 +275,7 @@ export async function setCategoryArchivedAction(
       }
     }
 
-    const { error } = await (supabase as any)
+    const { error } = await supabase
       .from('categories')
       .update({ is_archived: Boolean(isArchived) })
       .eq('id', categoryId);

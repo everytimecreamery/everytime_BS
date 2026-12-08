@@ -77,7 +77,14 @@ vi.mock('@/lib/supabase/orders', async () => {
   );
   return {
     ...actual,
+    prepareLiveCheckout: vi.fn(async () => ({
+      success: true,
+      token: 'test-live-checkout-token',
+      payloadHash: 'test-payload-hash',
+      expiresAt: new Date(Date.now() + 120_000).toISOString(),
+    })),
     pushOrderToDatabase: (...args: any[]) => mockPushOrderToDatabase(...args),
+    syncOfflineOrderToDatabase: (...args: unknown[]) => mockPushOrderToDatabase(...args),
   };
 });
 
@@ -192,9 +199,13 @@ describe('POS Critical Fixes — Task 1: Business Date Integrity (C-1)', () => {
     localStorage.clear();
   });
 
-  it('1. Resolves business date boundaries accurately at 1:30 AM IST and 4:30 AM IST', () => {
-    // 1:30 AM IST on Nov 30 -> belongs to Nov 29 business day
-    expect(resolveBusinessDate('2026-11-30T01:30:00+05:30')).toBe('2026-11-29');
+  it('1. Resolves business date boundaries accurately at midnight IST (23:59:59 vs 00:00:00 and 01:30 AM IST)', () => {
+    // 11:59:59 PM IST on Nov 29 -> belongs to Nov 29 business day
+    expect(resolveBusinessDate('2026-11-29T23:59:59+05:30')).toBe('2026-11-29');
+    // 12:00:00 AM IST on Nov 30 -> rolls over to Nov 30 business day (Revision 6 midnight IST)
+    expect(resolveBusinessDate('2026-11-30T00:00:00+05:30')).toBe('2026-11-30');
+    // 1:30 AM IST on Nov 30 -> belongs to Nov 30 business day
+    expect(resolveBusinessDate('2026-11-30T01:30:00+05:30')).toBe('2026-11-30');
     // 4:30 AM IST on Nov 30 -> belongs to Nov 30 business day
     expect(resolveBusinessDate('2026-11-30T04:30:00+05:30')).toBe('2026-11-30');
   });
@@ -212,7 +223,7 @@ describe('POS Critical Fixes — Task 1: Business Date Integrity (C-1)', () => {
     });
     expect(draft.businessDate).toBeUndefined();
 
-    // Completed at 1:30 AM IST on Nov 30 (after midnight, before 4 AM cutoff) -> 2026-11-29
+    // Completed at 1:30 AM IST on Nov 30 (after midnight IST rollover) -> 2026-11-30
     const completedLateNight = completeOrderPayment(
       draft,
       'CASH',
@@ -220,9 +231,9 @@ describe('POS Critical Fixes — Task 1: Business Date Integrity (C-1)', () => {
       0,
       '2026-11-30T01:30:00+05:30'
     );
-    expect(completedLateNight.businessDate).toBe('2026-11-29');
+    expect(completedLateNight.businessDate).toBe('2026-11-30');
 
-    // Completed at 4:30 AM IST on Nov 30 (after 4 AM cutoff) -> 2026-11-30
+    // Completed at 4:30 AM IST on Nov 30 -> 2026-11-30
     const completedMorning = completeOrderPayment(
       draft,
       'UPI',
@@ -317,7 +328,7 @@ describe('POS Critical Fixes — Task 1: Business Date Integrity (C-1)', () => {
   it('4. submitOrderAction never trusts stale client order.businessDate and always sends p_business_date: null', async () => {
     mockSupabaseRpc.mockResolvedValueOnce({
       data: {
-        order_id: 'ord-bd-check',
+        order_id: '33333333-3333-4333-8333-333333333001',
         business_date: '2026-11-30',
         total_paise: 15645,
       },
@@ -326,7 +337,7 @@ describe('POS Critical Fixes — Task 1: Business Date Integrity (C-1)', () => {
 
     const staleOrder: PosOrder = {
       ...createFractionalTestOrder(),
-      id: 'ord-bd-check',
+      id: '33333333-3333-4333-8333-333333333001',
       status: 'COMPLETED',
       completedAt: '2026-11-30T04:30:00+05:30',
       businessDate: '2026-11-28', // Stale/tampered client date

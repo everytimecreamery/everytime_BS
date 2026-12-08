@@ -26,7 +26,7 @@ import {
 } from '@/lib/mock/menu';
 import { POSCartItem, generatePOSCartLineId } from '@/lib/pos/cart';
 import { calculateLineTotalPaise } from '@/lib/pos/calculations';
-import { deriveInteractionType } from '@/lib/supabase/menu';
+import { deriveInteractionType, resolveCategoryIconName } from '@/lib/supabase/menu-shared';
 
 export const CACHED_MENU_CATALOG_KEY = 'cached_menu_catalog_v1';
 
@@ -402,7 +402,13 @@ export function loadCachedCatalog(): StaffCatalogData | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     if (parsed && Array.isArray(parsed.items) && Array.isArray(parsed.categories)) {
-      return parsed as StaffCatalogData;
+      return {
+        ...parsed,
+        categories: parsed.categories.map((c: MenuCategory) => ({
+          ...c,
+          iconName: resolveCategoryIconName(c.id, c.iconName),
+        })),
+      } as StaffCatalogData;
     }
   } catch (err) {
     console.warn('[loadCachedCatalog] Parse error:', err);
@@ -476,7 +482,7 @@ export async function fetchCatalogFromSupabase(): Promise<{
     const categories: MenuCategory[] = (dbCategories || []).map((c: any) => ({
       id: c.id as CategoryId,
       label: c.label,
-      iconName: c.icon_name || 'IceCream',
+      iconName: resolveCategoryIconName(c.id, c.icon_name),
       description: '',
     }));
 
@@ -534,19 +540,11 @@ export function filterStaffCategoryItems(
  * - Sells smoothly offline when disconnected.
  */
 export function useStaffMenuCatalog() {
-  const [categories, setCategories] = useState<MenuCategory[]>(() => {
-    const cached = loadCachedCatalog();
-    return cached?.categories ? cached.categories : MENU_CATEGORIES;
-  });
-
-  const [items, setItems] = useState<MenuItem[]>(() => {
-    const cached = loadCachedCatalog();
-    return cached?.items ? cached.items : ALL_MENU_ITEMS;
-  });
-
-  const [catalogSource, setCatalogSource] = useState<CatalogSource>(() =>
-    loadCachedCatalog()?.items ? 'cache' : 'mock'
-  );
+  // Initialize deterministically from shared defaults so SSR HTML and the
+  // initial client hydration pass always match (never read localStorage during render).
+  const [categories, setCategories] = useState<MenuCategory[]>(MENU_CATEGORIES);
+  const [items, setItems] = useState<MenuItem[]>(ALL_MENU_ITEMS);
+  const [catalogSource, setCatalogSource] = useState<CatalogSource>('mock');
   const [isLoading, setIsLoading] = useState(false);
   const [isOnline, setIsOnline] = useState(true);
 
@@ -573,6 +571,18 @@ export function useStaffMenuCatalog() {
   // Online / offline listeners & Initial load
   useEffect(() => {
     if (typeof window === 'undefined') return;
+
+    // Hydrate cached catalog after mount (post-hydration) for instant offline fallback
+    const cached = loadCachedCatalog();
+    if (cached) {
+      if (cached.categories && cached.categories.length > 0) {
+        setCategories(cached.categories);
+      }
+      if (cached.items && cached.items.length > 0) {
+        setItems(cached.items);
+        setCatalogSource('cache');
+      }
+    }
 
     setIsOnline(navigator.onLine);
 

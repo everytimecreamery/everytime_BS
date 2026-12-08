@@ -160,18 +160,18 @@ export function OwnerOrderEditModal({
       aria-label={`Order Audit & Tender Correction ${tokenLabel}`}
       className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/60 backdrop-blur-2xs animate-in fade-in duration-150"
     >
-      <div className="bg-white rounded-2xl border border-[#E8E3C3] w-full max-w-lg shadow-2xl flex flex-col overflow-hidden animate-in zoom-in-95 duration-150">
+      <div className="bg-card rounded-2xl border border-border w-full max-w-lg shadow-2xl flex flex-col overflow-hidden animate-in zoom-in-95 duration-150">
         {/* Header */}
-        <div className="px-5 py-4 border-b border-[#E8E3C3] bg-[#FAF8E8]/80 flex items-center justify-between shrink-0">
+        <div className="px-5 py-4 border-b border-border bg-elevated/80 flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-[#C43C1E] text-white flex items-center justify-center shadow-xs">
+            <div className="w-8 h-8 rounded-lg bg-primary text-primary-foreground flex items-center justify-center shadow-xs">
               <Pencil className="w-4 h-4" />
             </div>
             <div>
-              <h2 className="text-base font-black text-[#222222] tracking-tight">
+              <h2 className="text-base font-black text-foreground tracking-tight">
                 Order {tokenLabel} — Audit & Tender Correction
               </h2>
-              <p className="text-xs text-[#777777]">
+              <p className="text-xs text-muted-foreground">
                 ID: {order.id.slice(0, 8)}... • {new Date(order.client_completed_at).toLocaleString('en-IN')}
               </p>
             </div>
@@ -181,7 +181,7 @@ export function OwnerOrderEditModal({
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="w-8 h-8 rounded-lg flex items-center justify-center text-[#777777] hover:text-[#222222] hover:bg-zinc-100 transition-colors cursor-pointer"
+            className="w-8 h-8 rounded-lg flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted transition-colors cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
@@ -189,21 +189,21 @@ export function OwnerOrderEditModal({
 
         <div className="p-5 space-y-4 overflow-y-auto max-h-[75vh]">
           {errorMessage && (
-            <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 shrink-0 text-red-600" />
+            <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/45 border border-red-200 dark:border-red-800/60 text-red-700 dark:text-red-200 text-xs flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 text-red-600 dark:text-red-400" />
               <span>{errorMessage}</span>
             </div>
           )}
 
           {/* Items Preview */}
           {order.order_items && order.order_items.length > 0 && (
-            <div className="p-3 rounded-xl bg-[#FAF8E8]/50 border border-[#E8E3C3]">
-              <div className="text-[11px] font-bold text-[#777777] uppercase tracking-wider mb-1.5">
+            <div className="p-3 rounded-xl bg-elevated/60 border border-border">
+              <div className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider mb-1.5">
                 Order Items ({order.order_items.length})
               </div>
               <div className="space-y-1 text-xs">
                 {order.order_items.map((it: any) => (
-                  <div key={it.id || it.product_name} className="flex justify-between text-[#222222]">
+                  <div key={it.id || it.product_name} className="flex justify-between text-foreground">
                     <span>
                       {it.quantity}x {it.product_name} {it.variant_label ? `(${it.variant_label})` : ''}
                     </span>
@@ -215,47 +215,47 @@ export function OwnerOrderEditModal({
           )}
 
           {/* Immutable Financial Breakdown */}
-          <div className="p-3 rounded-xl bg-zinc-50 border border-zinc-200 space-y-1.5 text-xs">
-            <div className="flex items-center justify-between text-[11px] font-bold text-emerald-800 pb-1 border-b border-zinc-200">
+          <div className="p-3 rounded-xl bg-subtle border border-border space-y-1.5 text-xs">
+            <div className="flex items-center justify-between text-[11px] font-bold text-emerald-800 dark:text-emerald-300 pb-1 border-b border-border">
               <span className="flex items-center gap-1">
-                <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                 <span>Status: {order.status}</span>
               </span>
-              <span className="text-[10px] uppercase tracking-wider text-[#777777]">
+              <span className="text-[10px] uppercase tracking-wider text-muted-foreground">
                 {isCompleted ? 'Totals Locked' : isClosed ? 'Closed' : 'Unpaid Draft'}
               </span>
             </div>
-            <div className="flex justify-between text-[#777777]">
+            <div className="flex justify-between text-muted-foreground">
               <span>Subtotal:</span>
-              <span className="tabular-nums font-semibold">{formatPaise(order.subtotal_paise || 0)}</span>
+              <span className="tabular-nums font-semibold text-foreground">{formatPaise(order.subtotal_paise || 0)}</span>
             </div>
-            <div className="flex justify-between text-amber-700">
+            <div className="flex justify-between text-amber-700 dark:text-amber-300">
               <span>Discount:</span>
               <span className="tabular-nums font-semibold">-{formatPaise(order.discount_paise || 0)}</span>
             </div>
-            <div className="flex justify-between text-[#777777]">
+            <div className="flex justify-between text-muted-foreground">
               <span>GST Tax (5%):</span>
-              <span className="tabular-nums font-semibold">+{formatPaise(order.tax_paise || 0)}</span>
+              <span className="tabular-nums font-semibold text-foreground">+{formatPaise(order.tax_paise || 0)}</span>
             </div>
-            <div className="pt-1.5 border-t border-zinc-200 flex justify-between font-black text-sm text-[#222222]">
+            <div className="pt-1.5 border-t border-border flex justify-between font-black text-sm text-foreground">
               <span>Recorded Order Total:</span>
-              <span className="text-[#C43C1E] tabular-nums">{formatPaise(order.total_paise || 0)}</span>
+              <span className="text-brand tabular-nums">{formatPaise(order.total_paise || 0)}</span>
             </div>
           </div>
 
           {/* Controlled Payment Method Correction (for orders with recorded payments) */}
           {paymentsList.length > 0 && (
-            <form onSubmit={handleCorrectPayment} className="space-y-3 pt-1 border-t border-[#E8E3C3]">
-              <div className="text-xs font-bold text-[#222222]">
+            <form onSubmit={handleCorrectPayment} className="space-y-3 pt-1 border-t border-border">
+              <div className="text-xs font-bold text-foreground">
                 Controlled Payment Method Correction
               </div>
-              <p className="text-[11px] text-[#777777] leading-relaxed">
+              <p className="text-[11px] text-muted-foreground leading-relaxed">
                 Payment amount ({formatPaise(selectedPayment?.amount_paise || 0)}) and order association remain immutable. Every tender change is permanently logged.
               </p>
 
               {paymentsList.length > 1 && (
                 <div className="space-y-1">
-                  <label className="block text-[11px] font-bold text-[#777777] uppercase">
+                  <label className="block text-[11px] font-bold text-muted-foreground uppercase">
                     Select Payment Record ({paymentsList.length} tenders)
                   </label>
                   <div className="grid grid-cols-1 gap-1.5">
@@ -266,8 +266,8 @@ export function OwnerOrderEditModal({
                         onClick={() => handleSelectPayment(p)}
                         className={`p-2 rounded-xl border text-xs flex items-center justify-between cursor-pointer ${
                           selectedPayment?.id === p.id
-                            ? 'border-[#C43C1E] bg-[#FAF8E8] font-bold text-[#222222]'
-                            : 'border-[#E8E3C3] bg-white text-[#777777]'
+                            ? 'border-primary bg-elevated font-bold text-foreground'
+                            : 'border-border bg-card text-muted-foreground'
                         }`}
                       >
                         <span className="uppercase">{p.method}</span>
@@ -279,7 +279,7 @@ export function OwnerOrderEditModal({
               )}
 
               <div>
-                <label className="block text-xs font-bold text-[#222222] mb-1">
+                <label className="block text-xs font-bold text-foreground mb-1">
                   Corrected Payment Tender
                 </label>
                 <div className="grid grid-cols-3 gap-2">
@@ -290,8 +290,8 @@ export function OwnerOrderEditModal({
                       onClick={() => setPaymentMethod(m)}
                       className={`py-2 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-all ${
                         paymentMethod === m
-                          ? 'border-[#C43C1E] bg-[#FAF8E8] text-[#C43C1E]'
-                          : 'border-[#E8E3C3] bg-white text-[#777777] hover:bg-[#FAF8E8]/50'
+                          ? 'border-primary bg-elevated text-brand'
+                          : 'border-border bg-card text-muted-foreground hover:bg-elevated/50'
                       }`}
                     >
                       {m === 'cash' && <Banknote className="w-3.5 h-3.5" />}
@@ -304,8 +304,8 @@ export function OwnerOrderEditModal({
               </div>
 
               <div>
-                <label htmlFor="payment-correction-reason" className="block text-xs font-bold text-[#222222] mb-1">
-                  Mandatory Correction Reason <span className="text-red-600">*</span>
+                <label htmlFor="payment-correction-reason" className="block text-xs font-bold text-foreground mb-1">
+                  Mandatory Correction Reason <span className="text-red-600 dark:text-red-400">*</span>
                 </label>
                 <input
                   id="payment-correction-reason"
@@ -314,7 +314,7 @@ export function OwnerOrderEditModal({
                   placeholder="e.g. Customer paid via UPI QR; cashier tapped Cash"
                   value={correctionReason}
                   onChange={(e) => setCorrectionReason(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-[#E8E3C3] bg-white text-xs text-[#222222] focus:outline-none focus:ring-2 focus:ring-[#C43C1E]/30"
+                  className="w-full px-3 py-2 rounded-xl border border-border bg-elevated text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/30"
                 />
               </div>
 
@@ -323,14 +323,14 @@ export function OwnerOrderEditModal({
                   type="button"
                   onClick={onClose}
                   disabled={isSubmitting}
-                  className="px-4 py-2 rounded-xl border border-[#E8E3C3] bg-white hover:bg-[#FAF8E8] text-xs font-bold text-[#777777] hover:text-[#222222] transition-colors cursor-pointer"
+                  className="px-4 py-2 rounded-xl border border-border bg-card hover:bg-elevated text-xs font-bold text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
                 >
                   Close
                 </button>
                 <button
                   type="submit"
                   disabled={isSubmitting || !methodChanged || !correctionReason.trim()}
-                  className="px-5 py-2 rounded-xl bg-[#C43C1E] hover:bg-[#AB3419] text-white text-xs font-bold transition-all shadow-xs disabled:opacity-50 cursor-pointer"
+                  className="px-5 py-2 rounded-xl bg-primary hover:bg-primary-hover text-primary-foreground text-xs font-bold transition-all shadow-xs disabled:opacity-50 cursor-pointer"
                 >
                   {isSubmitting ? 'Recording Correction...' : 'Record Payment Correction'}
                 </button>
@@ -340,8 +340,8 @@ export function OwnerOrderEditModal({
 
           {/* Unpaid Draft Order Cancellation (only when PROCESSING with 0 payments) */}
           {isUnpaidDraft && (
-            <form onSubmit={handleCancelUnpaidDraft} className="space-y-3 pt-1 border-t border-[#E8E3C3]">
-              <div className="text-xs font-bold text-[#222222]">
+            <form onSubmit={handleCancelUnpaidDraft} className="space-y-3 pt-1 border-t border-border">
+              <div className="text-xs font-bold text-foreground">
                 Cancel / Void Unpaid Draft Order
               </div>
               <div className="grid grid-cols-2 gap-2">
@@ -352,8 +352,8 @@ export function OwnerOrderEditModal({
                     onClick={() => setDraftCancelStatus(st)}
                     className={`py-2 px-3 rounded-xl border text-xs font-bold cursor-pointer ${
                       draftCancelStatus === st
-                        ? 'border-[#C43C1E] bg-[#FAF8E8] text-[#C43C1E]'
-                        : 'border-[#E8E3C3] bg-white text-[#777777]'
+                        ? 'border-primary bg-elevated text-brand'
+                        : 'border-border bg-card text-muted-foreground'
                     }`}
                   >
                     {st}
@@ -361,8 +361,8 @@ export function OwnerOrderEditModal({
                 ))}
               </div>
               <div>
-                <label htmlFor="draft-cancel-reason" className="block text-xs font-bold text-[#222222] mb-1">
-                  Mandatory Reason <span className="text-red-600">*</span>
+                <label htmlFor="draft-cancel-reason" className="block text-xs font-bold text-foreground mb-1">
+                  Mandatory Reason <span className="text-red-600 dark:text-red-400">*</span>
                 </label>
                 <input
                   id="draft-cancel-reason"
@@ -371,7 +371,7 @@ export function OwnerOrderEditModal({
                   placeholder="e.g. Customer cancelled unpaid order"
                   value={cancelReason}
                   onChange={(e) => setCancelReason(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-[#E8E3C3] bg-white text-xs text-[#222222] focus:outline-none focus:ring-2 focus:ring-[#C43C1E]/30"
+                  className="w-full px-3 py-2 rounded-xl border border-border bg-elevated text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/30"
                 />
               </div>
               <div className="pt-1 flex items-center justify-end gap-2.5">
@@ -379,14 +379,14 @@ export function OwnerOrderEditModal({
                   type="button"
                   onClick={onClose}
                   disabled={isSubmitting}
-                  className="px-4 py-2 rounded-xl border border-[#E8E3C3] bg-white hover:bg-[#FAF8E8] text-xs font-bold text-[#777777] cursor-pointer"
+                  className="px-4 py-2 rounded-xl border border-border bg-card hover:bg-elevated text-xs font-bold text-muted-foreground hover:text-foreground cursor-pointer"
                 >
                   Close
                 </button>
                 <button
                   type="submit"
                   disabled={isSubmitting || !cancelReason.trim()}
-                  className="px-5 py-2 rounded-xl bg-[#C43C1E] hover:bg-[#AB3419] text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
+                  className="px-5 py-2 rounded-xl bg-primary hover:bg-primary-hover text-primary-foreground text-xs font-bold disabled:opacity-50 cursor-pointer"
                 >
                   {isSubmitting ? 'Updating...' : `Mark ${draftCancelStatus}`}
                 </button>
@@ -396,23 +396,23 @@ export function OwnerOrderEditModal({
 
           {/* Append-Only Payment Correction Audit History */}
           {correctionHistory.length > 0 && (
-            <div className="pt-2 border-t border-[#E8E3C3] space-y-2">
-              <div className="flex items-center gap-1.5 text-xs font-bold text-[#222222]">
-                <History className="w-3.5 h-3.5 text-[#C43C1E]" />
+            <div className="pt-2 border-t border-border space-y-2">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-foreground">
+                <History className="w-3.5 h-3.5 text-brand" />
                 <span>Payment Method Correction Audit Trail ({correctionHistory.length})</span>
               </div>
               <div className="space-y-1.5 max-h-40 overflow-y-auto">
                 {correctionHistory.map((ev) => (
-                  <div key={ev.id} className="p-2.5 rounded-xl bg-[#FAF8E8]/70 border border-[#E8E3C3] text-[11px] space-y-0.5">
-                    <div className="flex items-center justify-between font-bold text-[#222222]">
+                  <div key={ev.id} className="p-2.5 rounded-xl bg-elevated/80 border border-border text-[11px] space-y-0.5">
+                    <div className="flex items-center justify-between font-bold text-foreground">
                       <span className="uppercase">
                         {ev.previous_method} → {ev.new_method} ({formatPaise(ev.amount_paise)})
                       </span>
-                      <span className="text-[10px] text-[#777777] font-normal">
+                      <span className="text-[10px] text-muted-foreground font-normal">
                         {new Date(ev.created_at).toLocaleString('en-IN')}
                       </span>
                     </div>
-                    <div className="text-[#555555]">Reason: {ev.reason}</div>
+                    <div className="text-muted-foreground">Reason: {ev.reason}</div>
                   </div>
                 ))}
               </div>
@@ -424,7 +424,7 @@ export function OwnerOrderEditModal({
               <button
                 type="button"
                 onClick={onClose}
-                className="px-4 py-2 rounded-xl border border-[#E8E3C3] bg-white hover:bg-[#FAF8E8] text-xs font-bold text-[#777777] cursor-pointer"
+                className="px-4 py-2 rounded-xl border border-border bg-card hover:bg-elevated text-xs font-bold text-muted-foreground hover:text-foreground cursor-pointer"
               >
                 Close
               </button>

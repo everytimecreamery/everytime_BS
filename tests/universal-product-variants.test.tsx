@@ -46,7 +46,14 @@ vi.mock('@/lib/supabase/orders', async () => {
   );
   return {
     ...actual,
+    prepareLiveCheckout: vi.fn(async () => ({
+      success: true,
+      token: 'test-live-checkout-token',
+      payloadHash: 'test-payload-hash',
+      expiresAt: new Date(Date.now() + 120_000).toISOString(),
+    })),
     pushOrderToDatabase: (...args: any[]) => mockPushOrderToDatabase(...args),
+    syncOfflineOrderToDatabase: (...args: unknown[]) => mockPushOrderToDatabase(...args),
     fetchOrdersFromDatabaseWithStatus: (...args: any[]) =>
       mockFetchOrdersFromDatabaseWithStatus(...args),
   };

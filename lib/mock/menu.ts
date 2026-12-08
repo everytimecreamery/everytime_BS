@@ -6,6 +6,8 @@
  * All prices are strictly stored as integer paise (1 INR = 100 paise).
  */
 
+import { DEFAULT_CATEGORY_ICON_BY_ID } from '@/lib/supabase/menu-shared';
+
 export type CategoryId =
   | 'frequent'
   | 'extra'
@@ -75,49 +77,49 @@ export const MENU_CATEGORIES: MenuCategory[] = [
   {
     id: 'frequent',
     label: 'Frequent',
-    iconName: 'Flame',
+    iconName: DEFAULT_CATEGORY_ICON_BY_ID.frequent,
     description: 'Popular everyday items for fast one-tap ordering',
   },
   {
     id: 'extra',
     label: 'Extra',
-    iconName: 'Layers',
+    iconName: DEFAULT_CATEGORY_ICON_BY_ID.extra,
     description: 'Toppings, cones, and beverages',
   },
   {
     id: 'gelato',
     label: 'Gelato',
-    iconName: 'IceCream',
+    iconName: DEFAULT_CATEGORY_ICON_BY_ID.gelato,
     description: 'Artisan handcrafted Italian gelato (85ml cup)',
   },
   {
     id: 'sundaes',
     label: 'Sundaes',
-    iconName: 'Cherry',
+    iconName: DEFAULT_CATEGORY_ICON_BY_ID.sundaes,
     description: 'Signature loaded dessert sundaes',
   },
   {
     id: 'waffle',
     label: 'Waffle',
-    iconName: 'UtensilsCrossed',
+    iconName: DEFAULT_CATEGORY_ICON_BY_ID.waffle,
     description: 'Fresh warm waffles with optional scoop pairing',
   },
   {
     id: 'thickshakes',
     label: 'Thickshakes',
-    iconName: 'CupSoda',
+    iconName: DEFAULT_CATEGORY_ICON_BY_ID.thickshakes,
     description: 'Signature creamy thickshakes and exclusive sips',
   },
   {
     id: 'tubs',
     label: 'Takeaway Tubs',
-    iconName: 'Package',
+    iconName: DEFAULT_CATEGORY_ICON_BY_ID.tubs,
     description: 'Insulated takeaway packs (250ml and 500ml)',
   },
   {
     id: 'hot_chocolate',
     label: 'Hot Chocolate',
-    iconName: 'Coffee',
+    iconName: DEFAULT_CATEGORY_ICON_BY_ID.hot_chocolate,
     description: 'Rich artisanal hot chocolate',
   },
 ];
@@ -459,21 +461,38 @@ export const THICKSHAKE_ITEMS: MenuItem[] = [
 ];
 
 /**
- * Hot Chocolate Category Item:
- * NOTE: The business owner must confirm the exact meaning of Option 1 (₹79)
- * and Option 2 (₹149) (e.g., sizes, single/double shot, preparation style).
- * For now, they are cleanly presented as Option 1 and Option 2 without invented size names.
+ * Hot Chocolate Category Items (offline fallback catalog — Option B confirmed):
+ * Both existing Supabase products are preserved as distinct items with their
+ * canonical product IDs and names, each configured with:
+ * - Small: ₹79 (7900 paise)
+ * - Large: ₹149 (14900 paise)
  */
 export const HOT_CHOCOLATE_ITEMS: MenuItem[] = [
   {
-    id: 'hot-chocolate-item',
-    name: 'Hot Chocolate',
+    id: 'hot-choc-classic',
+    name: 'Classic Thick Hot Chocolate',
     categoryId: 'hot_chocolate',
-    basePricePaise: 7900, // ₹79 base
+    basePricePaise: 7900, // ₹79 starting price (Small)
     interactionType: 'hot_chocolate_options',
+    isAvailable: true,
+    isArchived: false,
     variants: [
-      { id: 'option-1', label: 'Option 1', pricePaise: 7900 }, // ₹79
-      { id: 'option-2', label: 'Option 2', pricePaise: 14900 }, // ₹149
+      { id: 'hot-choc-classic-small', label: 'Small', pricePaise: 7900 }, // ₹79
+      { id: 'hot-choc-classic-large', label: 'Large', pricePaise: 14900 }, // ₹149
+    ],
+  },
+  {
+    id: 'hot-choc-hazelnut',
+    name: 'Hazelnut Hot Chocolate',
+    categoryId: 'hot_chocolate',
+    basePricePaise: 7900, // ₹79 starting price (Small)
+    interactionType: 'hot_chocolate_options',
+    isPremium: true,
+    isAvailable: true,
+    isArchived: false,
+    variants: [
+      { id: 'hot-choc-hazelnut-small', label: 'Small', pricePaise: 7900 }, // ₹79
+      { id: 'hot-choc-hazelnut-large', label: 'Large', pricePaise: 14900 }, // ₹149
     ],
   },
 ];

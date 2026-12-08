@@ -4,6 +4,10 @@ import {
   STAFF_SESSION_COOKIE_NAME,
   getStaffSessionCookieOptions,
 } from '@/lib/auth/staff-session';
+import {
+  clearBillingActivationWarningCookie,
+  setBillingActivationWarningCookie,
+} from '@/lib/billing/auto-activate';
 
 export async function POST(request: NextRequest) {
   let body: { employeeCode?: unknown; pin?: unknown } = {};
@@ -53,6 +57,10 @@ export async function POST(request: NextRequest) {
 
   const response = NextResponse.json({
     success: true,
+    billingActivation: result.billingActivation,
+    ...(result.billingActivation.warning
+      ? { billingWarning: result.billingActivation.warning }
+      : {}),
     staff: {
       id: result.session.staffMemberId,
       fullName: result.session.fullName,
@@ -68,6 +76,15 @@ export async function POST(request: NextRequest) {
     result.rawToken,
     getStaffSessionCookieOptions()
   );
+
+  if (result.billingActivation.activated) {
+    clearBillingActivationWarningCookie(response.cookies, request.cookies);
+  } else if (result.billingActivation.warning) {
+    setBillingActivationWarningCookie(
+      response.cookies,
+      result.billingActivation.warning
+    );
+  }
 
   return response;
 }

@@ -14,10 +14,14 @@ interface OwnerPortalClientProps {
   profile?: {
     full_name?: string;
     role?: string;
+    store_id?: string | null;
   } | null;
 }
 
-export function OwnerPortalClient({ user, profile }: OwnerPortalClientProps) {
+export function OwnerPortalClient({
+  user,
+  profile,
+}: OwnerPortalClientProps) {
   const [currentSection, setCurrentSection] = useState<string>('dashboard');
 
   const activeItem =
@@ -40,8 +44,11 @@ export function OwnerPortalClient({ user, profile }: OwnerPortalClientProps) {
           description={activeItem.description}
         />
 
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
-          <OwnerSectionView sectionId={currentSection} />
+        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto space-y-4">
+          <OwnerSectionView
+            sectionId={currentSection}
+            storeId={profile?.store_id ?? null}
+          />
         </main>
       </div>
     </div>

@@ -22,12 +22,12 @@ export function ProductGrid({
 }: ProductGridProps) {
   if (items.length === 0) {
     return (
-      <div className="flex-1 flex flex-col items-center justify-center p-8 bg-white/70 border border-dashed border-[#E8E3C3] rounded-2xl text-center min-h-[300px]">
-        <div className="w-12 h-12 rounded-full bg-[#FAF8E8] border border-[#E8E3C3] flex items-center justify-center text-[#777777] mb-3">
-          <SearchX className="w-6 h-6 text-[#C43C1E]" />
+      <div className="flex-1 flex flex-col items-center justify-center p-8 bg-card/70 border border-dashed border-border rounded-2xl text-center min-h-[300px]">
+        <div className="w-12 h-12 rounded-full bg-elevated border border-border flex items-center justify-center text-muted-foreground mb-3">
+          <SearchX className="w-6 h-6 text-brand" />
         </div>
-        <h4 className="text-base font-bold text-[#222222]">No Menu Products Found</h4>
-        <p className="text-xs text-[#777777] mt-1.5 max-w-xs leading-relaxed">
+        <h4 className="text-base font-bold text-foreground">No Menu Products Found</h4>
+        <p className="text-xs text-muted-foreground mt-1.5 max-w-xs leading-relaxed">
           {searchQuery
             ? `No products match "${searchQuery}". Check the spelling or search another flavor.`
             : 'No products are currently available in this category.'}
@@ -37,7 +37,7 @@ export function ProductGrid({
           <button
             type="button"
             onClick={onClearSearch}
-            className="mt-4 px-4 py-2 rounded-xl bg-[#FAF8E8] border border-[#E8E3C3] text-xs font-bold text-[#C43C1E] hover:bg-[#C43C1E] hover:text-white transition-colors cursor-pointer"
+            className="mt-4 px-4 py-2 rounded-xl bg-elevated border border-border text-xs font-bold text-brand hover:bg-primary hover:text-white transition-colors cursor-pointer"
           >
             Clear Search
           </button>

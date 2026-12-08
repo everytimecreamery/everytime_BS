@@ -3,11 +3,17 @@ import { calculateTaxSplitPaise } from '@/lib/pos/calculations';
 import { PosOrder } from '@/lib/pos/order';
 
 const mockSubmitOrderAction = vi.fn();
+const mockGetStaffOrdersAction = vi.fn();
 vi.mock('@/app/actions/orders', () => ({
   submitOrderAction: (...args: any[]) => mockSubmitOrderAction(...args),
+  getStaffOrdersAction: (...args: any[]) => mockGetStaffOrdersAction(...args),
 }));
 
-import { pushOrderToDatabase } from '@/lib/supabase/orders';
+import {
+  pushOrderToDatabase,
+  classifySyncError,
+  fetchOrdersFromDatabaseWithStatus,
+} from '@/lib/supabase/orders';
 
 describe('Supabase Order Direct Push & Tax Invariant Tests', () => {
   describe('1. Tax Split Invariant: CGST + SGST === tax_paise', () => {
@@ -172,6 +178,51 @@ describe('Supabase Order Direct Push & Tax Invariant Tests', () => {
       const res = await pushOrderToDatabase({ id: 'bad-id', items: [] } as any, 'CASH');
       expect(res.success).toBe(false);
       expect(res.error).toMatch(/Price manipulation rejected/i);
+    });
+
+    it('classifies PostgreSQL UUID syntax errors and invalid order ID errors as validation', () => {
+      expect(classifySyncError('invalid input syntax for type uuid: "ord_8_f96hg"')).toBe(
+        'validation'
+      );
+      expect(
+        classifySyncError('Validation error: Invalid order ID format (UUID required).')
+      ).toBe('validation');
+    });
+
+    it('preserves multi-tender split payments and UPI UTR in fetchOrdersFromDatabaseWithStatus', async () => {
+      mockGetStaffOrdersAction.mockResolvedValueOnce({
+        success: true,
+        data: [
+          {
+            id: '22222222-2222-4222-8222-222222222001',
+            token_terminal: 'T1',
+            token_seq: 12,
+            subtotal_paise: 20000,
+            discount_paise: 0,
+            tax_paise: 1000,
+            cgst_paise: 500,
+            sgst_paise: 500,
+            total_paise: 21000,
+            discount_type: 'NONE',
+            client_completed_at: '2026-12-04T12:00:00.000Z',
+            server_received_at: '2026-12-04T12:00:01.000Z',
+            business_date: '2026-12-04',
+            order_items: [],
+            payments: [
+              { method: 'cash', amount_paise: 10000, upi_utr: null },
+              { method: 'upi', amount_paise: 11000, upi_utr: '412399887766' },
+            ],
+          },
+        ],
+      });
+
+      const res = await fetchOrdersFromDatabaseWithStatus();
+      expect(res.orders).toHaveLength(1);
+      expect(res.orders[0].payments).toEqual([
+        { method: 'cash', amountPaise: 10000, upiUtr: null },
+        { method: 'upi', amountPaise: 11000, upiUtr: '412399887766' },
+      ]);
+      expect(res.orders[0].upiUtr).toBe('412399887766');
     });
   });
 });

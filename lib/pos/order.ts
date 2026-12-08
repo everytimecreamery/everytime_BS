@@ -39,6 +39,7 @@ export type PaymentStatus = 'UNPAID' | 'PAID';
 
 export type OrderSyncStatus =
   | 'LOCAL_ONLY'
+  | 'LEGACY_LOCAL_ONLY'
   | 'PENDING_SYNC'
   | 'SYNCED'
   | 'SYNC_FAILED'
@@ -51,6 +52,7 @@ export type OrderSyncErrorKind =
   | 'validation'
   | 'delayed_review'
   | 'rejected'
+  | 'legacy_incompatible'
   | 'unknown';
 
 export interface OriginalPaymentInfo {
@@ -84,6 +86,12 @@ export interface PosOrder {
   paymentMethod: PaymentMethod | null;
   tenderedPaise?: number;
   changePaise?: number;
+  upiUtr?: string | null;
+  payments?: Array<{
+    method: 'cash' | 'upi' | 'card';
+    amountPaise: number;
+    upiUtr?: string | null;
+  }>;
 
   createdAt: string;
   updatedAt: string;
@@ -98,6 +106,10 @@ export interface PosOrder {
 
   // Cloud Synchronization Tracking
   syncStatus?: OrderSyncStatus;
+  lifecycleState?: string;
+  syncRetryCount?: number;
+  nextRetryAt?: string | null;
+  requiresCashierSwitch?: boolean;
   syncError?: string | null;
   syncErrorKind?: OrderSyncErrorKind;
   syncRequiresAuth?: boolean;
@@ -176,7 +188,7 @@ export function getNextToken(): { tokenNumber: number; tokenDisplay: string } {
 /**
  * Generates a unique client-generated UUID suitable for idempotent database upserts.
  */
-export function generateUniqueOrderId(): string {
+function generateUniqueOrderId(): string {
   return generateUUID();
 }
 
@@ -220,7 +232,7 @@ export function recalculateOrderTotals(
 /**
  * Creates a brand new empty working order in PROCESSING status.
  * Draft tickets intentionally do NOT carry a businessDate; business date is
- * resolved strictly at actual payment completion time (Asia/Kolkata 4 AM cutoff).
+ * resolved strictly at actual payment completion time (Midnight Asia/Kolkata rollover).
  */
 export function createNewPosOrder(customToken?: string, timestamp?: string): PosOrder {
   const token = customToken ?? getNextToken().tokenDisplay;
@@ -446,7 +458,7 @@ export function purgeExpiredCompletedOrders(
 /**
  * Reopens an order back to PROCESSING status if needed.
  */
-export function transitionOrderToProcessing(order: PosOrder): PosOrder {
+function transitionOrderToProcessing(order: PosOrder): PosOrder {
   if (order.status === 'COMPLETED') {
     return order;
   }
@@ -462,14 +474,22 @@ export function transitionOrderToProcessing(order: PosOrder): PosOrder {
  * Completes payment for an order and transitions it to COMPLETED.
  * Requires order to have items and not be already completed.
  * Business date is always computed at actual payment completion time using
- * Asia/Kolkata timezone and the 4 AM business-day cutoff (never from stale draft state).
+ * Asia/Kolkata midnight (00:00 IST) rollover (never from stale draft state).
  */
 export function completeOrderPayment(
   order: PosOrder,
   method: PaymentMethod,
   tenderedPaise?: number,
   changePaise?: number,
-  completedAtOverride?: Date | string
+  completedAtOverride?: Date | string,
+  paymentMeta?: {
+    upiUtr?: string | null;
+    payments?: Array<{
+      method: 'cash' | 'upi' | 'card';
+      amountPaise: number;
+      upiUtr?: string | null;
+    }>;
+  }
 ): PosOrder {
   if (order.items.length === 0) {
     throw new Error('Cannot complete payment for an empty order');
@@ -486,7 +506,18 @@ export function completeOrderPayment(
   let validatedTenderedPaise: number | undefined = undefined;
   let validatedChangePaise: number | undefined = undefined;
 
-  if (method === 'CASH') {
+  const hasExplicitPayments =
+    Array.isArray(paymentMeta?.payments) && paymentMeta.payments.length > 0;
+  const requiredCashPaise = hasExplicitPayments
+    ? paymentMeta!.payments!
+        .filter((p) => String(p.method).toLowerCase() === 'cash')
+        .reduce((sum, p) => sum + p.amountPaise, 0)
+    : method === 'CASH'
+      ? order.totalPaise
+      : 0;
+  const hasCashTender = requiredCashPaise > 0;
+
+  if (hasCashTender) {
     if (tenderedPaise !== undefined) {
       if (
         typeof tenderedPaise !== 'number' ||
@@ -495,13 +526,13 @@ export function completeOrderPayment(
       ) {
         throw new Error('Cash tendered amount must be a valid non-negative integer in paise.');
       }
-      if (tenderedPaise < order.totalPaise) {
+      if (tenderedPaise < requiredCashPaise) {
         throw new Error(
-          `Insufficient cash tendered: received ${tenderedPaise} paise for payable total ${order.totalPaise} paise.`
+          `Insufficient cash tendered: received ${tenderedPaise} paise for payable total ${requiredCashPaise} paise.`
         );
       }
       validatedTenderedPaise = tenderedPaise;
-      validatedChangePaise = calculateCashChangePaise(tenderedPaise, order.totalPaise);
+      validatedChangePaise = calculateCashChangePaise(tenderedPaise, requiredCashPaise);
     } else if (changePaise !== undefined) {
       validatedChangePaise = changePaise;
     }
@@ -525,8 +556,10 @@ export function completeOrderPayment(
     status: 'COMPLETED',
     paymentStatus: 'PAID',
     paymentMethod: method,
-    tenderedPaise: method === 'CASH' ? validatedTenderedPaise : undefined,
-    changePaise: method === 'CASH' ? validatedChangePaise : undefined,
+    tenderedPaise: hasCashTender ? validatedTenderedPaise : undefined,
+    changePaise: hasCashTender ? validatedChangePaise : undefined,
+    ...(paymentMeta?.upiUtr !== undefined ? { upiUtr: paymentMeta.upiUtr } : {}),
+    ...(paymentMeta?.payments ? { payments: paymentMeta.payments } : {}),
     completedAt: now,
     updatedAt: now,
     cgstPaise,
@@ -535,8 +568,8 @@ export function completeOrderPayment(
     originalPayment: {
       totalPaise: order.totalPaise,
       method,
-      tenderedPaise: method === 'CASH' ? validatedTenderedPaise : undefined,
-      changePaise: method === 'CASH' ? validatedChangePaise : undefined,
+      tenderedPaise: hasCashTender ? validatedTenderedPaise : undefined,
+      changePaise: hasCashTender ? validatedChangePaise : undefined,
       paidAt: now,
     },
   };

@@ -28,6 +28,7 @@ const mockSignOut = vi.fn();
 const mockProfileSelect = vi.fn();
 const mockProfileEq = vi.fn();
 const mockProfileMaybeSingle = vi.fn();
+const mockRpc = vi.fn();
 
 const mockServerSupabase = {
   auth: {
@@ -35,6 +36,7 @@ const mockServerSupabase = {
     signInWithPassword: mockSignInWithPassword,
     signOut: mockSignOut,
   },
+  rpc: mockRpc,
   from: vi.fn((table: string) => {
     if (table === 'profiles') {
       return {
@@ -77,6 +79,18 @@ vi.mock('@supabase/ssr', () => ({
 describe('Phase 1: Owner Authentication Suite', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockRpc.mockResolvedValue({
+      data: {
+        success: true,
+        created: true,
+        reused: false,
+        session_id: '55555555-5555-5555-5555-555555555501',
+        terminal_id: '00000000-0000-0000-0000-000000000002',
+        store_id: '00000000-0000-0000-0000-000000000001',
+        status: 'ACTIVE',
+      },
+      error: null,
+    });
   });
 
   describe('1. Input Validation & Invalid Email Handling', () => {
@@ -173,8 +187,8 @@ describe('Phase 1: Owner Authentication Suite', () => {
     });
   });
 
-  describe('5. Valid Owner Authentication', () => {
-    it('successfully authenticates owner user with owner role', async () => {
+  describe('5. Valid Owner Authentication (No Automatic Billing Activation)', () => {
+    it('successfully authenticates owner user with owner role without activating billing', async () => {
       mockSignInWithPassword.mockResolvedValueOnce({
         data: {
           user: { id: 'owner-user-id', email: 'owner@everytimecreamery.com' },
@@ -199,15 +213,73 @@ describe('Phase 1: Owner Authentication Suite', () => {
       const result = await loginOwnerAction(null, formData);
       expect(result.success).toBe(true);
       expect(result.error).toBeUndefined();
+      expect(result.billingActivation).toBeUndefined();
+      expect(result.billingWarning).toBeUndefined();
+      expect(mockRpc).not.toHaveBeenCalled();
       expect(mockSignOut).not.toHaveBeenCalled();
+    });
+
+    it('clears any stale staff billing warning cookie on owner login and never invokes billing activation or stop RPCs', async () => {
+      mockSignInWithPassword.mockResolvedValueOnce({
+        data: { user: null },
+        error: { message: 'Invalid login credentials' },
+      });
+
+      const badForm = new FormData();
+      badForm.append('email', 'owner@everytimecreamery.com');
+      badForm.append('password', 'WrongPass!');
+      const badRes = await loginOwnerAction(null, badForm);
+      expect(badRes.success).toBe(false);
+      expect(mockRpc).not.toHaveBeenCalled();
+
+      mockCookieStore.getAll.mockReturnValue([
+        {
+          name: 'everytime_billing_warning',
+          value: 'Stale staff warning',
+        },
+      ]);
+      mockSignInWithPassword.mockResolvedValueOnce({
+        data: {
+          user: { id: 'owner-user-id', email: 'owner@everytimecreamery.com' },
+        },
+        error: null,
+      });
+      mockProfileMaybeSingle.mockResolvedValueOnce({
+        data: {
+          id: 'owner-user-id',
+          role: 'owner',
+          full_name: 'Store Owner',
+          store_id: '00000000-0000-0000-0000-000000000001',
+        },
+        error: null,
+      });
+
+      try {
+        const okForm = new FormData();
+        okForm.append('email', 'owner@everytimecreamery.com');
+        okForm.append('password', 'OwnerPassword123!');
+        const okRes = await loginOwnerAction(null, okForm);
+        expect(okRes.success).toBe(true);
+        expect(okRes.billingActivation).toBeUndefined();
+        expect(okRes.billingWarning).toBeUndefined();
+        expect(mockRpc).not.toHaveBeenCalled();
+        expect(mockCookieStore.set).toHaveBeenCalledWith(
+          'everytime_billing_warning',
+          '',
+          expect.objectContaining({ maxAge: 0, path: '/' })
+        );
+      } finally {
+        mockCookieStore.getAll.mockReturnValue([]);
+      }
     });
   });
 
   describe('6. Logout Functionality', () => {
-    it('signs out user from Supabase and redirects to /owner/login', async () => {
+    it('signs out user from Supabase, redirects to /owner/login, and never stops billing', async () => {
       await logoutOwnerAction();
       expect(mockSignOut).toHaveBeenCalled();
       expect(mockRedirect).toHaveBeenCalledWith('/owner/login');
+      expect(mockRpc).not.toHaveBeenCalled();
     });
   });
 
@@ -521,6 +593,36 @@ describe('Phase 1: Owner Authentication Suite', () => {
       const profile = await getCurrentProfile();
       expect(profile?.role).toBe('owner');
       expect(profile?.is_active).toBe(true);
+    });
+  });
+
+  describe('7. Owner Logout Cookie Cleanup', () => {
+    it('clears everytime_billing_warning cookie on logoutOwnerAction without stopping billing', async () => {
+      mockCookieStore.getAll.mockReturnValue([
+        {
+          name: 'everytime_billing_warning',
+          value: 'Billing could not auto-activate',
+        },
+      ]);
+      mockSignOut.mockResolvedValueOnce({ error: null });
+
+      try {
+        await logoutOwnerAction();
+      } finally {
+        mockCookieStore.getAll.mockReturnValue([]);
+      }
+
+      expect(mockSignOut).toHaveBeenCalledTimes(1);
+      expect(mockCookieStore.set).toHaveBeenCalledWith(
+        'everytime_billing_warning',
+        '',
+        expect.objectContaining({ maxAge: 0, path: '/' })
+      );
+      expect(mockRpc).not.toHaveBeenCalledWith(
+        'stop_billing_session',
+        expect.anything()
+      );
+      expect(mockRedirect).toHaveBeenCalledWith('/owner/login');
     });
   });
 });

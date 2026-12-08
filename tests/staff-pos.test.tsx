@@ -30,7 +30,14 @@ vi.mock('@/lib/supabase/orders', async () => {
   );
   return {
     ...actual,
+    prepareLiveCheckout: vi.fn(async () => ({
+      success: true,
+      token: 'test-live-checkout-token',
+      payloadHash: 'test-payload-hash',
+      expiresAt: new Date(Date.now() + 120_000).toISOString(),
+    })),
     pushOrderToDatabase: (...args: any[]) => mockPushOrderToDatabase(...args),
+    syncOfflineOrderToDatabase: (...args: unknown[]) => mockPushOrderToDatabase(...args),
     fetchOrdersFromDatabaseWithStatus: vi.fn(async () => ({ orders: [] })),
   };
 });
@@ -532,5 +539,33 @@ import { clearOrderHistory } from '@/lib/pos/orderHistory';
           expect(screen.queryByText('Awaiting Payment')).not.toBeInTheDocument();
           expect(screen.queryByText('None awaiting')).not.toBeInTheDocument();
           expect(screen.queryByText(/Refreshes in 1m/i)).not.toBeInTheDocument();
+        });
+
+        it('16. Staff Portal header does not render Switch Portal / Portals button and keeps Sign Out', () => {
+          render(<StaffPOS />);
+
+          const header = screen.getByRole('banner');
+          expect(within(header).queryByTitle(/Switch Portal/i)).not.toBeInTheDocument();
+          expect(within(header).queryByText(/Portals/i)).not.toBeInTheDocument();
+          expect(
+            within(header).queryByRole('link', { name: /Portals|Switch Portal/i })
+          ).not.toBeInTheDocument();
+          expect(
+            within(header).getByRole('button', { name: /Sign out of Staff POS/i })
+          ).toBeInTheDocument();
+        });
+
+        it('17. StaffPOS workspace uses semantic dark-mode theme tokens without hardcoded light-only hex classes', () => {
+          const { container } = render(<StaffPOS />);
+          const catalogSection = screen.getByLabelText('Direct Menu Catalog');
+
+          expect(catalogSection.className).toContain('bg-elevated');
+          expect(catalogSection.className).toContain('border-border');
+          expect(catalogSection.className).not.toContain('bg-[#FAF8E8]');
+          expect(catalogSection.className).not.toContain('border-[#E8E3C3]');
+          expect(container.innerHTML).not.toContain('#E8E3C3');
+          expect(container.innerHTML).not.toContain('#FAF8E8');
+          expect(container.innerHTML).not.toContain('#222222');
+          expect(container.innerHTML).not.toContain('#777777');
         });
       });

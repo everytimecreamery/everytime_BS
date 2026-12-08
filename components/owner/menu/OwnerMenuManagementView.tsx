@@ -225,18 +225,18 @@ export function OwnerMenuManagementView() {
   return (
     <div className="space-y-6">
       {/* Top Header Card */}
-      <div className="bg-white rounded-2xl border border-[#E8E3C3] p-5 shadow-xs flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+      <div className="bg-card rounded-2xl border border-border p-5 shadow-xs flex flex-col md:flex-row md:items-center md:justify-between gap-4">
         <div>
           <div className="flex items-center gap-2">
-            <h2 className="text-lg font-black text-[#222222]">Master Menu Management</h2>
+            <h2 className="text-lg font-black text-foreground">Master Menu Management</h2>
             {isRefreshing && (
-              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-700 bg-amber-50 px-2 py-0.5 rounded-full border border-amber-200">
+              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/45 px-2 py-0.5 rounded-full border border-amber-200 dark:border-amber-700/70">
                 <RefreshCw className="w-3 h-3 animate-spin" />
                 Syncing
               </span>
             )}
           </div>
-          <p className="text-xs text-[#777777] mt-1">
+          <p className="text-xs text-muted-foreground mt-1">
             Configure catalog items, prices in integer paise, and daily availability.
             Changes sync live to staff counter terminals.
           </p>
@@ -244,14 +244,14 @@ export function OwnerMenuManagementView() {
 
         {/* Tab Selector & New Button */}
         <div className="flex items-center gap-2.5">
-          <div className="bg-[#FAF8E8] p-1 rounded-xl border border-[#E8E3C3] flex items-center">
+          <div className="bg-elevated p-1 rounded-xl border border-border flex items-center">
             <button
               type="button"
               onClick={() => setActiveTab('items')}
               className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
                 activeTab === 'items'
-                  ? 'bg-white text-[#C43C1E] shadow-xs'
-                  : 'text-[#777777] hover:text-[#222222]'
+                  ? 'bg-card text-brand shadow-xs'
+                  : 'text-muted-foreground hover:text-foreground'
               }`}
             >
               Menu Items ({items.length})
@@ -261,8 +261,8 @@ export function OwnerMenuManagementView() {
               onClick={() => setActiveTab('categories')}
               className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
                 activeTab === 'categories'
-                  ? 'bg-white text-[#C43C1E] shadow-xs'
-                  : 'text-[#777777] hover:text-[#222222]'
+                  ? 'bg-card text-brand shadow-xs'
+                  : 'text-muted-foreground hover:text-foreground'
               }`}
             >
               Categories ({categories.length})
@@ -276,7 +276,7 @@ export function OwnerMenuManagementView() {
                 setSelectedItem(null);
                 setItemFormOpen(true);
               }}
-              className="flex items-center gap-2 px-3.5 py-2 bg-[#C43C1E] hover:bg-[#a83319] text-white text-xs font-bold rounded-xl shadow-xs transition-colors cursor-pointer"
+              className="flex items-center gap-2 px-3.5 py-2 bg-primary hover:bg-primary-hover text-white text-xs font-bold rounded-xl shadow-xs transition-colors cursor-pointer"
             >
               <Plus className="w-4 h-4" />
               <span>Add Menu Item</span>
@@ -288,7 +288,7 @@ export function OwnerMenuManagementView() {
                 setSelectedCategory(null);
                 setCategoryFormOpen(true);
               }}
-              className="flex items-center gap-2 px-3.5 py-2 bg-[#C43C1E] hover:bg-[#a83319] text-white text-xs font-bold rounded-xl shadow-xs transition-colors cursor-pointer"
+              className="flex items-center gap-2 px-3.5 py-2 bg-primary hover:bg-primary-hover text-white text-xs font-bold rounded-xl shadow-xs transition-colors cursor-pointer"
             >
               <Plus className="w-4 h-4" />
               <span>Add Category</span>
@@ -301,23 +301,23 @@ export function OwnerMenuManagementView() {
       {activeTab === 'items' && (
         <div className="space-y-4">
           {/* Filter & Search Bar */}
-          <div className="bg-white rounded-xl border border-[#E8E3C3] p-4 shadow-xs space-y-3">
+          <div className="bg-card rounded-xl border border-border p-4 shadow-xs space-y-3">
             <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
               {/* Search Box */}
               <div className="relative flex-1 max-w-md">
-                <Search className="w-4 h-4 text-[#777777] absolute left-3 top-1/2 -translate-y-1/2" />
+                <Search className="w-4 h-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   placeholder="Search products by name or flavor..."
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  className="w-full pl-9 pr-8 py-2 text-xs bg-[#FAF8E8]/50 border border-[#E8E3C3] rounded-xl focus:outline-none focus:border-[#C43C1E] text-[#222222] placeholder:text-[#777777]"
+                  className="w-full pl-9 pr-8 py-2 text-xs bg-elevated border border-border rounded-xl focus:outline-none focus:border-primary text-foreground placeholder:text-muted-foreground"
                 />
                 {searchQuery && (
                   <button
                     type="button"
                     onClick={() => setSearchQuery('')}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#777777] hover:text-[#222222]"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -326,11 +326,11 @@ export function OwnerMenuManagementView() {
 
               {/* Category Filter Dropdown */}
               <div className="flex items-center gap-2">
-                <span className="text-xs font-bold text-[#777777] whitespace-nowrap">Category:</span>
+                <span className="text-xs font-bold text-muted-foreground whitespace-nowrap">Category:</span>
                 <select
                   value={categoryFilter}
                   onChange={(e) => setCategoryFilter(e.target.value)}
-                  className="text-xs bg-[#FAF8E8] border border-[#E8E3C3] text-[#222222] font-bold rounded-xl px-3 py-2 focus:outline-none focus:border-[#C43C1E]"
+                  className="text-xs bg-elevated border border-border text-foreground font-bold rounded-xl px-3 py-2 focus:outline-none focus:border-primary"
                 >
                   <option value="all">All Categories</option>
                   {categories.map((c) => (
@@ -343,14 +343,14 @@ export function OwnerMenuManagementView() {
             </div>
 
             {/* Status Tabs */}
-            <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#FAF8E8]">
+            <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-border/70">
               <button
                 type="button"
                 onClick={() => setStatusFilter('all')}
                 className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
                   statusFilter === 'all'
-                    ? 'bg-[#C43C1E] text-white'
-                    : 'bg-[#FAF8E8] text-[#777777] hover:text-[#222222] border border-[#E8E3C3]'
+                    ? 'bg-primary text-white'
+                    : 'bg-elevated text-muted-foreground hover:text-foreground border border-border'
                 }`}
               >
                 Active Items ({counts.totalActive})
@@ -361,7 +361,7 @@ export function OwnerMenuManagementView() {
                 className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer flex items-center gap-1.5 ${
                   statusFilter === 'available'
                     ? 'bg-emerald-600 text-white'
-                    : 'bg-[#FAF8E8] text-[#777777] hover:text-[#222222] border border-[#E8E3C3]'
+                    : 'bg-elevated text-muted-foreground hover:text-foreground border border-border'
                 }`}
               >
                 <span className="w-2 h-2 rounded-full bg-emerald-500 inline-block" />
@@ -373,7 +373,7 @@ export function OwnerMenuManagementView() {
                 className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer flex items-center gap-1.5 ${
                   statusFilter === 'unavailable'
                     ? 'bg-zinc-700 text-white'
-                    : 'bg-[#FAF8E8] text-[#777777] hover:text-[#222222] border border-[#E8E3C3]'
+                    : 'bg-elevated text-muted-foreground hover:text-foreground border border-border'
                 }`}
               >
                 <span className="w-2 h-2 rounded-full bg-zinc-400 inline-block" />
@@ -385,7 +385,7 @@ export function OwnerMenuManagementView() {
                 className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer flex items-center gap-1.5 ${
                   statusFilter === 'archived'
                     ? 'bg-amber-600 text-white'
-                    : 'bg-[#FAF8E8] text-[#777777] hover:text-[#222222] border border-[#E8E3C3]'
+                    : 'bg-elevated text-muted-foreground hover:text-foreground border border-border'
                 }`}
               >
                 <Archive className="w-3.5 h-3.5" />
@@ -395,19 +395,19 @@ export function OwnerMenuManagementView() {
           </div>
 
           {/* Items Table */}
-          <div className="bg-white rounded-xl border border-[#E8E3C3] shadow-xs overflow-hidden">
+          <div className="bg-card rounded-xl border border-border shadow-xs overflow-hidden">
             {loading ? (
-              <div className="text-center py-12 text-xs text-[#777777]">
-                <RefreshCw className="w-6 h-6 animate-spin mx-auto text-[#C43C1E] mb-2" />
+              <div className="text-center py-12 text-xs text-muted-foreground">
+                <RefreshCw className="w-6 h-6 animate-spin mx-auto text-brand mb-2" />
                 Loading master menu catalog...
               </div>
             ) : filteredItems.length === 0 ? (
               <div className="text-center py-16 px-4 flex flex-col items-center justify-center">
-                <div className="w-12 h-12 rounded-2xl bg-[#FAF8E8] text-[#C43C1E] border border-[#E8E3C3] flex items-center justify-center mb-3">
+                <div className="w-12 h-12 rounded-2xl bg-elevated text-brand border border-border flex items-center justify-center mb-3">
                   <IceCream className="w-6 h-6" />
                 </div>
-                <h4 className="text-sm font-bold text-[#222222]">No Menu Items Found</h4>
-                <p className="text-xs text-[#777777] mt-1 max-w-sm">
+                <h4 className="text-sm font-bold text-foreground">No Menu Items Found</h4>
+                <p className="text-xs text-muted-foreground mt-1 max-w-sm">
                   {searchQuery || categoryFilter !== 'all' || statusFilter !== 'all'
                     ? 'No products match the selected filters or search query.'
                     : 'The menu is currently empty. Click "+ Add Menu Item" to start creating your new products.'}
@@ -419,7 +419,7 @@ export function OwnerMenuManagementView() {
                       setSelectedItem(null);
                       setItemFormOpen(true);
                     }}
-                    className="mt-4 flex items-center gap-2 px-4 py-2 bg-[#C43C1E] hover:bg-[#a83319] text-white text-xs font-bold rounded-xl shadow-xs transition-colors cursor-pointer"
+                    className="mt-4 flex items-center gap-2 px-4 py-2 bg-primary hover:bg-primary-hover text-white text-xs font-bold rounded-xl shadow-xs transition-colors cursor-pointer"
                   >
                     <Plus className="w-4 h-4" />
                     <span>Add First Menu Item</span>
@@ -429,7 +429,7 @@ export function OwnerMenuManagementView() {
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
-                  <thead className="bg-[#FAF8E8] text-[#777777] font-bold border-b border-[#E8E3C3]">
+                  <thead className="bg-elevated text-muted-foreground font-bold border-b border-border">
                     <tr>
                       <th className="p-3">Product Name & Details</th>
                       <th className="p-3">Category</th>
@@ -440,7 +440,7 @@ export function OwnerMenuManagementView() {
                       <th className="p-3 text-right">Actions</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#E8E3C3]/50">
+                  <tbody className="divide-y divide-border">
                     {filteredItems.map((item) => {
                       const categoryObj = categories.find((c) => c.id === item.category_id);
                       const isArchived = Boolean(item.is_archived);
@@ -450,8 +450,8 @@ export function OwnerMenuManagementView() {
                       return (
                         <tr
                           key={item.id}
-                          className={`hover:bg-[#FAF8E8]/40 transition-colors ${
-                            isArchived ? 'bg-zinc-50/60 opacity-75' : ''
+                          className={`hover:bg-elevated transition-colors ${
+                            isArchived ? 'bg-subtle opacity-75' : ''
                           }`}
                         >
                           {/* Name & Details */}
@@ -459,14 +459,14 @@ export function OwnerMenuManagementView() {
                             <div className="flex items-center gap-2">
                               <div>
                                 <span
-                                  className={`font-black text-sm text-[#222222] ${
-                                    isArchived ? 'line-through text-[#777777]' : ''
+                                  className={`font-black text-sm text-foreground ${
+                                    isArchived ? 'line-through text-muted-foreground' : ''
                                   }`}
                                 >
                                   {item.name}
                                 </span>
                                 {item.description && (
-                                  <p className="text-[11px] text-[#777777] line-clamp-1 max-w-xs mt-0.5">
+                                  <p className="text-[11px] text-muted-foreground line-clamp-1 max-w-xs mt-0.5">
                                     {item.description}
                                   </p>
                                 )}
@@ -476,14 +476,14 @@ export function OwnerMenuManagementView() {
 
                           {/* Category */}
                           <td className="p-3">
-                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#FAF8E8] border border-[#E8E3C3] text-[11px] font-bold text-[#222222]">
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-elevated border border-border text-[11px] font-bold text-foreground">
                               {categoryObj?.label || item.category_id}
                             </span>
                           </td>
 
                           {/* Base Price */}
                           <td className="p-3">
-                            <span className="font-black text-[#C43C1E] tabular-nums text-sm">
+                            <span className="font-black text-brand tabular-nums text-sm">
                               {formatPaise(item.base_price_paise)}
                             </span>
                           </td>
@@ -491,15 +491,15 @@ export function OwnerMenuManagementView() {
                           {/* Portion / Variants */}
                           <td className="p-3">
                             {isGelato ? (
-                              <span className="text-[11px] text-[#777777] font-bold bg-[#FAF8E8] px-2 py-0.5 rounded border border-[#E8E3C3]/60">
+                              <span className="text-[11px] text-muted-foreground font-bold bg-elevated px-2 py-0.5 rounded border border-border">
                                 85g single scoop
                               </span>
                             ) : variantsCount > 0 ? (
-                              <span className="text-[11px] text-amber-800 font-bold bg-amber-50 px-2 py-0.5 rounded border border-amber-200">
+                              <span className="text-[11px] text-amber-800 dark:text-amber-300 font-bold bg-amber-50 dark:bg-amber-950/45 px-2 py-0.5 rounded border border-amber-200 dark:border-amber-700/70">
                                 {variantsCount} {variantsCount === 1 ? 'Variant' : 'Variants'}
                               </span>
                             ) : (
-                              <span className="text-[11px] text-zinc-500 font-bold bg-zinc-100 px-2 py-0.5 rounded">
+                              <span className="text-[11px] text-muted-foreground font-bold bg-elevated px-2 py-0.5 rounded border border-border">
                                 Direct Add (0 var)
                               </span>
                             )}
@@ -509,13 +509,13 @@ export function OwnerMenuManagementView() {
                           <td className="p-3">
                             <div className="flex items-center gap-1 flex-wrap">
                               {item.is_premium && (
-                                <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300">
+                                <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700/70">
                                   <Sparkles className="w-2.5 h-2.5" />
                                   Premium
                                 </span>
                               )}
                               {item.is_frequent && (
-                                <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[10px] font-bold bg-orange-100 text-orange-800 border border-orange-300">
+                                <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[10px] font-bold bg-orange-100 dark:bg-orange-950/60 text-orange-800 dark:text-orange-300 border border-orange-300 dark:border-orange-800/70">
                                   <Flame className="w-2.5 h-2.5" />
                                   Frequent
                                 </span>
@@ -526,13 +526,13 @@ export function OwnerMenuManagementView() {
                           {/* Availability Toggle */}
                           <td className="p-3 text-center">
                             {isArchived ? (
-                              <span className="text-[11px] text-zinc-400 italic">Archived</span>
+                              <span className="text-[11px] text-muted-foreground italic">Archived</span>
                             ) : (
                               <button
                                 type="button"
                                 onClick={() => handleToggleAvailability(item)}
                                 className={`relative inline-flex h-5 w-10 items-center rounded-full transition-colors cursor-pointer ${
-                                  item.is_available ? 'bg-emerald-500' : 'bg-zinc-300'
+                                  item.is_available ? 'bg-emerald-500' : 'bg-zinc-300 dark:bg-zinc-600'
                                 }`}
                                 title={item.is_available ? 'Click to mark Sold Out' : 'Click to mark Available'}
                                 aria-label={`Toggle availability for ${item.name}`}
@@ -555,7 +555,7 @@ export function OwnerMenuManagementView() {
                                   setSelectedItem(item);
                                   setItemFormOpen(true);
                                 }}
-                                className="p-1.5 rounded-lg border border-[#E8E3C3] bg-white hover:bg-[#FAF8E8] text-[#777777] hover:text-[#C43C1E] transition-colors cursor-pointer"
+                                className="p-1.5 rounded-lg border border-border bg-card hover:bg-elevated text-muted-foreground hover:text-brand transition-colors cursor-pointer"
                                 title="Edit Item & Variants"
                               >
                                 <Pencil className="w-3.5 h-3.5" />
@@ -572,7 +572,7 @@ export function OwnerMenuManagementView() {
                                       action: 'archive',
                                     })
                                   }
-                                  className="p-1.5 rounded-lg border border-amber-200 bg-white hover:bg-amber-50 text-amber-700 transition-colors cursor-pointer"
+                                  className="p-1.5 rounded-lg border border-amber-200 dark:border-amber-700/70 bg-card hover:bg-amber-50 dark:hover:bg-amber-950/60 text-amber-700 dark:text-amber-300 transition-colors cursor-pointer"
                                   title="Archive Item (Soft Retirement)"
                                 >
                                   <Archive className="w-3.5 h-3.5" />
@@ -588,7 +588,7 @@ export function OwnerMenuManagementView() {
                                       action: 'restore',
                                     })
                                   }
-                                  className="p-1.5 rounded-lg border border-emerald-200 bg-white hover:bg-emerald-50 text-emerald-700 transition-colors cursor-pointer"
+                                  className="p-1.5 rounded-lg border border-emerald-200 dark:border-emerald-800/70 bg-card hover:bg-emerald-50 dark:hover:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 transition-colors cursor-pointer"
                                   title="Restore to Menu"
                                 >
                                   <RotateCcw className="w-3.5 h-3.5" />
@@ -610,9 +610,9 @@ export function OwnerMenuManagementView() {
       {/* ---------------- CATEGORIES TAB CONTENT ---------------- */}
       {activeTab === 'categories' && (
         <div className="space-y-4">
-          <div className="bg-white rounded-xl border border-[#E8E3C3] shadow-xs overflow-hidden">
+          <div className="bg-card rounded-xl border border-border shadow-xs overflow-hidden">
             <table className="w-full text-left text-xs">
-              <thead className="bg-[#FAF8E8] text-[#777777] font-bold border-b border-[#E8E3C3]">
+              <thead className="bg-elevated text-muted-foreground font-bold border-b border-border">
                 <tr>
                   <th className="p-3 w-16">Sort</th>
                   <th className="p-3 w-14">Icon</th>
@@ -623,7 +623,7 @@ export function OwnerMenuManagementView() {
                   <th className="p-3 text-right">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#E8E3C3]/50">
+              <tbody className="divide-y divide-border">
                 {categories.map((cat) => {
                   const IconComp = ICON_MAP[cat.icon_name] || IceCream;
                   const activeCount = activeItemsCountByCategory[cat.id] || 0;
@@ -634,45 +634,45 @@ export function OwnerMenuManagementView() {
                   return (
                     <tr
                       key={cat.id}
-                      className={`hover:bg-[#FAF8E8]/40 transition-colors ${
-                        isArchived ? 'bg-zinc-50 opacity-75' : ''
+                      className={`hover:bg-elevated transition-colors ${
+                        isArchived ? 'bg-subtle opacity-75' : ''
                       }`}
                     >
                       {/* Sort Order */}
-                      <td className="p-3 font-bold text-[#777777] tabular-nums">
+                      <td className="p-3 font-bold text-muted-foreground tabular-nums">
                         #{cat.sort_order ?? 0}
                       </td>
 
                       {/* Icon */}
                       <td className="p-3">
-                        <div className="w-8 h-8 rounded-lg bg-[#FAF8E8] border border-[#E8E3C3] flex items-center justify-center text-[#C43C1E]">
+                        <div className="w-8 h-8 rounded-lg bg-elevated border border-border flex items-center justify-center text-brand">
                           <IconComp className="w-4 h-4" />
                         </div>
                       </td>
 
                       {/* Label */}
-                      <td className="p-3 font-bold text-sm text-[#222222]">
+                      <td className="p-3 font-bold text-sm text-foreground">
                         {cat.label}
                         {isVirtualFrequent && (
-                          <span className="ml-2 text-[10px] font-bold text-orange-700 bg-orange-50 px-2 py-0.5 rounded-full border border-orange-200">
+                          <span className="ml-2 text-[10px] font-bold text-orange-700 dark:text-orange-300 bg-orange-50 dark:bg-orange-950/45 px-2 py-0.5 rounded-full border border-orange-200 dark:border-orange-800/70">
                             Virtual (Flag-Driven)
                           </span>
                         )}
                         {isProtectedExtra && (
-                          <span className="ml-2 text-[10px] font-bold text-blue-700 bg-blue-50 px-2 py-0.5 rounded-full border border-blue-200">
+                          <span className="ml-2 text-[10px] font-bold text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/45 px-2 py-0.5 rounded-full border border-blue-200 dark:border-blue-800/70">
                             Protected System
                           </span>
                         )}
                       </td>
 
                       {/* System Identifier */}
-                      <td className="p-3 font-mono text-[11px] text-[#777777]">
+                      <td className="p-3 font-mono text-[11px] text-muted-foreground">
                         {cat.id}
                       </td>
 
                       {/* Active Items */}
                       <td className="p-3">
-                        <span className="font-bold text-[#222222] bg-[#FAF8E8] px-2 py-0.5 rounded-lg border border-[#E8E3C3]">
+                        <span className="font-bold text-foreground bg-elevated px-2 py-0.5 rounded-lg border border-border">
                           {activeCount} items
                         </span>
                       </td>
@@ -680,11 +680,11 @@ export function OwnerMenuManagementView() {
                       {/* Status */}
                       <td className="p-3">
                         {isArchived ? (
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-zinc-100 text-zinc-600 border border-zinc-200">
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-700">
                             Archived
                           </span>
                         ) : (
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/45 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/70">
                             Active
                           </span>
                         )}
@@ -694,7 +694,7 @@ export function OwnerMenuManagementView() {
                       <td className="p-3 text-right">
                         <div className="flex items-center justify-end gap-1.5">
                           {isVirtualFrequent ? (
-                            <span className="text-[11px] text-[#777777] italic">Virtual Category</span>
+                            <span className="text-[11px] text-muted-foreground italic">Virtual Category</span>
                           ) : (
                             <>
                               <button
@@ -703,7 +703,7 @@ export function OwnerMenuManagementView() {
                                   setSelectedCategory(cat);
                                   setCategoryFormOpen(true);
                                 }}
-                                className="p-1.5 rounded-lg border border-[#E8E3C3] bg-white hover:bg-[#FAF8E8] text-[#777777] hover:text-[#C43C1E] transition-colors cursor-pointer"
+                                className="p-1.5 rounded-lg border border-border bg-card hover:bg-elevated text-muted-foreground hover:text-brand transition-colors cursor-pointer"
                                 title="Edit Category"
                               >
                                 <Pencil className="w-3.5 h-3.5" />
@@ -711,7 +711,7 @@ export function OwnerMenuManagementView() {
 
                               {isProtectedExtra ? (
                                 <span
-                                  className="p-1.5 rounded-lg border border-zinc-200 bg-zinc-50 text-zinc-400 cursor-not-allowed"
+                                  className="p-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-subtle text-zinc-400 cursor-not-allowed"
                                   title="Extra category is protected and cannot be archived"
                                 >
                                   <Shield className="w-3.5 h-3.5" />
@@ -727,7 +727,7 @@ export function OwnerMenuManagementView() {
                                       action: 'archive',
                                     })
                                   }
-                                  className="p-1.5 rounded-lg border border-amber-200 bg-white hover:bg-amber-50 text-amber-700 transition-colors cursor-pointer"
+                                  className="p-1.5 rounded-lg border border-amber-200 dark:border-amber-700/70 bg-card hover:bg-amber-50 dark:hover:bg-amber-950/60 text-amber-700 dark:text-amber-300 transition-colors cursor-pointer"
                                   title="Archive Category"
                                 >
                                   <Archive className="w-3.5 h-3.5" />
@@ -743,7 +743,7 @@ export function OwnerMenuManagementView() {
                                       action: 'restore',
                                     })
                                   }
-                                  className="p-1.5 rounded-lg border border-emerald-200 bg-white hover:bg-emerald-50 text-emerald-700 transition-colors cursor-pointer"
+                                  className="p-1.5 rounded-lg border border-emerald-200 dark:border-emerald-800/70 bg-card hover:bg-emerald-50 dark:hover:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 transition-colors cursor-pointer"
                                   title="Restore Category"
                                 >
                                   <RotateCcw className="w-3.5 h-3.5" />

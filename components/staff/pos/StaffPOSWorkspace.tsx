@@ -33,20 +33,77 @@ import {
   sanitizeRestoredDraftOrders,
   syncSessionTokenCounterFromOrders,
 } from '@/lib/pos/order';
-import { pushOrderToDatabase, classifySyncError } from '@/lib/supabase/orders';
+import {
+  prepareLiveCheckout,
+  pushOrderToDatabase,
+  syncOfflineOrderToDatabase,
+  classifySyncError,
+} from '@/lib/supabase/orders';
+import {
+  normalizeAndValidatePayments,
+  computeOrderCheckoutFingerprint,
+} from '@/lib/pos/payments';
+import type { SplitPaymentTenderInput } from '@/app/actions/orders';
+import {
+  setLiveCheckoutToken,
+  getValidLiveCheckoutToken,
+  invalidateLiveCheckoutToken,
+  clearAllLiveCheckoutTokens,
+} from '@/lib/pos/liveCheckoutTokenStore';
 import {
   addOrderToHistory,
+  addOrderToHistoryWithStatus,
+  classifyLocalOrderSyncStatus,
+  isActionableUnsyncedOrder,
+  isLegacyLocalOnlyOrder,
   loadOrderHistory,
   markOrderSyncedInHistory,
   markOrderPendingOwnerReviewInHistory,
   markOrderRejectedInHistory,
   markOrderSyncFailedInHistory,
+  saveOrderHistoryWithStatus,
 } from '@/lib/pos/orderHistory';
+import {
+  buildOfflineTransactionRecord,
+  clearCachedSessionContext,
+  getAllOfflineTransactionRecords,
+  isIndexedDBAvailable,
+  loadCachedSessionContext,
+  loadDraftTicketsFromIndexedDB,
+  loadSyncMetadata,
+  offlineRecordToPosOrder,
+  recoverInterruptedSyncingTransactions,
+  saveCachedSessionContext,
+  saveDraftTicketsToIndexedDB,
+  saveOfflineTransactionRecord,
+  transitionOfflineTransactionRecord,
+  type OfflineTransactionRecord,
+} from '@/lib/offline/indexedDb';
+import {
+  assertValidTransactionTransition,
+  mapOrderToLifecycleState,
+  requiresManualAttentionState,
+  type TransactionLifecycleState,
+} from '@/lib/offline/stateMachine';
+import {
+  computeClockSkewMs,
+  createInitialConnectivitySnapshot,
+  deriveConnectivityState,
+  getBrowserOnlineFlag,
+  probeBackendHealth,
+  type ConnectivitySnapshot,
+} from '@/lib/offline/connectivity';
+import {
+  LAST_SUCCESSFUL_SYNC_METADATA_KEY,
+  runOfflineSyncBatch,
+  subscribeToSyncBroadcasts,
+  type SyncActorContext,
+} from '@/lib/offline/syncEngine';
+import { usePwaLifecycle } from '@/lib/pwa/serviceWorkerClient';
 import { DiscountConfig, formatPaise } from '@/lib/pos/calculations';
+import { formatOrderToken } from '@/lib/utils';
 import {
   getCurrentBillingSessionAction,
-  startBillingSessionAction,
-  stopBillingSessionAction,
   type TerminalBillingStatusSnapshot,
 } from '@/app/actions/billing-sessions';
 import { supabase } from '@/lib/supabase/client';
@@ -61,16 +118,24 @@ import { ProductVariantDialog } from './ProductVariantDialog';
 import { WaffleOptionsDialog } from './WaffleOptionsDialog';
 import { ClearCartDialog } from './ClearCartDialog';
 import { DiscountDialog } from './DiscountDialog';
-import { PaymentPreviewDialog } from './PaymentPreviewDialog';
+import {
+  PaymentPreviewDialog,
+  type PaymentConfirmationDetails,
+} from './PaymentPreviewDialog';
 import { OrderHistoryModal } from './OrderHistoryModal';
+import { OfflineSyncStatusBar } from './OfflineSyncStatusBar';
 import type { AuthenticatedStaffActor } from '../StaffPOS';
 import { ShoppingBag } from 'lucide-react';
 
 interface StaffPOSWorkspaceProps {
   authenticatedActor?: AuthenticatedStaffActor;
+  initialBillingWarning?: string | null;
 }
 
-export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps = {}) {
+export function StaffPOSWorkspace({
+  authenticatedActor,
+  initialBillingWarning = null,
+}: StaffPOSWorkspaceProps = {}) {
   const {
     categories: catalogCategories,
     items: catalogItems,
@@ -81,8 +146,11 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
   const [activeCategoryId, setActiveCategoryId] = useState<CategoryId>('frequent');
   const [searchQuery, setSearchQuery] = useState<string>('');
 
-  // Orders state: Multi-order session array (starts reliably at #001)
-  const [orders, setOrders] = useState<PosOrder[]>(() => [createNewPosOrder()]);
+  // Orders state: Deterministic initial SSR/hydration draft (#001, empty timestamp)
+  // so SSR never mutates module-level sessionTokenCounter or leaks server clock time.
+  const [orders, setOrders] = useState<PosOrder[]>(() => [
+    createNewPosOrder(formatOrderToken(1), ''),
+  ]);
   const [activeOrderId, setActiveOrderId] = useState<string>(() => orders[0]?.id || '');
 
   const [isOrderHistoryOpen, setIsOrderHistoryOpen] = useState(false);
@@ -114,19 +182,31 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
     >
   >(new Map());
 
-  // Manual Billing Session & Sticky Cashier Operational Attribution State
+  // Automatic Billing Session Status & Sticky Cashier Operational Attribution State
   const [billingStatus, setBillingStatus] =
     useState<TerminalBillingStatusSnapshot | null>(null);
   const [billingStatusLoaded, setBillingStatusLoaded] = useState(false);
   const [billingStatusError, setBillingStatusError] = useState<string | null>(
     null
   );
+  const [billingActivationWarning, setBillingActivationWarning] = useState<
+    string | null
+  >(initialBillingWarning);
   const [isBillingLoading, setIsBillingLoading] = useState(true);
-  const [isBillingActionPending, setIsBillingActionPending] = useState(false);
   const [billingFeedback, setBillingFeedback] = useState<{
     type: 'success' | 'error';
     message: string;
   } | null>(null);
+  const [connectivity, setConnectivity] = useState<ConnectivitySnapshot>(() =>
+    createInitialConnectivitySnapshot()
+  );
+  const connectivityRef = useRef<ConnectivitySnapshot>(connectivity);
+  connectivityRef.current = connectivity;
+  const [isOfflineBillingContinuity, setIsOfflineBillingContinuity] = useState(false);
+  const lastConfirmedBillingRef = useRef<TerminalBillingStatusSnapshot | null>(null);
+  const [lastSuccessfulSyncAt, setLastSuccessfulSyncAt] = useState<string | null>(null);
+  const [manualAttentionCount, setManualAttentionCount] = useState<number>(0);
+  const [localPersistenceError, setLocalPersistenceError] = useState<string | null>(null);
   const isPinAuthenticatedStaff = Boolean(
     authenticatedActor?.authType === 'staff_pin' &&
     authenticatedActor.staffMemberId
@@ -140,17 +220,12 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
       ) {
         return authenticatedActor.staffMemberId;
       }
-      try {
-        return localStorage.getItem('sticky_pos_cashier_v1') || '';
-      } catch {
-        return '';
-      }
+      return '';
     }
   );
 
   const isBillingConfirmedActive = Boolean(
     billingStatusLoaded &&
-    !isBillingLoading &&
     billingStatus?.active === true &&
     billingStatus?.active_session?.status === 'ACTIVE'
   );
@@ -175,19 +250,195 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
     [isPinAuthenticatedStaff, authenticatedActor?.staffMemberId]
   );
 
+  const markBackendOnline = useCallback((serverNow?: string | null) => {
+    const nowIso = new Date().toISOString();
+    const skew = computeClockSkewMs(serverNow);
+    setConnectivity((prev) => ({
+      ...prev,
+      status: getBrowserOnlineFlag() ? 'ONLINE' : 'OFFLINE',
+      browserOnline: getBrowserOnlineFlag(),
+      backendReachable: true,
+      authExpired: false,
+      lastCheckedAt: nowIso,
+      lastHealthyAt: nowIso,
+      serverClockSkewMs: skew.skewMs ?? prev.serverClockSkewMs,
+      hasClockSkewWarning: serverNow ? skew.hasWarning : prev.hasClockSkewWarning,
+      lastError: null,
+    }));
+  }, []);
+
+  const markBackendUnavailable = useCallback((errorMsg?: string | null, authExpired = false) => {
+    const browserOnline = getBrowserOnlineFlag();
+    const nowIso = new Date().toISOString();
+    setConnectivity((prev) => ({
+      ...prev,
+      status: deriveConnectivityState({ browserOnline, backendReachable: false }),
+      browserOnline,
+      backendReachable: false,
+      authExpired,
+      lastCheckedAt: nowIso,
+      lastError: errorMsg || (browserOnline ? 'Backend server unreachable.' : 'Internet connection is offline.'),
+    }));
+  }, []);
+
+  const checkBackendConnectivity = useCallback(async (): Promise<ConnectivitySnapshot> => {
+    const browserOnline = getBrowserOnlineFlag();
+    if (!browserOnline) {
+      const next: ConnectivitySnapshot = {
+        ...connectivityRef.current,
+        status: 'OFFLINE',
+        browserOnline: false,
+        backendReachable: false,
+        lastCheckedAt: new Date().toISOString(),
+        lastError: 'Internet connection is offline.',
+      };
+      setConnectivity(next);
+      return next;
+    }
+
+    const probe = await probeBackendHealth();
+    const nowIso = new Date().toISOString();
+    const skew = computeClockSkewMs(probe.serverNow);
+    const next: ConnectivitySnapshot = {
+      status: deriveConnectivityState({
+        browserOnline,
+        backendReachable: probe.backendReachable,
+      }),
+      browserOnline,
+      backendReachable: probe.backendReachable,
+      authExpired: probe.authExpired,
+      lastCheckedAt: nowIso,
+      lastHealthyAt: probe.backendReachable ? nowIso : connectivityRef.current.lastHealthyAt,
+      serverClockSkewMs: skew.skewMs ?? connectivityRef.current.serverClockSkewMs,
+      hasClockSkewWarning: probe.serverNow
+        ? skew.hasWarning
+        : connectivityRef.current.hasClockSkewWarning,
+      lastError: probe.backendReachable ? null : probe.error || 'Backend unavailable.',
+    };
+    setConnectivity(next);
+    return next;
+  }, []);
+
   const refreshBillingStatus = useCallback(async () => {
     setIsBillingLoading(true);
+
+    const applyOfflineContinuityFallback = async (
+      errMsg: string,
+      authExpired: boolean
+    ) => {
+      markBackendUnavailable(errMsg, authExpired);
+      let continuitySnapshot = authExpired ? null : lastConfirmedBillingRef.current;
+
+      if (!authExpired && !continuitySnapshot && isIndexedDBAvailable()) {
+        const cachedRes = await loadCachedSessionContext();
+        const cached = cachedRes.data;
+        const storeMatches =
+          !authenticatedActor?.storeId ||
+          !cached?.storeId ||
+          cached.storeId === authenticatedActor.storeId;
+        const staffMatches =
+          !isPinAuthenticatedStaff ||
+          !authenticatedActor?.staffMemberId ||
+          cached?.staffMemberId === authenticatedActor.staffMemberId;
+
+        if (cached && storeMatches && staffMatches) {
+          continuitySnapshot = {
+            server_now: cached.cachedAt,
+            store: { id: cached.storeId, name: 'Everytime Creamery' },
+            terminal: {
+              id: cached.terminalId,
+              store_id: cached.storeId,
+              terminal_number: cached.terminalNumber,
+              device_name: cached.deviceName,
+            },
+            actor: {
+              id: cached.actorId || cached.staffMemberId || '',
+              full_name: authenticatedActor?.fullName || cached.staffMemberName || 'Counter Staff',
+              role: authenticatedActor?.role || 'staff',
+              cashier_code: authenticatedActor?.employeeCode || cached.cashierCode || null,
+            },
+            active: true,
+            active_session: {
+              session_id: cached.billingSessionId,
+              store_id: cached.storeId,
+              terminal_id: cached.terminalId,
+              staff_member_id: cached.staffMemberId,
+              staff_member_name: cached.staffMemberName,
+              cashier_code: cached.cashierCode,
+              started_at: cached.billingStartedAt,
+              started_by: cached.actorId || cached.staffMemberId || '',
+              started_by_name: cached.staffMemberName,
+              status: 'ACTIVE',
+              order_count: 0,
+              sales_total_paise: 0,
+            },
+            previous_session: null,
+            active_cashiers: [],
+          };
+        }
+      }
+
+      if (continuitySnapshot?.active_session) {
+        lastConfirmedBillingRef.current = continuitySnapshot;
+        setBillingStatus(continuitySnapshot);
+        setBillingStatusLoaded(true);
+        setBillingStatusError(null);
+        setIsOfflineBillingContinuity(true);
+      } else {
+        if (authExpired) {
+          lastConfirmedBillingRef.current = null;
+          if (isIndexedDBAvailable()) {
+            void clearCachedSessionContext();
+          }
+        }
+        setIsOfflineBillingContinuity(false);
+        setBillingStatus((prev) =>
+          prev ? { ...prev, active: false, active_session: null } : null
+        );
+        setBillingStatusLoaded(false);
+        setBillingStatusError(errMsg);
+        if (!checkoutSubmittingRef.current && !checkoutErrorRef.current) {
+          setIsPaymentPreviewOpen(false);
+        }
+      }
+    };
+
     try {
       const res = await getCurrentBillingSessionAction();
       if (res && res.success && res.data) {
         const snapshot = res.data;
+        markBackendOnline(snapshot.server_now);
         setBillingStatus(snapshot);
         setBillingStatusLoaded(true);
         setBillingStatusError(null);
-        if (!snapshot.active || !snapshot.active_session) {
+        setIsOfflineBillingContinuity(false);
+        if (snapshot.active && snapshot.active_session) {
+          lastConfirmedBillingRef.current = snapshot;
+          setBillingActivationWarning(null);
+          if (isIndexedDBAvailable()) {
+            void saveCachedSessionContext({
+              storeId: snapshot.store.id,
+              terminalId: snapshot.terminal.id,
+              terminalNumber: snapshot.terminal.terminal_number,
+              deviceName: snapshot.terminal.device_name,
+              billingSessionId: snapshot.active_session.session_id,
+              billingStartedAt: snapshot.active_session.started_at,
+              staffMemberId: snapshot.active_session.staff_member_id,
+              staffMemberName: snapshot.active_session.staff_member_name,
+              cashierCode: snapshot.active_session.cashier_code,
+              actorId: snapshot.actor?.id || null,
+              authType: isPinAuthenticatedStaff ? 'staff_pin' : 'supabase',
+            });
+          }
+        } else {
+          lastConfirmedBillingRef.current = null;
+          if (isIndexedDBAvailable()) {
+            void clearCachedSessionContext();
+          }
           if (!checkoutSubmittingRef.current && !checkoutErrorRef.current) {
             setIsPaymentPreviewOpen(false);
           }
+          clearAllLiveCheckoutTokens();
         }
 
         const cashiers = snapshot.active_cashiers || [];
@@ -215,32 +466,27 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
           return cashiers[0]?.id || stored || '';
         });
       } else {
-        setBillingStatus((prev) =>
-          prev ? { ...prev, active: false, active_session: null } : null
-        );
-        setBillingStatusLoaded(false);
-        setBillingStatusError(
-          res?.error || 'Unable to verify billing session status from server.'
-        );
-        if (!checkoutSubmittingRef.current && !checkoutErrorRef.current) {
-          setIsPaymentPreviewOpen(false);
-        }
+        const errMsg = res?.error || 'Unable to verify billing session status from server.';
+        const errKind = classifySyncError(errMsg);
+        await applyOfflineContinuityFallback(errMsg, errKind === 'auth_expired');
       }
     } catch (err: any) {
-      setBillingStatus((prev) =>
-        prev ? { ...prev, active: false, active_session: null } : null
-      );
-      setBillingStatusLoaded(false);
-      setBillingStatusError(
-        err?.message || 'Unable to verify billing session status from server.'
-      );
-      if (!checkoutSubmittingRef.current && !checkoutErrorRef.current) {
-        setIsPaymentPreviewOpen(false);
-      }
+      const errMsg = err?.message || 'Unable to verify billing session status from server.';
+      const errKind = classifySyncError(errMsg);
+      await applyOfflineContinuityFallback(errMsg, errKind === 'auth_expired');
     } finally {
       setIsBillingLoading(false);
     }
-  }, []);
+  }, [
+    authenticatedActor?.employeeCode,
+    authenticatedActor?.fullName,
+    authenticatedActor?.role,
+    authenticatedActor?.staffMemberId,
+    authenticatedActor?.storeId,
+    isPinAuthenticatedStaff,
+    markBackendOnline,
+    markBackendUnavailable,
+  ]);
 
   useEffect(() => {
     void refreshBillingStatus();
@@ -248,7 +494,7 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
 
   // Realtime sync + polling fallback for billing_sessions changes
   useEffect(() => {
-    const channel = (supabase as any)
+    const channel = supabase
       .channel('staff-billing-session-realtime')
       .on(
         'postgres_changes',
@@ -261,222 +507,161 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
 
     return () => {
       try {
-        (supabase as any).removeChannel(channel);
+        supabase.removeChannel(channel);
       } catch {
         // ignore
       }
     };
   }, [refreshBillingStatus]);
 
-  const handleStartBilling = useCallback(async () => {
-    if (isBillingActionPending) return;
-    setIsBillingActionPending(true);
-    setBillingFeedback(null);
-    try {
-      const res = await startBillingSessionAction({
-        storeId: billingStatus?.store?.id || null,
-        terminalId: billingStatus?.terminal?.id || null,
-        staffMemberId: selectedStaffMemberId || null,
-      });
-
-      if (!res.success) {
-        setBillingFeedback({
-          type: 'error',
-          message: res.error || 'Failed to start billing session.',
-        });
-        await refreshBillingStatus();
-        return;
-      }
-
-      // Only update UI after authoritative server confirmation
-      if (res.data) {
-        setBillingStatus((prev) =>
-          prev
-            ? {
-              ...prev,
-              active: true,
-              active_session: {
-                session_id: res.data.session_id,
-                store_id: res.data.store_id || prev.store.id,
-                terminal_id: res.data.terminal_id || prev.terminal.id,
-                staff_member_id:
-                  res.data.staff_member_id ?? (selectedStaffMemberId || null),
-                staff_member_name: res.data.staff_member_name ?? null,
-                cashier_code: res.data.cashier_code ?? null,
-                started_at: res.data.started_at || new Date().toISOString(),
-                started_by: res.data.started_by || prev.actor.id,
-                started_by_name:
-                  res.data.started_by_name || prev.actor.full_name,
-                status: 'ACTIVE',
-                order_count: Number(res.data.order_count ?? 0),
-                sales_total_paise: Number(res.data.sales_total_paise ?? 0),
-              },
-            }
-            : prev
-        );
-        setBillingStatusLoaded(true);
-      }
-      await refreshBillingStatus();
-      setBillingFeedback({
-        type: 'success',
-        message: 'Billing session started and confirmed by server.',
-      });
-    } catch (err: any) {
-      setBillingFeedback({
-        type: 'error',
-        message: err?.message || 'Network error while starting billing session.',
-      });
-    } finally {
-      setIsBillingActionPending(false);
-    }
-  }, [
-    isBillingActionPending,
-    billingStatus,
-    selectedStaffMemberId,
-    refreshBillingStatus,
-  ]);
-
-  const handleStopBilling = useCallback(
-    async (stopReason?: string) => {
-      if (isBillingActionPending) return;
-      const sessionId = billingStatus?.active_session?.session_id;
-      if (!sessionId) {
-        setBillingFeedback({
-          type: 'error',
-          message: 'No active billing session found to stop.',
-        });
-        await refreshBillingStatus();
-        return;
-      }
-
-      setIsBillingActionPending(true);
-      setBillingFeedback(null);
-      try {
-        const res = await stopBillingSessionAction({
-          sessionId,
-          stopReason: stopReason || null,
-        });
-
-        if (!res.success) {
-          setBillingFeedback({
-            type: 'error',
-            message: res.error || 'Failed to stop billing session.',
-          });
-          await refreshBillingStatus();
-          return;
-        }
-
-        // Only update UI after authoritative server confirmation
-        if (res.data) {
-          setBillingStatus((prev) =>
-            prev
-              ? {
-                ...prev,
-                active: false,
-                previous_session: {
-                  session_id: res.data.session_id || sessionId,
-                  store_id: res.data.store_id || prev.store.id,
-                  terminal_id: res.data.terminal_id || prev.terminal.id,
-                  staff_member_id:
-                    res.data.staff_member_id ??
-                    prev.active_session?.staff_member_id ??
-                    null,
-                  staff_member_name:
-                    res.data.staff_member_name ??
-                    prev.active_session?.staff_member_name ??
-                    null,
-                  cashier_code:
-                    res.data.cashier_code ??
-                    prev.active_session?.cashier_code ??
-                    null,
-                  started_at:
-                    res.data.started_at ||
-                    prev.active_session?.started_at ||
-                    new Date().toISOString(),
-                  stopped_at: res.data.stopped_at || new Date().toISOString(),
-                  started_by:
-                    res.data.started_by ||
-                    prev.active_session?.started_by ||
-                    prev.actor.id,
-                  started_by_name:
-                    prev.active_session?.started_by_name ||
-                    prev.actor.full_name,
-                  stopped_by: res.data.stopped_by || prev.actor.id,
-                  stopped_by_name:
-                    res.data.stopped_by_name || prev.actor.full_name,
-                  stop_reason: res.data.stop_reason || stopReason || null,
-                  status: 'STOPPED',
-                  order_count: Number(
-                    res.data.order_count ??
-                    prev.active_session?.order_count ??
-                    0
-                  ),
-                  sales_total_paise: Number(
-                    res.data.sales_total_paise ??
-                    prev.active_session?.sales_total_paise ??
-                    0
-                  ),
-                },
-                active_session: null,
-              }
-              : prev
-          );
-          setBillingStatusLoaded(true);
-          setIsPaymentPreviewOpen(false);
-        }
-        await refreshBillingStatus();
-        setBillingFeedback({
-          type: 'success',
-          message: 'Billing session stopped and confirmed by server.',
-        });
-      } catch (err: any) {
-        setBillingFeedback({
-          type: 'error',
-          message: err?.message || 'Network error while stopping billing session.',
-        });
-      } finally {
-        setIsBillingActionPending(false);
-      }
-    },
-    [isBillingActionPending, billingStatus, refreshBillingStatus]
-  );
-
+  const hasRehydratedDraftsRef = useRef(false);
   const skipNextDraftPersistRef = useRef(false);
 
-  // 1. Rehydrate active processing tickets from localStorage on mount and advance token counter
+  // 1. Rehydrate active processing tickets, IndexedDB outbox, and sync counters on mount
   useEffect(() => {
-    try {
-      const history = loadOrderHistory();
-      if (history.length > 0) {
-        syncSessionTokenCounterFromOrders(history);
-      }
+    let cancelled = false;
 
-      const saved = localStorage.getItem('active_pos_tickets_v1');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed.tickets) && parsed.tickets.length > 0) {
-          const sanitizedTickets = sanitizeRestoredDraftOrders(parsed.tickets);
-          syncSessionTokenCounterFromOrders(sanitizedTickets);
-          skipNextDraftPersistRef.current = true;
-          setOrders(sanitizedTickets);
-          if (parsed.activeOrderId) {
-            setActiveOrderId(parsed.activeOrderId);
+    const rehydrate = async () => {
+      try {
+        // Restore active drafts synchronously first so initial empty #001 never overwrites storage during async IDB recovery
+        let restoredDrafts = false;
+        const saved = localStorage.getItem('active_pos_tickets_v1');
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          if (Array.isArray(parsed.tickets) && parsed.tickets.length > 0) {
+            const sanitizedTickets = sanitizeRestoredDraftOrders(parsed.tickets);
+            syncSessionTokenCounterFromOrders(sanitizedTickets);
+            skipNextDraftPersistRef.current = true;
+            setOrders(sanitizedTickets);
+            if (parsed.activeOrderId) {
+              setActiveOrderId(parsed.activeOrderId);
+            }
+            restoredDrafts = true;
+            hasRehydratedDraftsRef.current = true;
           }
         }
-      }
-    } catch {
-      // ignore
-    }
-  }, []);
 
-  // 2. Persist active PROCESSING tickets to localStorage on every mutation
+        if (!isPinAuthenticatedStaff) {
+          const storedCashier = localStorage.getItem('sticky_pos_cashier_v1') || '';
+          if (storedCashier) {
+            setSelectedStaffMemberId((prev) => prev || storedCashier);
+          }
+        }
+
+        let history = loadOrderHistory();
+
+        if (isIndexedDBAvailable()) {
+          await recoverInterruptedSyncingTransactions();
+          const [idbRes, lastSyncRes] = await Promise.all([
+            getAllOfflineTransactionRecords(),
+            loadSyncMetadata(LAST_SUCCESSFUL_SYNC_METADATA_KEY),
+          ]);
+          if (cancelled) return;
+
+          if (lastSyncRes.ok && typeof lastSyncRes.data?.value === 'string') {
+            setLastSuccessfulSyncAt(lastSyncRes.data.value);
+          }
+
+          const idbRecords = idbRes.data || [];
+          const idbById = new Map(idbRecords.map((r) => [r.localId, r]));
+
+          // Merge IndexedDB records into localStorage mirror non-destructively
+          for (const rec of idbRecords) {
+            const asOrder = offlineRecordToPosOrder(rec);
+            const existingLocal = history.find((h) => h.id === rec.localId);
+            if (!existingLocal || (existingLocal.syncStatus !== 'SYNCED' && asOrder.syncStatus === 'SYNCED')) {
+              addOrderToHistory(asOrder);
+            } else if (existingLocal && existingLocal.syncStatus !== asOrder.syncStatus && existingLocal.syncStatus !== 'SYNCED') {
+              addOrderToHistory(asOrder);
+            }
+          }
+
+          // Import any actionable UUID orders present only in localStorage into IndexedDB
+          for (const h of history) {
+            if (!isLegacyLocalOnlyOrder(h) && !idbById.has(h.id) && h.status === 'COMPLETED') {
+              const targetState = mapOrderToLifecycleState(h);
+              const rec = buildOfflineTransactionRecord({
+                order: h,
+                state: targetState,
+                storeId: authenticatedActor?.storeId ?? null,
+                authType: authenticatedActor?.authType ?? null,
+              });
+              await saveOfflineTransactionRecord(rec);
+            }
+          }
+
+          history = loadOrderHistory();
+        }
+
+        if (history.length > 0) {
+          const unsynced = history.filter(isActionableUnsyncedOrder);
+          const awaitingReview = history.filter(
+            (o) => classifyLocalOrderSyncStatus(o) === 'PENDING_OWNER_REVIEW'
+          );
+          const manualOnly = unsynced.filter(
+            (o) => mapOrderToLifecycleState(o) === 'MANUAL_REVIEW'
+          );
+          setPendingSyncCount(unsynced.length);
+          setPendingOwnerReviewCount(awaitingReview.length);
+          setManualAttentionCount(manualOnly.length);
+          setSyncRequiresAuth(unsynced.some((o) => o.syncRequiresAuth));
+
+          const operationalHistory = history.filter((o) => !isLegacyLocalOnlyOrder(o));
+          if (operationalHistory.length > 0) {
+            syncSessionTokenCounterFromOrders(operationalHistory);
+          }
+        }
+
+        if (!restoredDrafts && isIndexedDBAvailable()) {
+          const idbDrafts = await loadDraftTicketsFromIndexedDB();
+          if (!cancelled && idbDrafts.ok && idbDrafts.data && idbDrafts.data.tickets.length > 0) {
+            const sanitizedTickets = sanitizeRestoredDraftOrders(idbDrafts.data.tickets);
+            syncSessionTokenCounterFromOrders(sanitizedTickets);
+            skipNextDraftPersistRef.current = true;
+            setOrders(sanitizedTickets);
+            if (idbDrafts.data.activeOrderId) {
+              setActiveOrderId(idbDrafts.data.activeOrderId);
+            }
+            restoredDrafts = true;
+          }
+        }
+        if (!restoredDrafts && !cancelled) {
+          const mountedAt = new Date().toISOString();
+          setOrders((prev) => {
+            syncSessionTokenCounterFromOrders(prev);
+            return prev.map((order) =>
+              order.createdAt
+                ? order
+                : { ...order, createdAt: mountedAt, updatedAt: mountedAt }
+            );
+          });
+        }
+      } catch {
+        // ignore mount rehydration non-fatal errors
+      } finally {
+        if (!cancelled) {
+          hasRehydratedDraftsRef.current = true;
+        }
+      }
+    };
+
+    void rehydrate();
+    return () => {
+      cancelled = true;
+    };
+  }, [isPinAuthenticatedStaff, authenticatedActor?.storeId, authenticatedActor?.authType]);
+
+  // 2. Persist active PROCESSING tickets to localStorage & IndexedDB on every mutation
   useEffect(() => {
+    if (!hasRehydratedDraftsRef.current) {
+      return;
+    }
     if (skipNextDraftPersistRef.current) {
       skipNextDraftPersistRef.current = false;
       return;
     }
+    const processingOnly = orders.filter((o) => o.status === 'PROCESSING');
     try {
-      const processingOnly = orders.filter((o) => o.status === 'PROCESSING');
       if (processingOnly.length > 0) {
         localStorage.setItem(
           'active_pos_tickets_v1',
@@ -484,7 +669,10 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
         );
       }
     } catch {
-      // ignore
+      // ignore localStorage draft error if IDB backup succeeds
+    }
+    if (isIndexedDBAvailable() && processingOnly.length > 0) {
+      void saveDraftTicketsToIndexedDB(processingOnly, activeOrderId);
     }
   }, [orders, activeOrderId]);
 
@@ -511,28 +699,175 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
   const [isMobileCartOpen, setIsMobileCartOpen] = useState(false);
   const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
   const [syncRequiresAuth, setSyncRequiresAuth] = useState(false);
-  const [pendingSyncCount, setPendingSyncCount] = useState<number>(() =>
-    loadOrderHistory().filter(
-      (o) => o.syncStatus === 'PENDING_SYNC' || o.syncStatus === 'SYNC_FAILED'
-    ).length
-  );
-  const [pendingOwnerReviewCount, setPendingOwnerReviewCount] = useState<number>(() =>
-    loadOrderHistory().filter((o) => o.syncStatus === 'PENDING_OWNER_REVIEW').length
-  );
+  const [pendingSyncCount, setPendingSyncCount] = useState<number>(0);
+  const [pendingOwnerReviewCount, setPendingOwnerReviewCount] = useState<number>(0);
   const [isRetryingSync, setIsRetryingSync] = useState(false);
+
+  // Phase 3.1 PWA Service Worker registration & checkout-safe update lifecycle
+  const isCheckoutOperationActive = isPaymentPreviewOpen || isCheckoutSubmitting;
+  const { pwaStatus, applyPendingUpdate } = usePwaLifecycle({
+    isCheckoutActive: isCheckoutOperationActive,
+  });
+  const hasTriggeredInitialOnlineSyncRef = useRef(false);
 
   const refreshSyncCounters = useCallback(() => {
     const history = loadOrderHistory();
-    const unsynced = history.filter(
-      (o) => o.syncStatus === 'PENDING_SYNC' || o.syncStatus === 'SYNC_FAILED'
-    );
+    const unsynced = history.filter(isActionableUnsyncedOrder);
     const awaitingReview = history.filter(
-      (o) => o.syncStatus === 'PENDING_OWNER_REVIEW'
+      (o) => classifyLocalOrderSyncStatus(o) === 'PENDING_OWNER_REVIEW'
+    );
+    const manualOnly = unsynced.filter(
+      (o) => mapOrderToLifecycleState(o) === 'MANUAL_REVIEW'
     );
     setPendingSyncCount(unsynced.length);
     setPendingOwnerReviewCount(awaitingReview.length);
+    setManualAttentionCount(manualOnly.length);
     setSyncRequiresAuth(unsynced.some((o) => o.syncRequiresAuth));
   }, []);
+
+  /**
+   * Reconciles confirmed DB orders into both IndexedDB and localStorage orderHistory
+   * (e.g. after Owner approves a delayed offline order).
+   */
+  const handleHistoryReconciled = useCallback(async () => {
+    refreshSyncCounters();
+    if (!isIndexedDBAvailable()) return;
+    try {
+      const history = loadOrderHistory();
+      const idbRes = await getAllOfflineTransactionRecords();
+      const idbRecords = idbRes.data || [];
+      for (const rec of idbRecords) {
+        if (rec.state === 'COMPLETED') continue;
+        const confirmed = history.find((h) => h.id === rec.localId && h.syncStatus === 'SYNCED');
+        if (confirmed) {
+          await transitionOfflineTransactionRecord(rec.localId, 'SERVER_CONFIRMED', {
+            serverOrderId: confirmed.id,
+            serverToken: confirmed.token,
+            serverBusinessDate: confirmed.businessDate || rec.businessDate,
+            serverReceivedAt: confirmed.syncedAt || new Date().toISOString(),
+            lastError: null,
+            lastErrorKind: null,
+          });
+          await transitionOfflineTransactionRecord(rec.localId, 'COMPLETED', {
+            serverOrderId: confirmed.id,
+          });
+        }
+      }
+    } catch {
+      // ignore background reconciliation errors
+    }
+  }, [refreshSyncCounters]);
+
+  /**
+   * Durably persists a completed/queued transaction to IndexedDB (primary when available)
+   * and localStorage history mirror. Fails loudly if primary storage fails (e.g. quota exceeded)
+   * so the POS never pretends an unsaved order is safe.
+   */
+  const persistOrderDurably = useCallback(
+    async (
+      order: PosOrder,
+      targetState: TransactionLifecycleState,
+      extra?: {
+        serverToken?: string | null;
+        serverBusinessDate?: string | null;
+        serverReceivedAt?: string | null;
+        serverReviewStatus?: 'PENDING_REVIEW' | 'APPROVED' | 'REJECTED' | null;
+      }
+    ): Promise<{ ok: boolean; error?: string }> => {
+      setLocalPersistenceError(null);
+      const storeId =
+        billingStatus?.store?.id || authenticatedActor?.storeId || null;
+      const cashierId =
+        authenticatedActor?.authType === 'supabase'
+          ? billingStatus?.actor?.id || null
+          : null;
+
+      if (isIndexedDBAvailable()) {
+        const initialRecord = buildOfflineTransactionRecord({
+          order,
+          state: 'LOCAL_PERSISTED',
+          storeId,
+          cashierId,
+          authType: authenticatedActor?.authType ?? null,
+        });
+        const firstWrite = await saveOfflineTransactionRecord(initialRecord);
+        if (!firstWrite.ok) {
+          const errMsg =
+            firstWrite.error ||
+            'Local IndexedDB storage failed. Order was NOT saved locally.';
+          setLocalPersistenceError(errMsg);
+          return { ok: false, error: errMsg };
+        }
+
+        if (targetState !== 'LOCAL_PERSISTED') {
+          if (targetState === 'COMPLETED') {
+            await transitionOfflineTransactionRecord(order.id, 'SERVER_CONFIRMED', {
+              serverOrderId: order.id,
+              serverToken: extra?.serverToken || order.token,
+              serverBusinessDate: extra?.serverBusinessDate || order.businessDate || null,
+              serverReceivedAt: extra?.serverReceivedAt || new Date().toISOString(),
+              lastError: null,
+              lastErrorKind: null,
+            });
+          } else if (targetState === 'RETRYABLE_FAILURE') {
+            await transitionOfflineTransactionRecord(order.id, 'PENDING_SYNC');
+          }
+          const transRes = await transitionOfflineTransactionRecord(
+            order.id,
+            targetState,
+            {
+              ...(extra?.serverToken ? { serverToken: extra.serverToken } : {}),
+              ...(extra?.serverBusinessDate
+                ? { serverBusinessDate: extra.serverBusinessDate }
+                : {}),
+              ...(extra?.serverReceivedAt
+                ? { serverReceivedAt: extra.serverReceivedAt }
+                : {}),
+              ...(extra?.serverReviewStatus
+                ? { serverReviewStatus: extra.serverReviewStatus }
+                : {}),
+            }
+          );
+          if (!transRes.ok) {
+            const errMsg = transRes.error || 'Failed to update transaction state in IndexedDB.';
+            setLocalPersistenceError(errMsg);
+            return { ok: false, error: errMsg };
+          }
+        }
+
+        const mirrorRes = addOrderToHistoryWithStatus({
+          ...order,
+          lifecycleState: targetState,
+        });
+        if (!mirrorRes.ok && mirrorRes.quotaExceeded) {
+          setLocalPersistenceError(
+            'Warning: localStorage mirror quota full (durable IndexedDB copy is preserved).'
+          );
+        }
+        return { ok: true };
+      }
+
+      // Fallback when IndexedDB is unavailable in runtime (e.g. jsdom unit tests)
+      const fallbackWrite = addOrderToHistoryWithStatus({
+        ...order,
+        lifecycleState: targetState,
+      });
+      if (!fallbackWrite.ok) {
+        const errMsg = fallbackWrite.quotaExceeded
+          ? 'Browser local storage quota exceeded. Order was NOT saved — free storage or retry online.'
+          : fallbackWrite.error || 'Local storage write failed. Order was NOT saved.';
+        setLocalPersistenceError(errMsg);
+        return { ok: false, error: errMsg };
+      }
+      return { ok: true };
+    },
+    [
+      authenticatedActor?.authType,
+      authenticatedActor?.storeId,
+      billingStatus?.actor?.id,
+      billingStatus?.store?.id,
+    ]
+  );
 
   // Reconcile active PROCESSING drafts when authoritative Supabase catalog arrives:
   // - Only silently map exact legacy mock-to-DB ID aliases when prices are unchanged.
@@ -575,229 +910,404 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
     }
   }, [catalogSource, catalogItems, isPaymentPreviewOpen, activeOrder]);
 
-  const syncSingleOrderToCloud = useCallback(
-    async (
-      orderToSync: PosOrder,
-      method?: PaymentMethod,
-      tenderedPaise?: number,
-      changePaise?: number
-    ): Promise<boolean> => {
-      if (inFlightSyncIdsRef.current.has(orderToSync.id)) {
-        return false;
-      }
-
-      inFlightSyncIdsRef.current.add(orderToSync.id);
-      try {
-        let preparedOrder = orderToSync;
-        if (catalogSource === 'supabase' && catalogItems.length > 0) {
-          const analysis = analyzeCartCatalogReconciliation(orderToSync, catalogItems);
-          if (analysis.unresolvedItems.length > 0) {
-            const msg = analysis.unresolvedItems.map((u) => u.reason).join(' ');
-            markOrderSyncFailedInHistory(orderToSync.id, msg, 'validation');
-            setCloudSyncError(msg);
-            setSyncRequiresAuth(false);
-            refreshSyncCounters();
-            return false;
-          }
-          if (analysis.hasPriceChanges) {
-            // Never silently change the amount after the customer has already paid
-            const diffSummary = analysis.priceChanges
-              .map(
-                (c) =>
-                  `"${c.productName}" (${formatPaise(c.previousUnitPricePaise)} → ${formatPaise(c.currentUnitPricePaise)})`
-              )
-              .join(', ');
-            const msg = `Price changed after payment for ${diffSummary}. Cannot silently alter paid order total.`;
-            markOrderSyncFailedInHistory(orderToSync.id, msg, 'validation');
-            setCloudSyncError(msg);
-            setSyncRequiresAuth(false);
-            refreshSyncCounters();
-            return false;
-          }
-          if (analysis.changed) {
-            const totals = recalculateOrderTotals(
-              analysis.reconciledItems,
-              orderToSync.discount,
-              orderToSync.taxConfig
-            );
-            preparedOrder = {
-              ...orderToSync,
-              items: analysis.reconciledItems,
-              ...totals,
-            };
-          }
-        }
-
-        const effectiveMethod = method || preparedOrder.paymentMethod || 'CASH';
-        const effectiveTerminalId =
-          preparedOrder.terminalId !== undefined
-            ? preparedOrder.terminalId
-            : billingStatus?.terminal?.id || null;
-        const effectiveBillingSessionId =
-          preparedOrder.billingSessionId !== undefined
-            ? preparedOrder.billingSessionId
-            : null;
-        const effectiveStaffMemberId =
-          preparedOrder.staffMemberId !== undefined
-            ? preparedOrder.staffMemberId
-            : selectedStaffMemberId || null;
-
-        const syncOptions =
-          effectiveTerminalId ||
-            effectiveBillingSessionId ||
-            effectiveStaffMemberId
-            ? {
-              ...(effectiveTerminalId
-                ? { terminalId: effectiveTerminalId }
-                : {}),
-              ...(effectiveBillingSessionId
-                ? { billingSessionId: effectiveBillingSessionId }
-                : {}),
-              ...(effectiveStaffMemberId
-                ? { staffMemberId: effectiveStaffMemberId }
-                : {}),
-            }
-            : undefined;
-        const res = await pushOrderToDatabase(
-          preparedOrder,
-          effectiveMethod,
-          tenderedPaise ?? preparedOrder.tenderedPaise,
-          changePaise ?? preparedOrder.changePaise,
-          undefined,
-          syncOptions
-        );
-
-        if (res.success) {
-          if (
-            res.delayedReview ||
-            res.data?.delayed_review === true ||
-            res.data?.status === 'PENDING_OWNER_REVIEW' ||
-            res.data?.review_status === 'PENDING_REVIEW' ||
-            res.data?.review_status === 'REJECTED'
-          ) {
-            if (
-              res.reviewStatus === 'REJECTED' ||
-              res.data?.review_status === 'REJECTED'
-            ) {
-              const reason =
-                res.rejectionReason ||
-                res.data?.rejection_reason ||
-                'Rejected by owner during delayed offline order review.';
-              markOrderRejectedInHistory(orderToSync.id, reason);
-              setCloudSyncError(`Order ${orderToSync.token} rejected by owner: ${reason}`);
-            } else {
-              markOrderPendingOwnerReviewInHistory(orderToSync.id, res.data);
-              setCloudSyncError(
-                `Order ${orderToSync.token} awaits owner review because its original billing session was already stopped.`
-              );
-            }
-            setSyncRequiresAuth(false);
-            refreshSyncCounters();
-            if (billingStatusLoaded) {
-              void refreshBillingStatus();
-            }
-            return false;
-          }
-
-          markOrderSyncedInHistory(orderToSync.id, res.data);
-          setCloudSyncError(null);
-          setSyncRequiresAuth(false);
-          refreshSyncCounters();
-          if (billingStatusLoaded) {
-            void refreshBillingStatus();
-          }
-          return true;
-        }
-
-        const errMsg = res.error || 'Failed to push order to database';
-        const kind = classifySyncError(errMsg);
-        markOrderSyncFailedInHistory(orderToSync.id, errMsg, kind);
-        setCloudSyncError(errMsg);
-        setSyncRequiresAuth(kind === 'auth_expired');
-        refreshSyncCounters();
-        if (
-          /billing session inactive|billing is currently stopped/i.test(errMsg)
-        ) {
-          setBillingFeedback({
-            type: 'error',
-            message: errMsg,
-          });
-          void refreshBillingStatus();
-        }
-        return false;
-      } catch (err: any) {
-        const errMsg = err?.message || 'Unexpected cloud sync failure';
-        const kind = classifySyncError(errMsg);
-        markOrderSyncFailedInHistory(orderToSync.id, errMsg, kind);
-        setCloudSyncError(errMsg);
-        setSyncRequiresAuth(kind === 'auth_expired');
-        refreshSyncCounters();
-        return false;
-      } finally {
-        inFlightSyncIdsRef.current.delete(orderToSync.id);
-      }
-    },
-    [
-      catalogSource,
-      catalogItems,
-      refreshSyncCounters,
-      billingStatus,
-      selectedStaffMemberId,
-      billingStatusLoaded,
-      refreshBillingStatus,
-    ]
-  );
-
   const handleRetryPendingSync = useCallback(
-    async (specificOrderId?: string): Promise<boolean> => {
+    async (
+      specificOrderId?: string,
+      options?: { force?: boolean }
+    ): Promise<boolean> => {
+      const forceRetry = options?.force !== false;
       setIsRetryingSync(true);
       try {
+        let liveCatalogItems = catalogItems;
+        let liveCatalogAuth = catalogSource === 'supabase';
         if (typeof navigator === 'undefined' || navigator.onLine) {
-          await refreshCatalog();
+          const refreshed = await refreshCatalog();
+          if (refreshed && refreshed.items.length > 0) {
+            liveCatalogItems = refreshed.items;
+            liveCatalogAuth = true;
+          }
         }
-        const history = loadOrderHistory();
-        const targets = specificOrderId
-          ? history.filter(
-            (o) =>
-              o.id === specificOrderId &&
-              o.syncStatus !== 'SYNCED' &&
-              o.syncStatus !== 'REJECTED'
-          )
-          : history.filter(
-            (o) => o.syncStatus === 'PENDING_SYNC' || o.syncStatus === 'SYNC_FAILED'
-          );
 
-        let allOk = true;
-        for (const ord of targets) {
-          const ok = await syncSingleOrderToCloud(ord);
-          if (!ok) allOk = false;
+        const actorContext: SyncActorContext = {
+          storeId: billingStatus?.store?.id || authenticatedActor?.storeId || null,
+          authType: authenticatedActor?.authType ?? null,
+          staffMemberId:
+            isPinAuthenticatedStaff && authenticatedActor?.staffMemberId
+              ? authenticatedActor.staffMemberId
+              : null,
+          role: authenticatedActor?.role ?? null,
+        };
+
+        const useIdb = isIndexedDBAvailable();
+        const fallbackDeps = useIdb
+          ? undefined
+          : {
+            loadTransactions: async (): Promise<OfflineTransactionRecord[]> => {
+              const history = loadOrderHistory();
+              return history
+                .filter((o) => !isLegacyLocalOnlyOrder(o) && o.status === 'COMPLETED')
+                .map((o) =>
+                  buildOfflineTransactionRecord({
+                    order: o,
+                    state: mapOrderToLifecycleState(o),
+                    storeId: actorContext.storeId,
+                    authType: actorContext.authType,
+                  })
+                );
+            },
+            transitionTransaction: async (
+              localId: string,
+              nextState: TransactionLifecycleState,
+              patch?: Partial<
+                Omit<
+                  OfflineTransactionRecord,
+                  'localId' | 'idempotencyKey' | 'schemaVersion' | 'state'
+                >
+              >
+            ): Promise<OfflineTransactionRecord | null> => {
+              const current = loadOrderHistory().find((o) => o.id === localId);
+              if (!current) return null;
+              assertValidTransactionTransition(
+                mapOrderToLifecycleState(current),
+                nextState,
+                localId
+              );
+              if (nextState === 'COMPLETED' || nextState === 'SERVER_CONFIRMED') {
+                const tokenStr = patch?.serverToken || current.token;
+                const parts = tokenStr.split('-');
+                const seqNum = parseInt(parts[1] || '', 10);
+                markOrderSyncedInHistory(localId, {
+                  ...(parts.length === 2 && Number.isFinite(seqNum)
+                    ? { token_terminal: parts[0], token_seq: seqNum }
+                    : {}),
+                  business_date: patch?.serverBusinessDate || current.businessDate,
+                });
+              } else if (nextState === 'PENDING_OWNER_REVIEW') {
+                markOrderPendingOwnerReviewInHistory(localId, {
+                  business_date: patch?.serverBusinessDate || current.businessDate,
+                  server_received_at: patch?.serverReceivedAt ?? null,
+                });
+              } else if (nextState === 'SERVER_REJECTED') {
+                if (patch?.serverReviewStatus === 'REJECTED') {
+                  markOrderRejectedInHistory(
+                    localId,
+                    patch?.lastError || 'Rejected by owner.'
+                  );
+                } else {
+                  markOrderSyncFailedInHistory(
+                    localId,
+                    patch?.lastError || 'Rejected by server.',
+                    patch?.lastErrorKind || 'validation'
+                  );
+                }
+              } else if (
+                nextState === 'RETRYABLE_FAILURE' ||
+                nextState === 'MANUAL_REVIEW'
+              ) {
+                if (patch?.serverReviewStatus === 'REJECTED') {
+                  markOrderRejectedInHistory(
+                    localId,
+                    patch?.lastError || 'Rejected by owner.'
+                  );
+                } else {
+                  const updated = loadOrderHistory().map((o) =>
+                    o.id === localId
+                      ? {
+                        ...o,
+                        syncStatus: 'SYNC_FAILED' as const,
+                        lifecycleState: nextState,
+                        syncError: patch?.lastError || 'Sync failed.',
+                        syncErrorKind: patch?.lastErrorKind || 'validation',
+                        syncRequiresAuth: Boolean(patch?.requiresAuth),
+                        ...(patch?.requiresCashierSwitch
+                          ? { requiresCashierSwitch: true }
+                          : {}),
+                      }
+                      : o
+                  );
+                  saveOrderHistoryWithStatus(updated);
+                }
+              } else if (nextState === 'SYNCING' || nextState === 'PENDING_SYNC') {
+                const updated = loadOrderHistory().map((o) =>
+                  o.id === localId
+                    ? {
+                      ...o,
+                      syncStatus: 'PENDING_SYNC' as const,
+                      lifecycleState: nextState,
+                    }
+                    : o
+                );
+                saveOrderHistoryWithStatus(updated);
+              }
+              const updatedOrder = loadOrderHistory().find((o) => o.id === localId);
+              return updatedOrder
+                ? buildOfflineTransactionRecord({
+                  order: updatedOrder,
+                  state: nextState,
+                  storeId: actorContext.storeId,
+                  authType: actorContext.authType,
+                })
+                : null;
+            },
+            recordLastSyncAt: async (iso: string) => {
+              setLastSuccessfulSyncAt(iso);
+            },
+          };
+
+        const batch = await runOfflineSyncBatch({
+          actor: actorContext,
+          catalogItems: liveCatalogItems,
+          catalogIsAuthoritative: liveCatalogAuth,
+          specificOrderId,
+          force: forceRetry,
+          deps: fallbackDeps,
+        });
+
+        // Mirror IDB states back into orderHistory
+        if (useIdb) {
+          const idbRes = await getAllOfflineTransactionRecords();
+          for (const rec of idbRes.data || []) {
+            addOrderToHistory(offlineRecordToPosOrder(rec));
+          }
         }
+
+        if (batch.lastSuccessfulSyncAt) {
+          setLastSuccessfulSyncAt(batch.lastSuccessfulSyncAt);
+        }
+
+        if (batch.authExpired) {
+          setSyncRequiresAuth(true);
+          const authErr =
+            batch.results.find((r) => r.outcome === 'AUTH_REQUIRED')?.error ||
+            'Authentication session expired.';
+          setCloudSyncError(authErr);
+          markBackendUnavailable(authErr, true);
+        } else if (batch.retryableFailureCount > 0) {
+          const netErr =
+            batch.results.find((r) => r.outcome === 'RETRYABLE_FAILURE')?.error ||
+            'Network unavailable during sync.';
+          setCloudSyncError(netErr);
+          setSyncRequiresAuth(false);
+          markBackendUnavailable(netErr, false);
+        } else if (batch.manualReviewCount > 0) {
+          const revErr =
+            batch.results.find(
+              (r) =>
+                r.outcome === 'MANUAL_REVIEW' ||
+                r.outcome === 'SKIPPED_ACTOR_MISMATCH'
+            )?.error || 'Order requires manual attention.';
+          setCloudSyncError(revErr);
+          setSyncRequiresAuth(false);
+          markBackendOnline();
+          if (/billing session inactive|billing is currently stopped/i.test(revErr)) {
+            setBillingFeedback({ type: 'error', message: revErr });
+            void refreshBillingStatus();
+          }
+        } else if (batch.pendingOwnerReviewCount > 0) {
+          setCloudSyncError(
+            `${batch.pendingOwnerReviewCount} offline order(s) await owner review before inclusion in finalized sales.`
+          );
+          setSyncRequiresAuth(false);
+          markBackendOnline();
+        } else if (batch.syncedCount > 0) {
+          setCloudSyncError(null);
+          setSyncRequiresAuth(false);
+          markBackendOnline();
+        }
+
         refreshSyncCounters();
-        return allOk;
+        if (
+          billingStatusLoaded &&
+          (batch.syncedCount > 0 || batch.pendingOwnerReviewCount > 0)
+        ) {
+          void refreshBillingStatus();
+        }
+
+        return (
+          batch.totalEligible > 0 &&
+          batch.retryableFailureCount === 0 &&
+          batch.manualReviewCount === 0 &&
+          !batch.authExpired &&
+          batch.pendingOwnerReviewCount === 0
+        );
       } finally {
         setIsRetryingSync(false);
       }
     },
-    [refreshCatalog, refreshSyncCounters, syncSingleOrderToCloud]
+    [
+      authenticatedActor?.authType,
+      authenticatedActor?.role,
+      authenticatedActor?.staffMemberId,
+      authenticatedActor?.storeId,
+      billingStatus?.store?.id,
+      billingStatusLoaded,
+      catalogItems,
+      catalogSource,
+      isPinAuthenticatedStaff,
+      markBackendOnline,
+      markBackendUnavailable,
+      refreshBillingStatus,
+      refreshCatalog,
+      refreshSyncCounters,
+    ]
   );
 
-  // Automatically retry pending / network-failed orders when connectivity returns
+  // Automatically monitor connectivity, recover on reconnect, listen to multi-tab broadcasts,
+  // and schedule bounded exponential-backoff retries when backend is available.
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const onOnline = () => {
-      const history = loadOrderHistory();
-      const hasRetryable = history.some(
-        (o) =>
-          o.syncStatus === 'PENDING_SYNC' ||
-          (o.syncStatus === 'SYNC_FAILED' && o.syncErrorKind === 'network')
-      );
-      if (hasRetryable) {
-        void handleRetryPendingSync();
-      }
+
+    const handleOnline = () => {
+      void (async () => {
+        const snap = await checkBackendConnectivity();
+        if (snap.status === 'ONLINE') {
+          await refreshBillingStatus();
+          await refreshCatalog();
+          const history = loadOrderHistory();
+          if (history.some(isActionableUnsyncedOrder)) {
+            await handleRetryPendingSync();
+          }
+        }
+      })();
     };
-    window.addEventListener('online', onOnline);
-    return () => window.removeEventListener('online', onOnline);
-  }, [handleRetryPendingSync]);
+
+    const handleOffline = () => {
+      markBackendUnavailable('Internet connection lost (browser offline).', false);
+    };
+
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+
+    const unsubscribeBroadcast = subscribeToSyncBroadcasts(() => {
+      if (isIndexedDBAvailable()) {
+        void getAllOfflineTransactionRecords().then((res) => {
+          for (const rec of res.data || []) {
+            addOrderToHistory(offlineRecordToPosOrder(rec));
+          }
+          refreshSyncCounters();
+        });
+      } else {
+        refreshSyncCounters();
+      }
+    });
+
+    // Periodic health probe in live browser sessions (skipped under Vitest unit tests)
+    const isTestEnv =
+      typeof process !== 'undefined' && Boolean(process.env?.VITEST);
+    const healthTimer = isTestEnv
+      ? null
+      : setInterval(() => {
+        if (document.visibilityState === 'hidden') return;
+        void checkBackendConnectivity().then((snap) => {
+          if (snap.status === 'ONLINE' && !snap.authExpired) {
+            const history = loadOrderHistory();
+            if (history.some(isActionableUnsyncedOrder) && !isRetryingSync) {
+              void handleRetryPendingSync(undefined, { force: false });
+            }
+          }
+        });
+      }, 30_000);
+
+    // Bounded exponential-backoff scheduled retry for retryable failures when online
+    let backoffTimer: ReturnType<typeof setTimeout> | null = null;
+    let cancelled = false;
+    if (
+      !isTestEnv &&
+      connectivity.status === 'ONLINE' &&
+      !syncRequiresAuth &&
+      !isRetryingSync
+    ) {
+      const scheduleFromHistoryOrIdb = async () => {
+        let nextRetryMs: number | null = null;
+        if (isIndexedDBAvailable()) {
+          const res = await getAllOfflineTransactionRecords();
+          for (const rec of res.data || []) {
+            if (
+              (rec.state === 'RETRYABLE_FAILURE' || rec.state === 'PENDING_SYNC') &&
+              (rec.retryMetadata.attemptCount || 0) < 10 &&
+              rec.retryMetadata.nextRetryAt
+            ) {
+              const t = Date.parse(rec.retryMetadata.nextRetryAt);
+              if (!Number.isNaN(t)) {
+                nextRetryMs = nextRetryMs === null ? t : Math.min(nextRetryMs, t);
+              }
+            }
+          }
+        } else {
+          for (const ord of loadOrderHistory()) {
+            if (
+              !isLegacyLocalOnlyOrder(ord) &&
+              ord.nextRetryAt &&
+              (ord.syncRetryCount || 0) < 10 &&
+              isActionableUnsyncedOrder(ord)
+            ) {
+              const t = Date.parse(ord.nextRetryAt);
+              if (!Number.isNaN(t)) {
+                nextRetryMs = nextRetryMs === null ? t : Math.min(nextRetryMs, t);
+              }
+            }
+          }
+        }
+        if (cancelled || nextRetryMs === null) return;
+        const waitMs = Math.max(500, Math.min(120_000, nextRetryMs - Date.now()));
+        backoffTimer = setTimeout(() => {
+          void handleRetryPendingSync(undefined, { force: false });
+        }, waitMs);
+      };
+      void scheduleFromHistoryOrIdb();
+    }
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      unsubscribeBroadcast();
+      if (healthTimer) clearInterval(healthTimer);
+      if (backoffTimer) clearTimeout(backoffTimer);
+    };
+  }, [
+    checkBackendConnectivity,
+    connectivity.status,
+    handleRetryPendingSync,
+    isRetryingSync,
+    markBackendUnavailable,
+    refreshBillingStatus,
+    refreshCatalog,
+    refreshSyncCounters,
+    syncRequiresAuth,
+  ]);
+
+  // After a cold offline recovery reload into the live authenticated Staff POS,
+  // automatically trigger a single idempotent sync pass once connectivity is verified.
+  useEffect(() => {
+    const isTestEnv =
+      typeof process !== 'undefined' && Boolean(process.env?.VITEST);
+    if (isTestEnv || hasTriggeredInitialOnlineSyncRef.current) return;
+    if (
+      pendingSyncCount <= 0 ||
+      !billingStatusLoaded ||
+      syncRequiresAuth ||
+      isRetryingSync ||
+      !getBrowserOnlineFlag()
+    ) {
+      return;
+    }
+
+    hasTriggeredInitialOnlineSyncRef.current = true;
+    void (async () => {
+      const snap = await checkBackendConnectivity();
+      if (snap.status === 'ONLINE' && !snap.authExpired) {
+        await handleRetryPendingSync(undefined, { force: false });
+      }
+    })();
+  }, [
+    billingStatusLoaded,
+    checkBackendConnectivity,
+    handleRetryPendingSync,
+    isRetryingSync,
+    pendingSyncCount,
+    syncRequiresAuth,
+  ]);
 
   // Products for currently selected category (dynamic live catalog)
   const categoryProducts = useMemo(() => {
@@ -882,6 +1392,7 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
     // Legacy mock single-scoop gelato cup (85ml direct add in Gelato/Frequent tabs)
     if (item.categoryId === 'gelato' && item.interactionType === 'gelato_sizes') {
       pendingCheckoutAttemptRef.current.delete(activeOrder.id);
+      invalidateLiveCheckoutToken(activeOrder.id);
       setOrders((prev) =>
         prev.map((o) =>
           o.id === activeOrder.id
@@ -901,6 +1412,7 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
 
     // Direct add to active order (products without variants)
     pendingCheckoutAttemptRef.current.delete(activeOrder.id);
+    invalidateLiveCheckoutToken(activeOrder.id);
     setOrders((prev) =>
       prev.map((o) =>
         o.id === activeOrder.id
@@ -933,6 +1445,7 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
       return;
     }
     pendingCheckoutAttemptRef.current.delete(activeOrder.id);
+    invalidateLiveCheckoutToken(activeOrder.id);
 
     setOrders((prev) =>
       prev.map((o) =>
@@ -984,6 +1497,7 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
         : totalPricePaise;
 
     pendingCheckoutAttemptRef.current.delete(activeOrder.id);
+    invalidateLiveCheckoutToken(activeOrder.id);
 
     setOrders((prev) =>
       prev.map((o) =>
@@ -1009,6 +1523,7 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
     const item = activeOrder.items.find((i) => i.lineId === lineId);
     if (!item) return;
     pendingCheckoutAttemptRef.current.delete(activeOrder.id);
+    invalidateLiveCheckoutToken(activeOrder.id);
 
     setOrders((prev) =>
       prev.map((o) =>
@@ -1024,6 +1539,7 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
     const item = activeOrder.items.find((i) => i.lineId === lineId);
     if (!item) return;
     pendingCheckoutAttemptRef.current.delete(activeOrder.id);
+    invalidateLiveCheckoutToken(activeOrder.id);
 
     setOrders((prev) =>
       prev.map((o) =>
@@ -1037,6 +1553,7 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
   const handleRemoveItem = (lineId: string) => {
     if (activeOrder.status === 'COMPLETED' || checkoutSubmittingRef.current) return;
     pendingCheckoutAttemptRef.current.delete(activeOrder.id);
+    invalidateLiveCheckoutToken(activeOrder.id);
     setOrders((prev) =>
       prev.map((o) => (o.id === activeOrder.id ? removeOrderItem(o, lineId) : o))
     );
@@ -1045,6 +1562,7 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
   const handleClearCart = () => {
     if (activeOrder.status === 'COMPLETED' || checkoutSubmittingRef.current) return;
     pendingCheckoutAttemptRef.current.delete(activeOrder.id);
+    invalidateLiveCheckoutToken(activeOrder.id);
     setOrders((prev) =>
       prev.map((o) => (o.id === activeOrder.id ? clearOrderItems(o) : o))
     );
@@ -1053,6 +1571,7 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
   const handleApplyDiscount = (discount: DiscountConfig) => {
     if (activeOrder.status === 'COMPLETED' || checkoutSubmittingRef.current) return;
     pendingCheckoutAttemptRef.current.delete(activeOrder.id);
+    invalidateLiveCheckoutToken(activeOrder.id);
     setOrders((prev) =>
       prev.map((o) => (o.id === activeOrder.id ? applyOrderDiscount(o, discount) : o))
     );
@@ -1078,6 +1597,7 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
 
   const finalizeTicketAndAdvance = useCallback((completedOrderId: string) => {
     pendingCheckoutAttemptRef.current.delete(completedOrderId);
+    invalidateLiveCheckoutToken(completedOrderId);
     const otherProcessing = ordersRef.current.filter(
       (o) => o.id !== completedOrderId && o.status === 'PROCESSING'
     );
@@ -1100,18 +1620,26 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
     setIsPaymentPreviewOpen(false);
   }, []);
 
+  const activeOrderIdForToken = activeOrder.id;
+
   const handleClosePaymentPreview = useCallback(() => {
     if (checkoutSubmittingRef.current) return;
+    invalidateLiveCheckoutToken(activeOrderIdForToken);
     setIsPaymentPreviewOpen(false);
     setCheckoutError(null);
     setCatalogReconciliation(null);
-  }, []);
+  }, [activeOrderIdForToken, setCheckoutError, setIsPaymentPreviewOpen]);
+
+  const handlePaymentDetailsChanged = useCallback(() => {
+    invalidateLiveCheckoutToken(activeOrderIdForToken);
+  }, [activeOrderIdForToken]);
 
   const handleAcceptPriceChanges = useCallback(() => {
     if (checkoutSubmittingRef.current || !catalogReconciliation) return;
     const targetOrderId = activeOrder.id;
     const { reconciledItems } = catalogReconciliation;
     pendingCheckoutAttemptRef.current.delete(targetOrderId);
+    invalidateLiveCheckoutToken(targetOrderId);
 
     setOrders((prev) =>
       prev.map((o) => {
@@ -1136,6 +1664,7 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
       catalogReconciliation.unresolvedItems.map((u) => u.item.lineId)
     );
     pendingCheckoutAttemptRef.current.delete(targetOrderId);
+    invalidateLiveCheckoutToken(targetOrderId);
 
     const currentOrder = ordersRef.current.find((o) => o.id === targetOrderId);
     const remainingItems = (currentOrder?.items || []).filter(
@@ -1164,7 +1693,7 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
 
   const handleOpenPaymentPreview = () => {
     if (checkoutSubmittingRef.current) return;
-    if (isBillingLoading) {
+    if (isBillingLoading && !billingStatusLoaded) {
       setBillingFeedback({
         type: 'error',
         message:
@@ -1177,7 +1706,7 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
         type: 'error',
         message:
           billingStatusError ||
-          'Billing session status is unavailable. Start billing before proceeding to payment.',
+          'Billing session status is unavailable. Refresh billing status or sign in again before proceeding to payment.',
       });
       return;
     }
@@ -1185,7 +1714,7 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
       setBillingFeedback({
         type: 'error',
         message:
-          'Billing is currently stopped. Click START BILLING before proceeding to payment.',
+          'Billing is currently closed. Checkout is blocked until an active billing session is confirmed by the server.',
       });
       return;
     }
@@ -1209,12 +1738,13 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
     }
   };
 
-  // Workflow: Server-Confirmed Payment Checkout
+  // Workflow: Server-Confirmed Payment Checkout with Payment-Bound Live Authorization
   // Never clears the cart or closes the dialog before the server confirms completion.
   const handleConfirmPayment = async (
     method: PaymentMethod,
     tenderedPaise?: number,
-    changePaise?: number
+    changePaise?: number,
+    paymentDetails?: PaymentConfirmationDetails
   ): Promise<void> => {
     // 1. Synchronous duplicate-submission lock (blocks rapid double-clicks even within the same tick)
     if (checkoutSubmittingRef.current) return;
@@ -1237,14 +1767,41 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
       return;
     }
 
-    if (method === 'CASH') {
+    const paymentCheck = normalizeAndValidatePayments(
+      paymentDetails?.payments,
+      method,
+      targetOrder.totalPaise,
+      paymentDetails?.upiUtr ?? null
+    );
+    if (!paymentCheck.valid) {
+      setCheckoutError(formatCheckoutError(paymentCheck.error, 'validation'));
+      return;
+    }
+
+    const cashRequiredPaise = paymentCheck.payments
+      .filter((p) => p.method === 'cash')
+      .reduce((sum, p) => sum + p.amount_paise, 0);
+    const isSingleCashTender =
+      paymentCheck.payments.length === 1 && paymentCheck.payments[0].method === 'cash';
+
+    if (cashRequiredPaise > 0 && (isSingleCashTender || tenderedPaise !== undefined)) {
       if (
         typeof tenderedPaise !== 'number' ||
         !Number.isInteger(tenderedPaise) ||
-        tenderedPaise < targetOrder.totalPaise
+        tenderedPaise < cashRequiredPaise
       ) {
-        const errMsg = 'Cash tendered must be greater than or equal to the final payable amount.';
+        const errMsg =
+          isSingleCashTender
+            ? 'Cash tendered must be greater than or equal to the final payable amount.'
+            : 'Cash tendered amount must be greater than or equal to the cash payable amount.';
         setCheckoutError(formatCheckoutError(errMsg, 'validation'));
+        return;
+      }
+      if (
+        changePaise !== undefined &&
+        (!Number.isInteger(changePaise) || changePaise !== tenderedPaise - cashRequiredPaise)
+      ) {
+        setCheckoutError(formatCheckoutError('Cash change amount does not match tendered cash.', 'validation'));
         return;
       }
     }
@@ -1277,6 +1834,7 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
           const analysis = analyzeCartCatalogReconciliation(targetOrder, authoritativeCatalog);
           if (analysis.hasBlockingIssues) {
             // Stop checkout and show the cashier the exact price/availability difference
+            invalidateLiveCheckoutToken(targetOrder.id);
             setCatalogReconciliation(analysis);
             return;
           }
@@ -1311,12 +1869,28 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
           null,
       };
 
+      const persistedPayments =
+        Array.isArray(paymentDetails?.payments) && paymentDetails.payments.length > 0
+          ? paymentCheck.payments.map((p) => ({
+            method: p.method,
+            amountPaise: p.amount_paise,
+            upiUtr: p.upi_utr,
+          }))
+          : undefined;
+      const singleUpiUtr =
+        paymentCheck.payments.length === 1 && paymentCheck.payments[0].method === 'upi'
+          ? paymentCheck.payments[0].upi_utr
+          : null;
+
       const completedOrder = completeOrderPayment(
         orderForSubmission,
         method,
         tenderedPaise,
         changePaise,
-        attemptMeta.completedAt
+        attemptMeta.completedAt,
+        persistedPayments || singleUpiUtr
+          ? { upiUtr: singleUpiUtr, payments: persistedPayments }
+          : undefined
       );
 
       const candidateOrder: PosOrder = {
@@ -1333,10 +1907,88 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
       // Record attempt metadata right before calling the server so thrown network timeouts preserve it
       pendingCheckoutAttemptRef.current.set(targetOrder.id, attemptMeta);
 
+      // 3B. Acquire or reuse an in-memory-only payment-bound live checkout authorization token
+      //     (never stored in localStorage; bound to exact cart, discount, payment methods, split, and UPI UTR).
+      const bindingFingerprint = computeOrderCheckoutFingerprint(
+        orderForSubmission,
+        paymentCheck.payments,
+        {
+          terminalId: attemptMeta.terminalId,
+          billingSessionId: attemptMeta.billingSessionId,
+          staffMemberId: attemptMeta.staffMemberId,
+        }
+      );
+
+      let liveCheckoutToken =
+        getValidLiveCheckoutToken(targetOrder.id, bindingFingerprint)?.token ?? null;
+
+      if (!liveCheckoutToken && typeof prepareLiveCheckout === 'function') {
+        const prepRes = await prepareLiveCheckout(
+          orderForSubmission,
+          method,
+          candidateOrder.tenderedPaise,
+          candidateOrder.changePaise,
+          paymentDetails?.payments,
+          {
+            ...(singleUpiUtr ? { upiUtr: singleUpiUtr } : {}),
+            ...(attemptMeta.terminalId ? { terminalId: attemptMeta.terminalId } : {}),
+            ...(attemptMeta.billingSessionId
+              ? { billingSessionId: attemptMeta.billingSessionId }
+              : {}),
+            ...(attemptMeta.staffMemberId
+              ? { staffMemberId: attemptMeta.staffMemberId }
+              : {}),
+          }
+        );
+
+        if (!prepRes.success || !prepRes.token) {
+          const prepErr = prepRes.error || 'Failed to authorize live checkout on server.';
+          let prepKind = classifySyncError(prepErr);
+          if (prepKind === 'unknown' && typeof navigator !== 'undefined' && navigator.onLine === false) {
+            prepKind = 'network';
+          }
+          if (prepKind === 'network') {
+            setCheckoutError(formatCheckoutError(prepErr, 'network'));
+            setCloudSyncError(prepErr);
+            setSyncRequiresAuth(false);
+            return;
+          }
+          pendingCheckoutAttemptRef.current.delete(targetOrder.id);
+          invalidateLiveCheckoutToken(targetOrder.id);
+          const formattedPrep = formatCheckoutError(prepErr, prepKind);
+          setCheckoutError(formattedPrep);
+          setCloudSyncError(prepErr);
+          setSyncRequiresAuth(prepKind === 'auth_expired');
+          if (formattedPrep.isBillingStopped) {
+            setBillingFeedback({ type: 'error', message: formattedPrep.message });
+            void refreshBillingStatus();
+          }
+          return;
+        }
+
+        const nowIso = prepRes.serverNow || new Date().toISOString();
+        const expiresIso =
+          prepRes.expiresAt || new Date(Date.now() + 120_000).toISOString();
+        setLiveCheckoutToken({
+          token: prepRes.token,
+          authorizationId: prepRes.data?.authorization_id ?? null,
+          orderId: targetOrder.id,
+          payloadHash: prepRes.payloadHash || '',
+          fingerprint: bindingFingerprint,
+          issuedAt: nowIso,
+          expiresAt: expiresIso,
+          billingSessionId: attemptMeta.billingSessionId,
+          terminalId: attemptMeta.terminalId,
+        });
+        liveCheckoutToken = prepRes.token;
+      }
+
       const syncOptions =
         attemptMeta.terminalId ||
           attemptMeta.billingSessionId ||
-          attemptMeta.staffMemberId
+          attemptMeta.staffMemberId ||
+          singleUpiUtr ||
+          liveCheckoutToken
           ? {
             ...(attemptMeta.terminalId ? { terminalId: attemptMeta.terminalId } : {}),
             ...(attemptMeta.billingSessionId
@@ -1344,6 +1996,10 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
               : {}),
             ...(attemptMeta.staffMemberId
               ? { staffMemberId: attemptMeta.staffMemberId }
+              : {}),
+            ...(singleUpiUtr ? { upiUtr: singleUpiUtr } : {}),
+            ...(liveCheckoutToken
+              ? { liveCheckoutToken, submissionMode: 'LIVE' as const }
               : {}),
           }
           : undefined;
@@ -1354,11 +2010,12 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
         method,
         candidateOrder.tenderedPaise,
         candidateOrder.changePaise,
-        undefined,
+        paymentDetails?.payments,
         syncOptions
       );
 
       if (res.success) {
+        markBackendOnline();
         // 4A. Delayed Owner Review branch (original session stopped while order was in flight)
         if (
           res.delayedReview ||
@@ -1367,15 +2024,32 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
           res.data?.review_status === 'PENDING_REVIEW' ||
           res.data?.review_status === 'REJECTED'
         ) {
-          addOrderToHistory(candidateOrder);
-          if (
+          const isRejected =
             res.reviewStatus === 'REJECTED' ||
-            res.data?.review_status === 'REJECTED'
-          ) {
-            const reason =
-              res.rejectionReason ||
-              res.data?.rejection_reason ||
-              'Rejected by owner during delayed offline order review.';
+            res.data?.review_status === 'REJECTED';
+          const reason =
+            res.rejectionReason ||
+            res.data?.rejection_reason ||
+            'Rejected by owner during delayed offline order review.';
+          const persistRes = await persistOrderDurably(
+            {
+              ...candidateOrder,
+              syncStatus: isRejected ? 'REJECTED' : 'PENDING_OWNER_REVIEW',
+              delayedReviewStatus: isRejected ? 'REJECTED' : 'PENDING_REVIEW',
+              syncError: isRejected ? `Owner Rejected: ${reason}` : 'Awaiting Owner Review.',
+            },
+            isRejected ? 'SERVER_REJECTED' : 'PENDING_OWNER_REVIEW',
+            {
+              serverBusinessDate: res.data?.business_date ?? candidateOrder.businessDate ?? null,
+              serverReceivedAt: res.data?.server_received_at ?? new Date().toISOString(),
+              serverReviewStatus: isRejected ? 'REJECTED' : 'PENDING_REVIEW',
+            }
+          );
+          if (!persistRes.ok) {
+            setCheckoutError(formatCheckoutError(persistRes.error, 'unknown'));
+            return;
+          }
+          if (isRejected) {
             markOrderRejectedInHistory(candidateOrder.id, reason);
             setCloudSyncError(`Order ${candidateOrder.token} rejected by owner: ${reason}`);
           } else {
@@ -1393,9 +2067,35 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
           return;
         }
 
-        // 4B. Server-confirmed COMPLETED checkout: only NOW save as SYNCED and reset the completed ticket
-        addOrderToHistory(candidateOrder);
+        // 4B. Server-confirmed COMPLETED checkout: persist durably and reset the completed ticket
+        const confirmedSyncedAt =
+          typeof res.data?.server_received_at === 'string'
+            ? res.data.server_received_at
+            : new Date().toISOString();
+        const serverToken =
+          res.data?.token_terminal && res.data?.token_seq
+            ? `${res.data.token_terminal}-${String(res.data.token_seq).padStart(3, '0')}`
+            : candidateOrder.token;
+        const persistRes = await persistOrderDurably(
+          {
+            ...candidateOrder,
+            token: serverToken,
+            syncStatus: 'SYNCED',
+            syncedAt: confirmedSyncedAt,
+          },
+          'COMPLETED',
+          {
+            serverToken,
+            serverBusinessDate: res.data?.business_date ?? candidateOrder.businessDate ?? null,
+            serverReceivedAt: confirmedSyncedAt,
+          }
+        );
+        if (!persistRes.ok) {
+          setCheckoutError(formatCheckoutError(persistRes.error, 'unknown'));
+          return;
+        }
         markOrderSyncedInHistory(candidateOrder.id, res.data);
+        setLastSuccessfulSyncAt(confirmedSyncedAt);
         setCloudSyncError(null);
         setSyncRequiresAuth(false);
         refreshSyncCounters();
@@ -1414,14 +2114,16 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
       }
 
       if (kind === 'network') {
+        markBackendUnavailable(rawErr, false);
         setCheckoutError(formatCheckoutError(rawErr, 'network'));
         setCloudSyncError(rawErr);
         setSyncRequiresAuth(false);
         return;
       }
 
-      // Server validation or auth rejection — clear attempt metadata so cashier can correct cart & re-submit
+      // Server validation or auth rejection — clear attempt metadata & invalidate token so cashier can correct & re-authorize
       pendingCheckoutAttemptRef.current.delete(targetOrder.id);
+      invalidateLiveCheckoutToken(targetOrder.id);
       const formatted = formatCheckoutError(rawErr, kind);
       setCheckoutError(formatted);
       setCloudSyncError(rawErr);
@@ -1458,6 +2160,7 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
       }
 
       if (kind === 'network') {
+        markBackendUnavailable(rawErr, false);
         setCheckoutError(formatCheckoutError(rawErr, 'network'));
         setCloudSyncError(rawErr);
         setSyncRequiresAuth(false);
@@ -1473,17 +2176,68 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
     }
   };
 
-  // Explicit offline fallback action — ONLY permitted after a genuine network failure
-  const handleQueueOfflineOrder = (
+  // Explicit offline fallback or proactive offline save — durably persists to IndexedDB first.
+  // Never persists any live checkout token; offline sync routes fail-closed to Owner review.
+  const handleQueueOfflineOrder = async (
     method: PaymentMethod,
     tenderedPaise?: number,
-    changePaise?: number
+    changePaise?: number,
+    paymentDetails?: PaymentConfirmationDetails
   ) => {
     if (checkoutSubmittingRef.current) return;
-    if (checkoutError?.kind !== 'network') return;
+    if (checkoutError?.kind !== 'network' && connectivityRef.current.status === 'ONLINE') {
+      return;
+    }
 
     const targetOrder = ordersRef.current.find((o) => o.id === activeOrder.id) || activeOrder;
-    if (!targetOrder || targetOrder.items.length === 0) return;
+    if (!targetOrder || targetOrder.items.length === 0 || targetOrder.totalPaise <= 0) return;
+
+    const singleUtr = method === 'UPI' ? paymentDetails?.upiUtr ?? null : null;
+    const candidatePayments =
+      Array.isArray(paymentDetails?.payments) && paymentDetails.payments.length > 0
+        ? paymentDetails.payments
+        : [
+          {
+            method,
+            amountPaise: targetOrder.totalPaise,
+            upiUtr: singleUtr,
+          },
+        ];
+
+    const offlinePaymentCheck = normalizeAndValidatePayments(
+      candidatePayments,
+      method,
+      targetOrder.totalPaise
+    );
+    if (!offlinePaymentCheck.valid) {
+      setCloudSyncError(offlinePaymentCheck.error || 'Invalid payment details for offline queue.');
+      return;
+    }
+
+    const cashRequiredPaise = offlinePaymentCheck.payments
+      .filter((p) => p.method === 'cash')
+      .reduce((sum, p) => sum + p.amount_paise, 0);
+    const isSingleCashOfflineTender =
+      offlinePaymentCheck.payments.length === 1 && offlinePaymentCheck.payments[0].method === 'cash';
+    if (cashRequiredPaise > 0 && (isSingleCashOfflineTender || tenderedPaise !== undefined)) {
+      if (
+        typeof tenderedPaise !== 'number' ||
+        !Number.isInteger(tenderedPaise) ||
+        tenderedPaise < cashRequiredPaise
+      ) {
+        setCloudSyncError('Cash tendered amount must be greater than or equal to the cash payable amount.');
+        return;
+      }
+      if (
+        changePaise !== undefined &&
+        (!Number.isInteger(changePaise) || changePaise !== tenderedPaise - cashRequiredPaise)
+      ) {
+        setCloudSyncError('Cash change amount does not match tendered cash.');
+        return;
+      }
+    }
+
+    invalidateLiveCheckoutToken(targetOrder.id);
 
     const attemptMeta = pendingCheckoutAttemptRef.current.get(targetOrder.id) ?? {
       completedAt: new Date().toISOString(),
@@ -1499,28 +2253,62 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
         null,
     };
 
+    const persistedOfflinePayments = offlinePaymentCheck.payments.map((p) => ({
+      method: p.method,
+      amountPaise: p.amount_paise,
+      upiUtr: p.upi_utr,
+    }));
+    const firstNormalizedUtr =
+      persistedOfflinePayments.find((p) => p.method === 'upi' && p.upiUtr)?.upiUtr ?? null;
+
     const completedOrder = completeOrderPayment(
       targetOrder,
       method,
       tenderedPaise,
       changePaise,
-      attemptMeta.completedAt
+      attemptMeta.completedAt,
+      persistedOfflinePayments.length > 1 || firstNormalizedUtr
+        ? {
+          upiUtr: firstNormalizedUtr,
+          payments: persistedOfflinePayments,
+        }
+        : undefined
     );
 
+    const hadNetworkFailure = checkoutError?.kind === 'network';
     const offlineQueuedOrder: PosOrder = {
       ...completedOrder,
       terminalId: attemptMeta.terminalId,
       billingSessionId: attemptMeta.billingSessionId,
       staffMemberId: attemptMeta.staffMemberId,
       staffMemberName: attemptMeta.staffMemberName,
-      syncStatus: 'SYNC_FAILED',
-      syncError: cloudSyncError || 'Queued offline while server connection was unavailable.',
+      syncStatus: hadNetworkFailure ? 'SYNC_FAILED' : 'PENDING_SYNC',
+      lifecycleState: hadNetworkFailure ? 'RETRYABLE_FAILURE' : 'PENDING_SYNC',
+      syncError:
+        cloudSyncError ||
+        (hadNetworkFailure
+          ? 'Queued offline while server connection was unavailable.'
+          : 'Saved locally in offline mode — awaiting synchronization.'),
       syncErrorKind: 'network',
       syncRequiresAuth: false,
       lastSyncAttemptAt: new Date().toISOString(),
     };
 
-    addOrderToHistory(offlineQueuedOrder);
+    const persistRes = await persistOrderDurably(
+      offlineQueuedOrder,
+      hadNetworkFailure ? 'RETRYABLE_FAILURE' : 'PENDING_SYNC'
+    );
+    if (!persistRes.ok) {
+      // Fail loudly: do NOT clear cart or close payment dialog if local persistence failed!
+      setCheckoutError(
+        formatCheckoutError(
+          persistRes.error || 'Failed to save transaction to local storage.',
+          'unknown'
+        )
+      );
+      return;
+    }
+
     refreshSyncCounters();
     finalizeTicketAndAdvance(targetOrder.id);
   };
@@ -1555,20 +2343,46 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
         terminalNumber={billingStatus?.terminal?.terminal_number || '01'}
       />
 
-      {/* 1B. Manual Billing Session Control Bar */}
+      {/* 1B. Read-Only Automatic Billing Session Status Bar */}
       <BillingSessionBar
         billingStatus={billingStatus}
         isLoading={isBillingLoading}
-        isActionPending={isBillingActionPending}
         statusLoaded={billingStatusLoaded}
         statusError={billingStatusError}
+        activationWarning={billingActivationWarning}
         selectedStaffMemberId={selectedStaffMemberId}
         lockCashierSelection={isPinAuthenticatedStaff}
         onSelectStaffMember={handleSelectStaffMember}
-        onStartBilling={handleStartBilling}
-        onStopBilling={handleStopBilling}
+        onRefreshStatus={refreshBillingStatus}
         feedback={billingFeedback}
         onClearFeedback={() => setBillingFeedback(null)}
+      />
+
+      {/* 1C. Connectivity, Offline Outbox & Sync Telemetry Bar */}
+      <OfflineSyncStatusBar
+        connectivity={connectivity}
+        pendingCount={pendingSyncCount}
+        manualAttentionCount={manualAttentionCount}
+        pendingOwnerReviewCount={pendingOwnerReviewCount}
+        isSyncing={isRetryingSync}
+        lastSuccessfulSyncAt={lastSuccessfulSyncAt}
+        terminalNumber={billingStatus?.terminal?.terminal_number || '01'}
+        isOfflineBillingContinuity={isOfflineBillingContinuity}
+        persistenceError={localPersistenceError}
+        offlineShellReady={pwaStatus.offlineShellReady}
+        authRequiredOffline={syncRequiresAuth}
+        updateAvailable={pwaStatus.updateAvailable}
+        isUpdateDeferred={pwaStatus.updateDeferred || isCheckoutOperationActive}
+        updateDeferredReason={
+          pwaStatus.updateDeferredReason ||
+          (isCheckoutOperationActive
+            ? 'Update deferred while payment checkout is active.'
+            : null)
+        }
+        onApplyUpdate={() => void applyPendingUpdate()}
+        onSyncNow={() => void handleRetryPendingSync()}
+        onCheckConnection={() => void checkBackendConnectivity()}
+        onOpenOrderHistory={() => setIsOrderHistoryOpen(true)}
       />
 
       {/* 2. Order Management Area: Active Processing Orders Queue */}
@@ -1582,8 +2396,8 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
         <div
           role="alert"
           className={`shrink-0 px-3 py-2 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2 ${syncRequiresAuth
-            ? 'bg-red-50 border-red-200 text-red-900'
-            : 'bg-amber-50 border-amber-200 text-amber-900'
+            ? 'bg-red-50 dark:bg-red-950/45 border-red-200 dark:border-red-800/70 text-red-900 dark:text-red-200'
+            : 'bg-amber-50 dark:bg-amber-950/45 border-amber-200 dark:border-amber-700/70 text-amber-900 dark:text-amber-200'
             }`}
         >
           <span className="flex-1 min-w-[200px]">
@@ -1621,7 +2435,7 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
                 type="button"
                 disabled={isRetryingSync}
                 onClick={() => void handleRetryPendingSync()}
-                className="px-2.5 py-1 rounded-lg bg-[#C43C1E] text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                className="px-2.5 py-1 rounded-lg bg-primary hover:bg-primary-hover text-white text-[11px] font-bold cursor-pointer disabled:opacity-50 transition-colors"
               >
                 {isRetryingSync ? 'Syncing...' : `Retry Sync (${pendingSyncCount})`}
               </button>
@@ -1640,16 +2454,16 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
       )}
 
       {/* Mobile Cart Floating Pill Bar */}
-      <div className="lg:hidden shrink-0 bg-white p-2.5 rounded-xl border border-[#E8E3C3] shadow-xs flex items-center justify-between">
+      <div className="lg:hidden shrink-0 bg-card p-2.5 rounded-xl border border-border shadow-xs flex items-center justify-between">
         <div className="flex items-center gap-2">
-          <div className="w-7 h-7 rounded-lg bg-[#C43C1E] text-white flex items-center justify-center font-bold text-xs">
+          <div className="w-7 h-7 rounded-lg bg-primary text-white flex items-center justify-center font-bold text-xs">
             {activeOrder.totalQuantity}
           </div>
           <div>
-            <span className="text-[11px] text-[#777777] block">
+            <span className="text-[11px] text-muted-foreground block">
               Order {activeOrder.token}
             </span>
-            <span className="text-xs font-black text-[#222222] tabular-nums">
+            <span className="text-xs font-black text-foreground tabular-nums">
               {formatPaise(activeOrder.totalPaise)}
             </span>
           </div>
@@ -1658,7 +2472,7 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
         <button
           type="button"
           onClick={() => setIsMobileCartOpen((prev) => !prev)}
-          className="h-8 px-3 rounded-lg bg-[#FAF8E8] border border-[#E8E3C3] text-xs font-bold text-[#C43C1E] flex items-center gap-1.5 hover:bg-[#C43C1E] hover:text-white transition-colors cursor-pointer"
+          className="h-8 px-3 rounded-lg bg-elevated border border-border text-xs font-bold text-brand flex items-center gap-1.5 hover:bg-primary hover:text-white transition-colors cursor-pointer"
         >
           <ShoppingBag className="w-3.5 h-3.5" />
           <span>{isMobileCartOpen ? 'Hide Cart' : 'View Cart'}</span>
@@ -1685,7 +2499,7 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
         {/* Panel B: Center Menu Products (ONLY THIS CONTAINER SCROLLS) */}
         <section
           aria-label="Direct Menu Catalog"
-          className="md:col-span-9 lg:col-span-6 xl:col-span-7 flex flex-col min-h-0 bg-[#FAF8E8] rounded-2xl border border-[#E8E3C3] p-2.5 sm:p-3 overflow-hidden shadow-2xs"
+          className="md:col-span-9 lg:col-span-6 xl:col-span-7 flex flex-col min-h-0 bg-elevated rounded-2xl border border-border p-2.5 sm:p-3 overflow-hidden shadow-2xs"
         >
           {/* Search bar (Fixed at top of center panel) */}
           <div className="shrink-0 mb-2">
@@ -1724,7 +2538,7 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
             onOpenPaymentPreview={handleOpenPaymentPreview}
             onStartNextOrder={handleNewOrder}
             isBillingActive={isBillingConfirmedActive}
-            isBillingLoading={isBillingLoading}
+            isBillingLoading={isBillingLoading && !billingStatusLoaded}
             billingStatusLoaded={billingStatusLoaded}
             billingStatusError={billingStatusError}
           />
@@ -1772,12 +2586,15 @@ export function StaffPOSWorkspace({ authenticatedActor }: StaffPOSWorkspaceProps
         onAcceptPriceChanges={handleAcceptPriceChanges}
         onRemoveUnavailableItems={handleRemoveUnavailableItems}
         onQueueOffline={handleQueueOfflineOrder}
+        onPaymentDetailsChanged={handlePaymentDetailsChanged}
+        connectivityStatus={connectivity.status}
       />
 
       <OrderHistoryModal
         isOpen={isOrderHistoryOpen}
         onClose={() => setIsOrderHistoryOpen(false)}
         onRetryOrderSync={handleRetryPendingSync}
+        onHistoryReconciled={handleHistoryReconciled}
       />
     </div>
   );

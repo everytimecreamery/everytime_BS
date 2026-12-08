@@ -15,7 +15,7 @@ import {
 export type UserRole = 'owner' | 'staff';
 export type AuthType = 'supabase' | 'staff_pin';
 
-export const VALID_ROLES: readonly UserRole[] = ['owner', 'staff'] as const;
+const VALID_ROLES: readonly UserRole[] = ['owner', 'staff'] as const;
 
 export interface UserProfile {
   id: string;

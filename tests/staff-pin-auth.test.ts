@@ -84,6 +84,7 @@ import {
 } from '@/lib/auth/staff-session';
 import {
   loginOwnerAction,
+  loginStaffAction,
   loginStaffPinAction,
   logoutOwnerAction,
   logoutStaffAction,
@@ -233,7 +234,7 @@ describe('Owner & Staff Code/PIN Authentication & Security Suite', () => {
       });
     }
 
-    it('authenticates active staff with valid code + PIN, sets HttpOnly cookie, and never exposes pin_hash', async () => {
+    it('authenticates active staff with valid code + PIN, activates billing, sets HttpOnly cookie, and never exposes pin_hash', async () => {
       const pinHash = hashPin('4829');
       setupStaffMemberLookup({
         id: STAFF_1_ID,
@@ -245,6 +246,26 @@ describe('Owner & Staff Code/PIN Authentication & Security Suite', () => {
         failed_pin_attempts: 0,
         locked_until: null,
       });
+      mockAdminRpc
+        .mockResolvedValueOnce({
+          data: {
+            id: 'sess-new',
+            expires_at: new Date(Date.now() + 3600_000).toISOString(),
+          },
+          error: null,
+        })
+        .mockResolvedValueOnce({
+          data: {
+            success: true,
+            created: true,
+            reused: false,
+            session_id: '55555555-5555-5555-5555-555555555511',
+            terminal_id: '00000000-0000-0000-0000-000000000002',
+            store_id: STORE_1_ID,
+            status: 'ACTIVE',
+          },
+          error: null,
+        });
 
       const formData = new FormData();
       formData.append('employeeCode', 'c01');
@@ -252,6 +273,28 @@ describe('Owner & Staff Code/PIN Authentication & Security Suite', () => {
 
       const res = await loginStaffPinAction(null, formData);
       expect(res.success).toBe(true);
+      expect(res.billingActivation).toMatchObject({
+        activated: true,
+        created: true,
+        reused: false,
+        sessionId: '55555555-5555-5555-5555-555555555511',
+      });
+      expect(res.billingWarning).toBeUndefined();
+      expect(mockAdminRpc).toHaveBeenCalledWith(
+        'create_staff_auth_session',
+        expect.objectContaining({
+          p_staff_member_id: STAFF_1_ID,
+          p_store_id: STORE_1_ID,
+          p_token_hash: expect.any(String),
+        })
+      );
+      expect(mockAdminRpc).toHaveBeenCalledWith(
+        'ensure_active_billing_session_as_staff',
+        expect.objectContaining({
+          p_session_token_hash: expect.any(String),
+          p_terminal_id: null,
+        })
+      );
       expect(res.staff).toEqual({
         id: STAFF_1_ID,
         fullName: 'Priya Sharma',
@@ -272,6 +315,77 @@ describe('Owner & Staff Code/PIN Authentication & Security Suite', () => {
         })
       );
       expect(mockSignOut).toHaveBeenCalled();
+    });
+
+    it('allows valid Staff PIN login to succeed with warning when billing activation RPC fails, and never activates on legacy email/password login', async () => {
+      const pinHash = hashPin('9182');
+      setupStaffMemberLookup({
+        id: STAFF_1_ID,
+        full_name: 'Priya Sharma',
+        cashier_code: 'C01',
+        store_id: STORE_1_ID,
+        is_active: true,
+        pin_hash: pinHash,
+        failed_pin_attempts: 0,
+        locked_until: null,
+      });
+      mockAdminRpc
+        .mockResolvedValueOnce({
+          data: {
+            id: 'sess-new',
+            expires_at: new Date(Date.now() + 3600_000).toISOString(),
+          },
+          error: null,
+        })
+        .mockResolvedValueOnce({
+          data: null,
+          error: { message: 'Transient database error' },
+        });
+
+      const formData = new FormData();
+      formData.append('employeeCode', 'C01');
+      formData.append('pin', '9182');
+
+      const res = await loginStaffPinAction(null, formData);
+      expect(res.success).toBe(true);
+      expect(res.billingActivation?.activated).toBe(false);
+      expect(res.billingWarning).toMatch(/automatic billing activation failed/i);
+      expect(mockCookieStore.set).toHaveBeenCalledWith(
+        'everytime_billing_warning',
+        expect.any(String),
+        expect.objectContaining({ httpOnly: true })
+      );
+
+      // Legacy Staff email/password login remains unchanged (does not invoke auto-activation RPC)
+      mockSsrRpc.mockClear();
+      mockAdminRpc.mockClear();
+      mockSignInWithPassword.mockResolvedValueOnce({
+        data: { user: { id: 'legacy-staff-id', email: 'staff@everytimecreamery.com' } },
+        error: null,
+      });
+      mockSsrFrom.mockReturnValueOnce({
+        select: vi.fn().mockReturnValue({
+          eq: vi.fn().mockReturnValue({
+            maybeSingle: vi.fn().mockResolvedValue({
+              data: {
+                id: 'legacy-staff-id',
+                role: 'staff',
+                full_name: 'Legacy Staff',
+                store_id: STORE_1_ID,
+                is_active: true,
+              },
+              error: null,
+            }),
+          }),
+        }),
+      });
+      const legacyForm = new FormData();
+      legacyForm.append('email', 'staff@everytimecreamery.com');
+      legacyForm.append('password', 'StaffPassword123!');
+      const legacyRes = await loginStaffAction(null, legacyForm);
+      expect(legacyRes.success).toBe(true);
+      expect(mockSsrRpc).not.toHaveBeenCalled();
+      expect(mockAdminRpc).not.toHaveBeenCalled();
     });
 
     it('returns identical generic error for wrong PIN, unknown employee code, and inactive staff', async () => {
@@ -375,6 +489,27 @@ describe('Owner & Staff Code/PIN Authentication & Security Suite', () => {
         locked_until: null,
       });
 
+      mockAdminRpc
+        .mockResolvedValueOnce({
+          data: {
+            id: 'sess-api-1',
+            expires_at: new Date(Date.now() + 3600_000).toISOString(),
+          },
+          error: null,
+        })
+        .mockResolvedValueOnce({
+          data: {
+            success: true,
+            created: false,
+            reused: true,
+            session_id: '55555555-5555-5555-5555-555555555522',
+            terminal_id: '00000000-0000-0000-0000-000000000002',
+            store_id: STORE_1_ID,
+            status: 'ACTIVE',
+          },
+          error: null,
+        });
+
       const loginReq = new NextRequest('http://localhost:3000/api/auth/staff/login', {
         method: 'POST',
         body: JSON.stringify({ employeeCode: 'C01', pin: '7777' }),
@@ -384,6 +519,11 @@ describe('Owner & Staff Code/PIN Authentication & Security Suite', () => {
       expect(loginRes.status).toBe(200);
       const loginJson = await loginRes.json();
       expect(loginJson.success).toBe(true);
+      expect(loginJson.billingActivation).toMatchObject({
+        activated: true,
+        reused: true,
+        sessionId: '55555555-5555-5555-5555-555555555522',
+      });
       expect(JSON.stringify(loginJson)).not.toContain('pin_hash');
       const setCookieHeader = loginRes.headers.get('set-cookie') || '';
       expect(setCookieHeader).toContain(STAFF_SESSION_COOKIE_NAME);
@@ -403,34 +543,205 @@ describe('Owner & Staff Code/PIN Authentication & Security Suite', () => {
       const expiredSessRes = await staffSessionApiGet(expiredReq);
       expect(expiredSessRes.status).toBe(401);
 
-      // Logout revokes session in DB and clears cookie
-      const updateIs = vi.fn().mockResolvedValue({ error: null });
-      const updateEq = vi.fn().mockReturnValue({ is: updateIs });
-      const updateFn = vi.fn().mockReturnValue({ eq: updateEq });
-      mockAdminFrom.mockImplementation((table: string) =>
-        table === 'staff_sessions' ? { update: updateFn } : {}
-      );
+      // Logout atomically stops terminal billing, revokes staff session, and clears auth + warning cookies
+      mockAdminRpc.mockClear();
+      mockSsrRpc.mockClear();
+      mockAdminRpc
+        .mockResolvedValueOnce({
+          data: {
+            success: true,
+            idempotent: false,
+            logged_out: true,
+            billing_stopped: true,
+            staff_session_id: 'sess-api-1',
+            billing_session_id: '55555555-5555-5555-5555-555555555522',
+            terminal_id: '00000000-0000-0000-0000-000000000002',
+          },
+          error: null,
+        })
+        .mockResolvedValueOnce({
+          data: {
+            success: true,
+            idempotent: true,
+            logged_out: false,
+            already_revoked: true,
+            billing_stopped: false,
+            staff_session_id: 'sess-api-1',
+            billing_session_id: null,
+            terminal_id: null,
+          },
+          error: null,
+        });
+
       const logoutReq = new NextRequest('http://localhost:3000/api/auth/staff/logout', {
         method: 'POST',
-        headers: { cookie: `${STAFF_SESSION_COOKIE_NAME}=valid-opaque-staff-session-token-1234567890` },
+        headers: {
+          cookie: `${STAFF_SESSION_COOKIE_NAME}=valid-opaque-staff-session-token-1234567890; everytime_billing_warning=stale-warning`,
+        },
       });
       const logoutRes = await staffLogoutApiPost(logoutReq);
       expect(logoutRes.status).toBe(200);
-      expect(updateFn).toHaveBeenCalledWith(
-        expect.objectContaining({ revoked_reason: 'USER_LOGOUT' })
+      const logoutJson = await logoutRes.json();
+      expect(logoutJson).toEqual({
+        success: true,
+        billingStopped: true,
+        idempotent: false,
+      });
+      expect(mockAdminRpc).toHaveBeenCalledWith(
+        'logout_staff_session',
+        expect.objectContaining({
+          p_session_token_hash: expect.any(String),
+          p_revoked_reason: 'USER_LOGOUT',
+          p_stop_reason: 'Staff logout',
+          p_terminal_id: null,
+        })
       );
+      const logoutSetCookie = logoutRes.headers.get('set-cookie') || '';
+      expect(logoutSetCookie).toContain(STAFF_SESSION_COOKIE_NAME);
+      expect(logoutSetCookie).toContain('everytime_billing_warning');
 
-      // Server action logoutStaffAction revokes token and redirects to staff login
+      // Repeated API logout with same token is idempotent and does not stop again
+      const repeatLogoutRes = await staffLogoutApiPost(logoutReq);
+      expect(repeatLogoutRes.status).toBe(200);
+      const repeatLogoutJson = await repeatLogoutRes.json();
+      expect(repeatLogoutJson).toEqual({
+        success: true,
+        billingStopped: false,
+        idempotent: true,
+      });
+
+      // Server action logoutStaffAction calls logout_staff_session, clears cookies, and redirects
+      mockAdminRpc.mockClear();
+      mockCookieStore.set.mockClear();
+      mockAdminRpc.mockResolvedValueOnce({
+        data: {
+          success: true,
+          idempotent: false,
+          logged_out: true,
+          billing_stopped: true,
+          staff_session_id: 'sess-action-1',
+          billing_session_id: '55555555-5555-5555-5555-555555555522',
+          terminal_id: '00000000-0000-0000-0000-000000000002',
+        },
+        error: null,
+      });
       mockCookieStore.get.mockReturnValue(undefined);
       mockCookieStore.getAll.mockReturnValue([
         { name: STAFF_SESSION_COOKIE_NAME, value: 'valid-opaque-staff-session-token-1234567890' },
+        { name: 'everytime_billing_warning', value: 'old-warning' },
       ]);
       await expect(logoutStaffAction()).rejects.toThrow('NEXT_REDIRECT:/owner/login?mode=staff');
+      expect(mockAdminRpc).toHaveBeenCalledWith(
+        'logout_staff_session',
+        expect.objectContaining({
+          p_session_token_hash: expect.any(String),
+          p_revoked_reason: 'USER_LOGOUT',
+          p_stop_reason: 'Staff logout',
+        })
+      );
       expect(mockCookieStore.set).toHaveBeenCalledWith(
         STAFF_SESSION_COOKIE_NAME,
         '',
         expect.objectContaining({ maxAge: 0 })
       );
+      expect(mockCookieStore.set).toHaveBeenCalledWith(
+        'everytime_billing_warning',
+        '',
+        expect.objectContaining({ maxAge: 0 })
+      );
+      expect(mockSsrRpc).not.toHaveBeenCalled();
+
+      // Owner-on-POS logoutStaffAction (no staff PIN cookie) signs out Supabase without stopping billing
+      mockAdminRpc.mockClear();
+      mockSignOut.mockClear();
+      mockCookieStore.get.mockReturnValue(undefined);
+      mockCookieStore.getAll.mockReturnValue([]);
+      await expect(logoutStaffAction()).rejects.toThrow('NEXT_REDIRECT:/owner/login?mode=staff');
+      expect(mockAdminRpc).not.toHaveBeenCalled();
+      expect(mockSignOut).toHaveBeenCalledTimes(1);
+    });
+
+    it('retries transient atomic logout RPC failure and never falls back to session-only revocation on permanent failure', async () => {
+      // 1. Transient failure on first attempt succeeds on retry without calling from('staff_sessions').update
+      mockAdminRpc.mockClear();
+      mockAdminFrom.mockClear();
+      mockAdminRpc
+        .mockResolvedValueOnce({
+          data: null,
+          error: { message: 'Temporary connection reset' },
+        })
+        .mockResolvedValueOnce({
+          data: {
+            success: true,
+            idempotent: false,
+            logged_out: true,
+            billing_stopped: true,
+            staff_session_id: 'sess-retry-1',
+            billing_session_id: '55555555-5555-5555-5555-555555555533',
+            terminal_id: '00000000-0000-0000-0000-000000000002',
+          },
+          error: null,
+        });
+
+      const retryReq = new NextRequest('http://localhost:3000/api/auth/staff/logout', {
+        method: 'POST',
+        headers: {
+          cookie: `${STAFF_SESSION_COOKIE_NAME}=valid-opaque-staff-session-token-1234567890`,
+        },
+      });
+      const retryRes = await staffLogoutApiPost(retryReq);
+      expect(retryRes.status).toBe(200);
+      expect(await retryRes.json()).toEqual({
+        success: true,
+        billingStopped: true,
+        idempotent: false,
+      });
+      expect(mockAdminRpc).toHaveBeenCalledTimes(2);
+      expect(mockAdminFrom).not.toHaveBeenCalled();
+
+      // 2. Permanent atomic logout RPC failure: API returns 500, preserves cookie for safe retry, and NEVER revokes session alone
+      mockAdminRpc.mockClear();
+      mockAdminFrom.mockClear();
+      mockAdminRpc.mockResolvedValue({
+        data: null,
+        error: { message: 'Database unavailable' },
+      });
+
+      const failReq = new NextRequest('http://localhost:3000/api/auth/staff/logout', {
+        method: 'POST',
+        headers: {
+          cookie: `${STAFF_SESSION_COOKIE_NAME}=valid-opaque-staff-session-token-1234567890`,
+        },
+      });
+      const failRes = await staffLogoutApiPost(failReq);
+      expect(failRes.status).toBe(500);
+      const failJson = await failRes.json();
+      expect(failJson.success).toBe(false);
+      expect(failJson.billingStopped).toBe(false);
+      expect(failJson.error).toMatch(/Database unavailable/i);
+      expect(failRes.headers.get('set-cookie')).toBeNull();
+      expect(mockAdminFrom).not.toHaveBeenCalled();
+
+      // 3. Server action logoutStaffAction throws on atomic failure, keeps cookies intact, and does NOT redirect
+      mockCookieStore.set.mockClear();
+      mockCookieStore.delete.mockClear();
+      mockSignOut.mockClear();
+      mockRedirect.mockClear();
+      mockCookieStore.get.mockImplementation((name: string) =>
+        name === STAFF_SESSION_COOKIE_NAME
+          ? { value: 'valid-opaque-staff-session-token-1234567890' }
+          : undefined
+      );
+      mockCookieStore.getAll.mockReturnValue([
+        { name: STAFF_SESSION_COOKIE_NAME, value: 'valid-opaque-staff-session-token-1234567890' },
+      ]);
+
+      await expect(logoutStaffAction()).rejects.toThrow(/Database unavailable/i);
+      expect(mockCookieStore.set).not.toHaveBeenCalled();
+      expect(mockCookieStore.delete).not.toHaveBeenCalled();
+      expect(mockSignOut).not.toHaveBeenCalled();
+      expect(mockRedirect).not.toHaveBeenCalled();
+      expect(mockAdminFrom).not.toHaveBeenCalled();
     });
   });
 
@@ -589,7 +900,7 @@ describe('Owner & Staff Code/PIN Authentication & Security Suite', () => {
       // Spoofing cashierId on submitOrderAction is rejected
       const spoofCheckoutRes = await submitOrderAction({
         order: {
-          id: 'ord-1',
+          id: '44444444-4444-4444-8444-444444444001',
           token: 'T1-001',
           status: 'COMPLETED',
           items: [
@@ -623,6 +934,45 @@ describe('Owner & Staff Code/PIN Authentication & Security Suite', () => {
       });
       expect(spoofCheckoutRes.success).toBe(false);
       expect(spoofCheckoutRes.error).toMatch(/impersonation/i);
+
+      // Spoofing another staffMemberId on offline sync via submitOrderAction is also rejected
+      const spoofOfflineStaffRes = await submitOrderAction({
+        order: {
+          id: '44444444-4444-4444-8444-444444444002',
+          token: 'T1-002',
+          status: 'COMPLETED',
+          items: [
+            {
+              lineId: 'l1',
+              productId: 'gelato-madagascar-vanilla',
+              productName: 'Madagascar Vanilla',
+              unitPricePaise: 9900,
+              quantity: 1,
+              lineTotalPaise: 9900,
+            },
+          ],
+          subtotalPaise: 9900,
+          discountPaise: 0,
+          taxPreviewPaise: 495,
+          cgstPaise: 248,
+          sgstPaise: 247,
+          totalPaise: 10395,
+          totalPayablePaise: 10395,
+          totalQuantity: 1,
+          discount: { type: 'none', percent: 0 },
+          taxConfig: { ratePercent: 5, isProvisional: false },
+          paymentStatus: 'PAID',
+          paymentMethod: 'CASH',
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          completedAt: new Date().toISOString(),
+        },
+        method: 'CASH',
+        staffMemberId: STAFF_2_ID,
+        submissionMode: 'OFFLINE_SYNC',
+      });
+      expect(spoofOfflineStaffRes.success).toBe(false);
+      expect(spoofOfflineStaffRes.error).toMatch(/impersonation/i);
 
       // Expired/revoked cookie on /staff redirects to login with session_expired
       mockAdminRpc.mockResolvedValueOnce({ data: { valid: false }, error: null });

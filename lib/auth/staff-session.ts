@@ -1,8 +1,13 @@
 import { cookies } from 'next/headers';
 import { createServerAdminClient } from '@/lib/supabase/server';
 
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export const STAFF_SESSION_COOKIE_NAME = 'everytime_staff_session';
-export const STAFF_SESSION_TTL_SECONDS = 12 * 60 * 60; // 12 hours
+const STAFF_SESSION_TTL_SECONDS = 12 * 60 * 60; // 12 hours
+const LOGOUT_RPC_MAX_ATTEMPTS = 3;
+const LOGOUT_RPC_RETRY_DELAY_MS = 40;
 
 export interface VerifiedStaffSession {
   sessionId: string;
@@ -60,7 +65,7 @@ export function readCookieFromStore(
  * Generates a 256-bit cryptographically random opaque session token (base64url).
  * Uses Web Crypto API so it works in both Node.js and Edge runtimes.
  */
-export function generateOpaqueSessionToken(): string {
+function generateOpaqueSessionToken(): string {
   const bytes = new Uint8Array(32);
   globalThis.crypto.getRandomValues(bytes);
 
@@ -132,7 +137,8 @@ export function clearStaffSessionCookie(
 }
 
 /**
- * Creates a database-backed opaque staff session, storing ONLY the SHA-256 token hash.
+ * Creates a database-backed opaque staff session, storing ONLY the SHA-256 token hash,
+ * and atomically records the STAFF_LOGIN audit event via create_staff_auth_session().
  */
 export async function createStaffSession(params: {
   staffMemberId: string;
@@ -152,6 +158,35 @@ export async function createStaffSession(params: {
   ).toISOString();
 
   const admin = createServerAdminClient();
+
+  if (typeof admin.rpc === 'function') {
+    const rpcRes = await admin.rpc('create_staff_auth_session', {
+      p_staff_member_id: params.staffMemberId,
+      p_store_id: params.storeId,
+      p_token_hash: tokenHash,
+      p_expires_at: expiresAt,
+      p_ip_address: params.ipAddress ?? null,
+      p_user_agent: params.userAgent ?? null,
+    });
+
+    if (rpcRes && typeof rpcRes === 'object') {
+      const rpcData = rpcRes.data as { id?: string; expires_at?: string } | null;
+      if (rpcRes.error) {
+        throw new Error(rpcRes.error.message || 'Failed to create staff session.');
+      }
+      if (rpcData?.id) {
+        return {
+          rawToken,
+          tokenHash,
+          sessionId: String(rpcData.id),
+          expiresAt: String(rpcData.expires_at || expiresAt),
+        };
+      }
+    }
+
+    throw new Error('Failed to create staff session via atomic RPC.');
+  }
+
   const { data, error } = await admin
     .from('staff_sessions')
     .insert({
@@ -307,8 +342,191 @@ export async function validateStaffSessionToken(
   }
 }
 
+export interface StaffLogoutResult {
+  success: boolean;
+  idempotent: boolean;
+  loggedOut: boolean;
+  billingStopped: boolean;
+  staffSessionId: string | null;
+  billingSessionId: string | null;
+  terminalId: string | null;
+  error?: string;
+}
+
+interface LogoutStaffSessionRpcPayload {
+  success?: boolean;
+  idempotent?: boolean;
+  logged_out?: boolean;
+  billing_stopped?: boolean;
+  staff_session_id?: string | null;
+  billing_session_id?: string | null;
+  terminal_id?: string | null;
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 /**
- * Revokes an active staff session by its raw opaque token.
+ * Atomically logs out a Staff PIN session:
+ * - Stops the active billing session on the store's terminal (if active)
+ * - Revokes the staff_sessions row
+ * - Records SESSION_STOPPED, BILLING_SESSION_STOPPED, and STAFF_LOGOUT
+ * - Strictly idempotent on repeated calls (no duplicate audit events)
+ *
+ * Failure policy:
+ * - Retries the atomic logout_staff_session RPC on transient failure.
+ * - NEVER falls back to non-atomic session-only revocation so staff_sessions
+ *   and billing_sessions can never become inconsistent.
+ */
+export async function logoutStaffSessionByToken(
+  rawToken: string | null | undefined,
+  revokedReason: string = 'USER_LOGOUT',
+  stopReason: string = 'Staff logout',
+  validatedTerminalId?: string | null
+): Promise<StaffLogoutResult> {
+  const noop: StaffLogoutResult = {
+    success: true,
+    idempotent: true,
+    loggedOut: false,
+    billingStopped: false,
+    staffSessionId: null,
+    billingSessionId: null,
+    terminalId: null,
+  };
+
+  if (typeof rawToken !== 'string' || rawToken.trim().length < 20) {
+    return noop;
+  }
+
+  const rawTerminal =
+    typeof validatedTerminalId === 'string' ? validatedTerminalId.trim() : '';
+  if (rawTerminal && !UUID_REGEX.test(rawTerminal)) {
+    return {
+      success: false,
+      idempotent: false,
+      loggedOut: false,
+      billingStopped: false,
+      staffSessionId: null,
+      billingSessionId: null,
+      terminalId: null,
+      error: 'Invalid terminal ID format.',
+    };
+  }
+  const safeTerminalId = rawTerminal || null;
+
+  let lastError = 'Failed to complete atomic staff logout.';
+
+  try {
+    const tokenHash = await hashSessionToken(rawToken.trim());
+    const admin = createServerAdminClient();
+
+    if (!admin || typeof admin.rpc !== 'function') {
+      return {
+        success: false,
+        idempotent: false,
+        loggedOut: false,
+        billingStopped: false,
+        staffSessionId: null,
+        billingSessionId: null,
+        terminalId: null,
+        error: 'Atomic logout RPC client unavailable.',
+      };
+    }
+
+    for (let attempt = 1; attempt <= LOGOUT_RPC_MAX_ATTEMPTS; attempt += 1) {
+      try {
+        const rpcRes = await admin.rpc('logout_staff_session', {
+          p_session_token_hash: tokenHash,
+          p_revoked_reason: revokedReason,
+          p_stop_reason: stopReason,
+          p_terminal_id: safeTerminalId,
+        });
+
+        if (rpcRes && typeof rpcRes === 'object') {
+          if (!rpcRes.error && rpcRes.data) {
+            const payload = rpcRes.data as LogoutStaffSessionRpcPayload;
+            if (payload.success === true) {
+              return {
+                success: true,
+                idempotent: payload.idempotent === true,
+                loggedOut: payload.logged_out === true,
+                billingStopped: payload.billing_stopped === true,
+                staffSessionId:
+                  typeof payload.staff_session_id === 'string'
+                    ? payload.staff_session_id
+                    : null,
+                billingSessionId:
+                  typeof payload.billing_session_id === 'string'
+                    ? payload.billing_session_id
+                    : null,
+                terminalId:
+                  typeof payload.terminal_id === 'string'
+                    ? payload.terminal_id
+                    : null,
+              };
+            }
+            lastError = 'Atomic logout RPC returned unsuccessful status.';
+          } else if (rpcRes.error) {
+            lastError =
+              rpcRes.error.message || 'Atomic logout RPC returned an error.';
+            console.warn(
+              `[staff-logout] RPC attempt ${attempt}/${LOGOUT_RPC_MAX_ATTEMPTS} failed:`,
+              lastError
+            );
+          } else {
+            lastError = 'Atomic logout RPC returned an empty response.';
+          }
+        } else {
+          lastError = 'Atomic logout RPC returned an unexpected response.';
+        }
+      } catch (err: unknown) {
+        lastError =
+          err instanceof Error
+            ? err.message
+            : 'Unexpected error during atomic staff logout.';
+        console.warn(
+          `[staff-logout] RPC attempt ${attempt}/${LOGOUT_RPC_MAX_ATTEMPTS} threw:`,
+          lastError
+        );
+      }
+
+      if (attempt < LOGOUT_RPC_MAX_ATTEMPTS) {
+        await sleepMs(LOGOUT_RPC_RETRY_DELAY_MS * attempt);
+      }
+    }
+
+    return {
+      success: false,
+      idempotent: false,
+      loggedOut: false,
+      billingStopped: false,
+      staffSessionId: null,
+      billingSessionId: null,
+      terminalId: null,
+      error: lastError,
+    };
+  } catch (err: unknown) {
+    return {
+      success: false,
+      idempotent: false,
+      loggedOut: false,
+      billingStopped: false,
+      staffSessionId: null,
+      billingSessionId: null,
+      terminalId: null,
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Unexpected error preparing atomic staff logout.',
+    };
+  }
+}
+
+/**
+ * Revokes an active staff session by its raw opaque token without stopping billing.
+ * Reserved strictly for Owner login/logout cookie cleanup where Owner billing
+ * behavior must remain untouched; NEVER use as a fallback for Staff logout.
  */
 export async function revokeStaffSessionByToken(
   rawToken: string | null | undefined,

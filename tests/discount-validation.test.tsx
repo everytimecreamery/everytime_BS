@@ -66,7 +66,7 @@ describe('100% Discount & Complimentary Order Restriction', () => {
 
   it('1. submitOrderAction rejects 100% discount, >100% discount, and zero-total orders before RPC', async () => {
     const baseOrder = {
-      id: 'ord-disc-100',
+      id: '22222222-2222-4222-8222-222222222100',
       token: 'T1-001',
       subtotalPaise: 9900,
       discountPaise: 9900,
@@ -113,11 +113,14 @@ describe('100% Discount & Complimentary Order Restriction', () => {
   });
 
   it('2. submitOrderAction allows 0% and 99% boundary discounts when totalPaise > 0', async () => {
-    mockRpc.mockResolvedValue({ data: { order_id: 'ord-ok', total_paise: 104 }, error: null });
+    mockRpc.mockResolvedValue({
+      data: { order_id: '22222222-2222-4222-8222-222222222099', total_paise: 104 },
+      error: null,
+    });
 
     const res99 = await submitOrderAction({
       order: {
-        id: 'ord-99',
+        id: '22222222-2222-4222-8222-222222222099',
         token: 'T1-002',
         subtotalPaise: 9900,
         discountPaise: 9801,

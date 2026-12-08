@@ -31,6 +31,15 @@ describe('Supabase migration packaging safety', () => {
     '20261129000011_business_operations_financials.sql',
     '20261129000012_staff_pin_authentication.sql',
     '20261130000013_checkout_authoritative_business_date.sql',
+    '20261201000014_hot_chocolate_variants.sql',
+    '20261202000014_pre_m15_billing_lock_order_fix.sql',
+    '20261202000015_midnight_ist_business_date_rollover.sql',
+    '20261202000016_payment_bound_checkout_and_offline_review.sql',
+    '20261202000017_owner_staff_reporting_parity.sql',
+    '20261203000018_revision6_security_fixes.sql',
+    '20261204000019_auto_billing_activation.sql',
+    '20261204000020_staff_login_logout_billing_lifecycle.sql',
+    '20261205000021_staff_billing_lifecycle_security_and_hardening.sql',
   ];
 
   const EXPECTED_ROLLBACK_SCRIPTS = [
@@ -45,9 +54,18 @@ describe('Supabase migration packaging safety', () => {
     '20261129000011_business_operations_financials_rollback.sql',
     '20261129000012_staff_pin_authentication_rollback.sql',
     '20261130000013_checkout_authoritative_business_date_rollback.sql',
+    '20261201000014_hot_chocolate_variants_rollback.sql',
+    '20261202000014_pre_m15_billing_lock_order_fix_rollback.sql',
+    '20261202000015_midnight_ist_business_date_rollover_rollback.sql',
+    '20261202000016_payment_bound_checkout_and_offline_review_rollback.sql',
+    '20261202000017_owner_staff_reporting_parity_rollback.sql',
+    '20261203000018_revision6_security_fixes_rollback.sql',
+    '20261204000019_auto_billing_activation_rollback.sql',
+    '20261204000020_staff_login_logout_billing_lifecycle_rollback.sql',
+    '20261205000021_staff_billing_lifecycle_security_and_hardening_rollback.sql',
   ];
 
-  it('discovers only forward migrations 00-13 in supabase/migrations/ with no rollback scripts or extra files', () => {
+  it('discovers only forward migrations 00-21 in supabase/migrations/ with no rollback scripts or extra files', () => {
     const entries = fs.readdirSync(migrationsDir, { withFileTypes: true });
     expect(entries.every((e) => e.isFile())).toBe(true);
 

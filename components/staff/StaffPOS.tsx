@@ -14,8 +14,17 @@ export interface AuthenticatedStaffActor {
 
 interface StaffPOSProps {
   authenticatedActor?: AuthenticatedStaffActor;
+  initialBillingWarning?: string | null;
 }
 
-export function StaffPOS({ authenticatedActor }: StaffPOSProps) {
-  return <StaffPOSWorkspace authenticatedActor={authenticatedActor} />;
+export function StaffPOS({
+  authenticatedActor,
+  initialBillingWarning = null,
+}: StaffPOSProps) {
+  return (
+    <StaffPOSWorkspace
+      authenticatedActor={authenticatedActor}
+      initialBillingWarning={initialBillingWarning}
+    />
+  );
 }
