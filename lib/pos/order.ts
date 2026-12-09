@@ -63,6 +63,22 @@ export interface OriginalPaymentInfo {
   paidAt: string;
 }
 
+/**
+ * Local diagnostic history entry for manual-review recovery actions.
+ * Stored in IndexedDB / localStorage for operator visibility only (not tamper-proof);
+ * authoritative audit logs remain append-only in PostgreSQL.
+ */
+export interface ManualReviewAuditEntry {
+  timestamp: string;
+  action: 'RECOVERY_ATTEMPT' | 'RECOVERY_RESOLVED' | 'RECOVERY_DENIED';
+  actorRole: 'staff' | 'owner' | null;
+  actorId: string | null;
+  staffMemberId: string | null;
+  reasonCode?: string | null;
+  previousError?: string | null;
+  outcome?: string | null;
+}
+
 export interface PosOrder {
   id: string;
   token: string;
@@ -99,8 +115,10 @@ export interface PosOrder {
   businessDate?: string;
 
   // Operational Attribution Captured at Checkout
+  storeId?: string | null;
   terminalId?: string | null;
   billingSessionId?: string | null;
+  cashierId?: string | null;
   staffMemberId?: string | null;
   staffMemberName?: string | null;
 
@@ -111,6 +129,7 @@ export interface PosOrder {
   nextRetryAt?: string | null;
   lastTimeoutUncertain?: boolean;
   requiresCashierSwitch?: boolean;
+  manualReviewAudit?: ManualReviewAuditEntry[];
   syncError?: string | null;
   syncErrorKind?: OrderSyncErrorKind;
   syncRequiresAuth?: boolean;

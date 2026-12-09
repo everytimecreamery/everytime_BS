@@ -27,6 +27,29 @@ export type PaymentConfirmationStatus =
   | 'SERVER_CONFIRMED'
   | 'REJECTED';
 
+export const VALID_TRANSACTION_LIFECYCLE_STATES: ReadonlySet<TransactionLifecycleState> =
+  new Set<TransactionLifecycleState>([
+    'DRAFT',
+    'LOCAL_PERSISTED',
+    'PENDING_SYNC',
+    'SYNCING',
+    'RETRYABLE_FAILURE',
+    'SERVER_CONFIRMED',
+    'PENDING_OWNER_REVIEW',
+    'COMPLETED',
+    'SERVER_REJECTED',
+    'MANUAL_REVIEW',
+  ]);
+
+export function isValidTransactionLifecycleState(
+  value: unknown
+): value is TransactionLifecycleState {
+  return (
+    typeof value === 'string' &&
+    VALID_TRANSACTION_LIFECYCLE_STATES.has(value as TransactionLifecycleState)
+  );
+}
+
 const ALLOWED_TRANSITIONS: Record<TransactionLifecycleState, readonly TransactionLifecycleState[]> = {
   DRAFT: ['LOCAL_PERSISTED'],
   LOCAL_PERSISTED: [
@@ -72,7 +95,9 @@ const ALLOWED_TRANSITIONS: Record<TransactionLifecycleState, readonly Transactio
     'MANUAL_REVIEW',
   ],
   SERVER_REJECTED: ['MANUAL_REVIEW', 'PENDING_SYNC'],
-  MANUAL_REVIEW: ['PENDING_SYNC', 'SYNCING', 'SERVER_CONFIRMED', 'COMPLETED'],
+  // MANUAL_REVIEW must never shortcut directly to SERVER_CONFIRMED or COMPLETED;
+  // server reconciliation must proceed through SYNCING/PENDING_SYNC first.
+  MANUAL_REVIEW: ['PENDING_SYNC', 'SYNCING'],
   COMPLETED: [],
 };
 
@@ -186,14 +211,39 @@ export function mapLifecycleStateToOrderSyncStatus(
 }
 
 /**
- * Derives a Phase 3 TransactionLifecycleState from a PosOrder snapshot.
+ * Derives a Phase 3 TransactionLifecycleState from a PosOrder snapshot without
+ * mutating the input order.
+ *
+ * Rules:
+ * - Active PROCESSING drafts always map to DRAFT.
+ * - Valid explicit non-DRAFT `order.lifecycleState` values are respected directly
+ *   (preserving MANUAL_REVIEW, PENDING_OWNER_REVIEW, SERVER_CONFIRMED, COMPLETED, etc.).
+ * - Legacy records without an explicit `lifecycleState` fall back safely using
+ *   unambiguous status/error metadata and never infer a more permissive state
+ *   from incomplete metadata.
  */
 export function mapOrderToLifecycleState(
-  order: Pick<PosOrder, 'status' | 'syncStatus' | 'syncErrorKind'>
+  order: Pick<
+    PosOrder,
+    | 'status'
+    | 'syncStatus'
+    | 'syncErrorKind'
+    | 'lifecycleState'
+    | 'delayedReviewStatus'
+    | 'requiresCashierSwitch'
+  >
 ): TransactionLifecycleState {
   if (order.status === 'PROCESSING') {
     return 'DRAFT';
   }
+
+  if (
+    isValidTransactionLifecycleState(order.lifecycleState) &&
+    order.lifecycleState !== 'DRAFT'
+  ) {
+    return order.lifecycleState;
+  }
+
   switch (order.syncStatus) {
     case 'SYNCED':
       return 'COMPLETED';
@@ -201,17 +251,392 @@ export function mapOrderToLifecycleState(
       return 'PENDING_OWNER_REVIEW';
     case 'REJECTED':
       return 'SERVER_REJECTED';
-    case 'PENDING_SYNC':
-      return 'PENDING_SYNC';
-    case 'SYNC_FAILED': {
-      const kind: OrderSyncErrorKind | undefined = order.syncErrorKind;
-      if (kind === 'validation' || kind === 'rejected') {
+    case 'PENDING_SYNC': {
+      if (order.delayedReviewStatus === 'REJECTED') {
+        return 'SERVER_REJECTED';
+      }
+      if (order.delayedReviewStatus === 'PENDING_REVIEW') {
+        return 'PENDING_OWNER_REVIEW';
+      }
+      if (order.requiresCashierSwitch === true) {
         return 'MANUAL_REVIEW';
       }
-      return 'RETRYABLE_FAILURE';
+      return 'PENDING_SYNC';
     }
+    case 'SYNC_FAILED': {
+      if (order.delayedReviewStatus === 'REJECTED') {
+        return 'SERVER_REJECTED';
+      }
+      if (order.delayedReviewStatus === 'PENDING_REVIEW') {
+        return 'PENDING_OWNER_REVIEW';
+      }
+      if (order.requiresCashierSwitch === true) {
+        return 'MANUAL_REVIEW';
+      }
+      const kind: OrderSyncErrorKind | undefined = order.syncErrorKind;
+      if (kind === 'network' || kind === 'auth_expired') {
+        return 'RETRYABLE_FAILURE';
+      }
+      if (kind === 'delayed_review') {
+        return 'PENDING_OWNER_REVIEW';
+      }
+      // Validation, rejected, legacy_incompatible, unknown, or missing error kind:
+      // fail closed to MANUAL_REVIEW rather than inferring a permissive retryable state.
+      return 'MANUAL_REVIEW';
+    }
+    case 'LEGACY_LOCAL_ONLY':
     case 'LOCAL_ONLY':
-    default:
+    default: {
+      if (order.delayedReviewStatus === 'REJECTED') {
+        return 'SERVER_REJECTED';
+      }
+      if (order.delayedReviewStatus === 'PENDING_REVIEW') {
+        return 'PENDING_OWNER_REVIEW';
+      }
+      if (order.requiresCashierSwitch === true) {
+        return 'MANUAL_REVIEW';
+      }
       return 'LOCAL_PERSISTED';
+    }
   }
+}
+
+export interface OrderLifecycleCounts {
+  localPersisted: number;
+  pendingSync: number;
+  syncing: number;
+  retryableFailure: number;
+  authRequired: number;
+  pendingOwnerReview: number;
+  manualReview: number;
+  serverConfirmed: number;
+  completed: number;
+  serverRejected: number;
+  /** Non-overlapping sum of outbox states awaiting sync (excludes MANUAL_REVIEW, SERVER_REJECTED, PENDING_OWNER_REVIEW, finalized). */
+  outboxPendingTotal: number;
+  /** Non-overlapping sum of states requiring manual attention (MANUAL_REVIEW + SERVER_REJECTED). */
+  manualAttentionTotal: number;
+  /** Non-overlapping count of finalized orders (SERVER_CONFIRMED + COMPLETED). */
+  finalizedTotal: number;
+}
+
+/**
+ * Classifies operational orders into mutually exclusive lifecycle buckets so
+ * no order is double-counted across pending sync, auth required, manual review,
+ * owner review, rejected, or finalized counters.
+ *
+ * Excludes PROCESSING drafts and LEGACY_LOCAL_ONLY pre-cloud records.
+ */
+export function summarizeOrderLifecycleCounts(
+  orders: ReadonlyArray<
+    Pick<
+      PosOrder,
+      | 'status'
+      | 'syncStatus'
+      | 'syncErrorKind'
+      | 'lifecycleState'
+      | 'delayedReviewStatus'
+      | 'requiresCashierSwitch'
+      | 'syncRequiresAuth'
+    > & { id?: string }
+  >
+): OrderLifecycleCounts {
+  const counts: OrderLifecycleCounts = {
+    localPersisted: 0,
+    pendingSync: 0,
+    syncing: 0,
+    retryableFailure: 0,
+    authRequired: 0,
+    pendingOwnerReview: 0,
+    manualReview: 0,
+    serverConfirmed: 0,
+    completed: 0,
+    serverRejected: 0,
+    outboxPendingTotal: 0,
+    manualAttentionTotal: 0,
+    finalizedTotal: 0,
+  };
+
+  for (const order of orders) {
+    if (order.status === 'PROCESSING') continue;
+    if (order.syncStatus === 'LEGACY_LOCAL_ONLY') continue;
+    if (
+      typeof order.id === 'string' &&
+      order.id.length > 0 &&
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(order.id)
+    ) {
+      continue;
+    }
+
+    const state = mapOrderToLifecycleState(order);
+    switch (state) {
+      case 'LOCAL_PERSISTED':
+        counts.localPersisted += 1;
+        break;
+      case 'PENDING_SYNC':
+        counts.pendingSync += 1;
+        break;
+      case 'SYNCING':
+        counts.syncing += 1;
+        break;
+      case 'RETRYABLE_FAILURE': {
+        const isAuthRequired =
+          Boolean(order.syncRequiresAuth) || order.syncErrorKind === 'auth_expired';
+        if (isAuthRequired) {
+          counts.authRequired += 1;
+        } else {
+          counts.retryableFailure += 1;
+        }
+        break;
+      }
+      case 'PENDING_OWNER_REVIEW':
+        counts.pendingOwnerReview += 1;
+        break;
+      case 'MANUAL_REVIEW':
+        counts.manualReview += 1;
+        break;
+      case 'SERVER_CONFIRMED':
+        counts.serverConfirmed += 1;
+        break;
+      case 'COMPLETED':
+        counts.completed += 1;
+        break;
+      case 'SERVER_REJECTED':
+        counts.serverRejected += 1;
+        break;
+      case 'DRAFT':
+      default:
+        break;
+    }
+  }
+
+  counts.outboxPendingTotal =
+    counts.localPersisted +
+    counts.pendingSync +
+    counts.syncing +
+    counts.retryableFailure +
+    counts.authRequired;
+  counts.manualAttentionTotal = counts.manualReview + counts.serverRejected;
+  counts.finalizedTotal = counts.serverConfirmed + counts.completed;
+
+  return counts;
+}
+
+export type ManualReviewRecoveryReasonCode =
+  | 'CASHIER_MISMATCH'
+  | 'RETRY_LIMIT_EXHAUSTED';
+
+export interface ManualReviewRecoveryEligibility {
+  eligible: boolean;
+  reasonCode?: ManualReviewRecoveryReasonCode;
+  rejectionReason?: string;
+}
+
+const MAX_RETRIES_REACHED_REGEX = /^max automatic retries \(\d+\) reached:/i;
+
+/**
+ * Explicit allowlist determining whether a MANUAL_REVIEW transaction is eligible
+ * for controlled recovery. Fails closed for permanent validation failures,
+ * server/owner rejections, unknown server states, pending owner review, and
+ * terminal completed orders.
+ */
+export function classifyManualReviewRecoveryEligibility(input: {
+  state?: TransactionLifecycleState | string | null;
+  lastError?: string | null;
+  lastErrorKind?: OrderSyncErrorKind | null;
+  requiresCashierSwitch?: boolean | null;
+  serverReviewStatus?: 'PENDING_REVIEW' | 'APPROVED' | 'REJECTED' | null;
+}): ManualReviewRecoveryEligibility {
+  if (input.state && input.state !== 'MANUAL_REVIEW') {
+    return {
+      eligible: false,
+      rejectionReason: `Order is in state ${input.state}, not MANUAL_REVIEW.`,
+    };
+  }
+
+  if (input.serverReviewStatus === 'APPROVED') {
+    return {
+      eligible: false,
+      rejectionReason: 'Order is already approved by the owner.',
+    };
+  }
+
+  if (input.serverReviewStatus === 'PENDING_REVIEW') {
+    return {
+      eligible: false,
+      rejectionReason: 'Order is already awaiting Owner review and cannot be resubmitted.',
+    };
+  }
+
+  if (
+    input.serverReviewStatus === 'REJECTED' ||
+    input.lastErrorKind === 'rejected'
+  ) {
+    return {
+      eligible: false,
+      rejectionReason: 'Rejected orders cannot be recovered via retry.',
+    };
+  }
+
+  const rawError = (input.lastError || '').trim();
+  const normalizedError = rawError.toLowerCase();
+
+  if (
+    normalizedError.includes('unrecognized location/status') ||
+    normalizedError.includes('non-completed status') ||
+    normalizedError.includes('belongs to a different store')
+  ) {
+    return {
+      eligible: false,
+      rejectionReason:
+        'Orders with unknown server status or store mismatch cannot be recovered automatically.',
+    };
+  }
+
+  // Allowlist #1: Cashier/session ownership conflict (requiresCashierSwitch === true)
+  if (input.requiresCashierSwitch === true) {
+    return {
+      eligible: true,
+      reasonCode: 'CASHIER_MISMATCH',
+    };
+  }
+
+  // Allowlist #2: Transient network/timeout retry limit exhausted
+  if (
+    input.lastErrorKind === 'network' &&
+    MAX_RETRIES_REACHED_REGEX.test(rawError)
+  ) {
+    return {
+      eligible: true,
+      reasonCode: 'RETRY_LIMIT_EXHAUSTED',
+    };
+  }
+
+  return {
+    eligible: false,
+    rejectionReason:
+      'This manual-review reason is not eligible for automated recovery and requires owner investigation.',
+  };
+}
+
+export interface ManualReviewActorCheck {
+  role?: 'staff' | 'owner' | null;
+  authType?: 'supabase' | 'staff_pin' | null;
+  storeId?: string | null;
+  staffMemberId?: string | null;
+  actorId?: string | null;
+}
+
+/**
+ * UI/client-side fail-closed authorization check for showing manual-review
+ * recovery controls. Server-side authorization in `recoverManualReviewOrderAction`
+ * remains strictly authoritative.
+ */
+export function canActorRecoverManualReviewOrder(
+  order: Pick<
+    PosOrder,
+    | 'status'
+    | 'syncStatus'
+    | 'syncError'
+    | 'syncErrorKind'
+    | 'lifecycleState'
+    | 'delayedReviewStatus'
+    | 'requiresCashierSwitch'
+    | 'staffMemberId'
+    | 'billingSessionId'
+  > & { storeId?: string | null; cashierId?: string | null },
+  actor?: ManualReviewActorCheck | null
+): {
+  allowed: boolean;
+  reasonCode?: ManualReviewRecoveryReasonCode;
+  reason?: string;
+} {
+  const state = mapOrderToLifecycleState(order);
+  const eligibility = classifyManualReviewRecoveryEligibility({
+    state,
+    lastError: order.syncError ?? null,
+    lastErrorKind: order.syncErrorKind ?? null,
+    requiresCashierSwitch: order.requiresCashierSwitch ?? false,
+    serverReviewStatus: order.delayedReviewStatus ?? null,
+  });
+
+  if (!eligibility.eligible) {
+    return { allowed: false, reason: eligibility.rejectionReason };
+  }
+
+  if (!actor || !actor.role || !actor.authType) {
+    return {
+      allowed: false,
+      reason: 'Authenticated session is required to recover a manual-review order.',
+    };
+  }
+
+  if (actor.storeId && order.storeId && actor.storeId !== order.storeId) {
+    return {
+      allowed: false,
+      reason: 'Order belongs to a different store.',
+    };
+  }
+
+  if (actor.authType === 'supabase' && actor.role === 'owner') {
+    if (!actor.storeId) {
+      return {
+        allowed: false,
+        reason: 'Owner store assignment is required.',
+      };
+    }
+    return { allowed: true, reasonCode: eligibility.reasonCode };
+  }
+
+  if (actor.authType === 'staff_pin') {
+    if (!actor.staffMemberId || !order.staffMemberId) {
+      return {
+        allowed: false,
+        reason:
+          'Original cashier ownership could not be established. Store Owner recovery is required.',
+      };
+    }
+    if (actor.staffMemberId !== order.staffMemberId) {
+      return {
+        allowed: false,
+        reason:
+          'Only the original cashier or Store Owner can recover this order.',
+      };
+    }
+    return { allowed: true, reasonCode: eligibility.reasonCode };
+  }
+
+  // Supabase-authenticated staff
+  if (actor.authType === 'supabase' && actor.role === 'staff') {
+    if (order.cashierId) {
+      if (!actor.actorId || actor.actorId !== order.cashierId) {
+        return {
+          allowed: false,
+          reason:
+            'Only the original cashier or Store Owner can recover this order.',
+        };
+      }
+      return { allowed: true, reasonCode: eligibility.reasonCode };
+    }
+    if (order.staffMemberId && actor.staffMemberId) {
+      if (actor.staffMemberId !== order.staffMemberId) {
+        return {
+          allowed: false,
+          reason:
+            'Only the original cashier or Store Owner can recover this order.',
+        };
+      }
+      return { allowed: true, reasonCode: eligibility.reasonCode };
+    }
+    return {
+      allowed: false,
+      reason:
+        'Original cashier ownership could not be established. Store Owner recovery is required.',
+    };
+  }
+
+  return {
+    allowed: false,
+    reason: 'Unauthorized actor cannot recover manual-review order.',
+  };
 }

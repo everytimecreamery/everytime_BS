@@ -10,6 +10,7 @@ async function StaffContent() {
   const auth = await requireStaff({ redirectUrl: '/owner/login?redirect=/staff' });
   const authenticatedActor: AuthenticatedStaffActor = {
     authType: auth.authType,
+    actorId: auth.user.id,
     staffMemberId: auth.staffSession?.staffMemberId ?? null,
     fullName: auth.profile.full_name,
     employeeCode: auth.profile.cashier_code ?? null,

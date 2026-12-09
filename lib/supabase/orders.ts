@@ -12,12 +12,15 @@ import {
   prepareLiveCheckoutAction,
   submitOrderAction,
   syncOfflineOrderAction,
+  recoverManualReviewOrderAction,
   getStaffOrdersAction,
   lookupOrderSyncStatusAction,
   getFinalizedSalesSummaryAction,
   correctPaymentMethodAction,
   updateOrderAction,
+  type ActionErrorCode,
   type LiveCheckoutSubmissionMode,
+  type ManualReviewRecoveryContextInput,
   type SplitPaymentTenderInput,
 } from '@/app/actions/orders';
 import { PosOrder, PaymentMethod, OrderSyncErrorKind } from '@/lib/pos/order';
@@ -76,6 +79,7 @@ export interface PushOrderResult {
   reviewStatus?: 'PENDING_REVIEW' | 'APPROVED' | 'REJECTED';
   rejectionReason?: string | null;
   error?: string;
+  errorCode?: ActionErrorCode;
 }
 
 const HTTP_TRANSIENT_GATEWAY_STATUS_REGEX =
@@ -134,6 +138,30 @@ export function classifySyncError(errorMessage?: string): OrderSyncErrorKind {
     msg.includes('variant selection is required') ||
     msg.includes('not valid for') ||
     msg.includes('belongs to a different menu item')
+  ) {
+    return 'validation';
+  }
+  if (
+    msg.includes('manual-review recovery denied') ||
+    msg.includes('only the original cashier') ||
+    msg.includes('cashier impersonation') ||
+    msg.includes('cashier attribution') ||
+    msg.includes('attribution does not match') ||
+    (msg.includes('does not match existing') && msg.includes('attribution')) ||
+    msg.includes('belongs to another store') ||
+    msg.includes('belongs to a different store') ||
+    (msg.includes('does not belong to') && msg.includes('store')) ||
+    msg.includes('not assigned to a store') ||
+    msg.includes('active staff or owner profile is required') ||
+    msg.includes('cross-store') ||
+    msg.includes('store assignment missing') ||
+    msg.includes('original billing session') ||
+    msg.includes('billing session does not exist') ||
+    msg.includes('billing session not found') ||
+    msg.includes('ineligible') ||
+    msg.includes('cannot be recovered') ||
+    msg.includes('not eligible for') ||
+    msg.includes('forbidden:')
   ) {
     return 'validation';
   }
@@ -365,6 +393,95 @@ export async function syncOfflineOrderToDatabase(
   }
 }
 
+/**
+ * Controlled manual-review recovery wrapper delegating strictly to the
+ * server-authorized `recoverManualReviewOrderAction`.
+ */
+export async function recoverManualReviewOrderInDatabase(
+  order: PosOrder,
+  method: PaymentMethod,
+  tenderedPaise?: number,
+  changePaise?: number,
+  payments?: SplitPaymentTenderInput[],
+  options?: {
+    upiUtr?: string | null;
+    terminalId?: string | null;
+    billingSessionId?: string | null;
+    storeId?: string | null;
+    cashierId?: string | null;
+    staffMemberId?: string | null;
+    recoveryContext?: ManualReviewRecoveryContextInput;
+  }
+): Promise<PushOrderResult> {
+  try {
+    if (typeof recoverManualReviewOrderAction !== 'function') {
+      return {
+        success: false,
+        error: 'Manual-review recovery action unavailable.',
+      };
+    }
+
+    const result = await recoverManualReviewOrderAction({
+      order,
+      method,
+      tenderedPaise,
+      changePaise,
+      payments,
+      ...(options?.upiUtr !== undefined ? { upiUtr: options.upiUtr } : {}),
+      ...(options?.terminalId !== undefined
+        ? { terminalId: options.terminalId }
+        : {}),
+      ...(options?.billingSessionId !== undefined
+        ? { billingSessionId: options.billingSessionId }
+        : {}),
+      ...(options?.storeId !== undefined ? { storeId: options.storeId } : {}),
+      ...(options?.cashierId !== undefined
+        ? { cashierId: options.cashierId }
+        : {}),
+      ...(options?.staffMemberId !== undefined
+        ? { staffMemberId: options.staffMemberId }
+        : {}),
+      ...(options?.recoveryContext !== undefined
+        ? { recoveryContext: options.recoveryContext }
+        : {}),
+    });
+
+    if (!result.success) {
+      return {
+        success: false,
+        error: result.error,
+        ...(result.errorCode ? { errorCode: result.errorCode } : {}),
+      };
+    }
+
+    const data = result.data;
+    const isApproved = data?.review_status === 'APPROVED';
+    const isDelayed =
+      !isApproved &&
+      (Boolean(data?.delayed_review) ||
+        data?.status === 'PENDING_OWNER_REVIEW' ||
+        data?.review_status === 'PENDING_REVIEW' ||
+        data?.review_status === 'REJECTED');
+
+    return {
+      success: true,
+      orderId: data?.order_id || data?.orderId || order.id,
+      data,
+      delayedReview: isDelayed,
+      reviewStatus: data?.review_status,
+      rejectionReason: data?.rejection_reason ?? null,
+    };
+  } catch (err: unknown) {
+    return {
+      success: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Failed to recover manual-review order.',
+    };
+  }
+}
+
 export interface LookupOrderSyncStatusResult {
   success: boolean;
   found: boolean;
@@ -374,6 +491,7 @@ export interface LookupOrderSyncStatusResult {
   rejectionReason?: string | null;
   data?: Record<string, unknown>;
   error?: string;
+  errorCode?: ActionErrorCode;
 }
 
 /**
@@ -389,7 +507,12 @@ export async function lookupOrderSyncStatus(
     }
     const res = await lookupOrderSyncStatusAction(orderId);
     if (!res.success) {
-      return { success: false, found: false, error: res.error };
+      return {
+        success: false,
+        found: false,
+        error: res.error,
+        ...(res.errorCode ? { errorCode: res.errorCode } : {}),
+      };
     }
     const data = (res.data || {}) as Record<string, unknown>;
     return {
@@ -517,11 +640,14 @@ export async function fetchOrdersFromDatabaseWithStatus(): Promise<{
           : `#${rec.token_seq.toString().padStart(3, '0')}`,
         status: 'COMPLETED',
         syncStatus: 'SYNCED',
+        lifecycleState: 'COMPLETED',
         syncError: null,
         syncRequiresAuth: false,
         syncedAt: rec.server_received_at || rec.client_completed_at,
+        storeId: rec.store_id ?? null,
         terminalId: rec.terminal_id ?? null,
         billingSessionId: rec.billing_session_id ?? null,
+        cashierId: rec.cashier_id ?? null,
         staffMemberId: rec.staff_member_id ?? null,
         items: (rec.order_items || []).map((it: any) => ({
           lineId: it.id,

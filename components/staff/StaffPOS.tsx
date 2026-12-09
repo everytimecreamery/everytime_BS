@@ -5,6 +5,7 @@ import { StaffPOSWorkspace } from './pos/StaffPOSWorkspace';
 
 export interface AuthenticatedStaffActor {
   authType: 'supabase' | 'staff_pin';
+  actorId?: string | null;
   staffMemberId: string | null;
   fullName: string;
   employeeCode: string | null;

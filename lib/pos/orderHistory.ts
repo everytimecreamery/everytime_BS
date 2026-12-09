@@ -16,6 +16,11 @@ import {
 import { formatTerminalToken, isValidUUID } from '@/lib/utils';
 import { resolveBusinessDate } from '@/lib/business-day';
 import { getOrderPaymentSummary } from '@/lib/pos/payments';
+import {
+  isAutoSyncEligibleState,
+  mapOrderToLifecycleState,
+} from '@/lib/offline/stateMachine';
+import { mergeManualReviewAuditEntries } from '@/lib/offline/indexedDb';
 
 export type { OriginalPaymentInfo };
 
@@ -127,10 +132,18 @@ export function addOrderToHistoryWithStatus(order: PosOrder): {
 } {
   const current = loadOrderHistory();
   const existingIdx = current.findIndex((o) => o.id === order.id);
+  const existingOrder = existingIdx >= 0 ? current[existingIdx] : undefined;
+  const mergedAudit = mergeManualReviewAuditEntries(
+    existingOrder?.manualReviewAudit,
+    order.manualReviewAudit
+  );
+  const mergedOrder: PosOrder = mergedAudit
+    ? { ...order, manualReviewAudit: mergedAudit }
+    : order;
   const updated: PosOrder[] =
     existingIdx >= 0
-      ? [...current.slice(0, existingIdx), order, ...current.slice(existingIdx + 1)]
-      : [...current, order];
+      ? [...current.slice(0, existingIdx), mergedOrder, ...current.slice(existingIdx + 1)]
+      : [...current, mergedOrder];
 
   const writeRes = saveOrderHistoryWithStatus(updated);
   if (!writeRes.ok) {
@@ -213,9 +226,13 @@ export function isActionableUnsyncedOrder(order: PosOrder): boolean {
 /**
  * Returns true only for valid UUID-bearing offline orders eligible for automatic
  * retry when connectivity returns.
- * Strictly excludes LEGACY_LOCAL_ONLY, PENDING_OWNER_REVIEW, REJECTED, and non-network errors.
+ * Strictly excludes LEGACY_LOCAL_ONLY, MANUAL_REVIEW, PENDING_OWNER_REVIEW,
+ * REJECTED, COMPLETED, and non-network errors.
  */
 export function isAutoRetryableOfflineOrder(order: PosOrder): boolean {
+  if (isLegacyLocalOnlyOrder(order)) return false;
+  const lifecycleState = mapOrderToLifecycleState(order);
+  if (!isAutoSyncEligibleState(lifecycleState)) return false;
   const status = classifyLocalOrderSyncStatus(order);
   if (status === 'PENDING_SYNC') return true;
   if (status === 'SYNC_FAILED' && order.syncErrorKind === 'network') return true;
@@ -279,6 +296,8 @@ export function markOrderSyncedInHistory(
       totalPaise,
       totalPayablePaise: totalPaise,
       syncStatus: 'SYNCED' as const,
+      lifecycleState: 'COMPLETED' as const,
+      requiresCashierSwitch: false,
       delayedReviewStatus: undefined,
       rejectionReason: null,
       syncError: null,
@@ -349,6 +368,8 @@ export function markOrderPendingOwnerReviewInHistory(
       totalPaise,
       totalPayablePaise: totalPaise,
       syncStatus: 'PENDING_OWNER_REVIEW' as const,
+      lifecycleState: 'PENDING_OWNER_REVIEW' as const,
+      requiresCashierSwitch: false,
       delayedReviewStatus: 'PENDING_REVIEW' as const,
       syncError:
         'Awaiting Owner Review: Original billing session was already stopped when this offline order synchronized.',
@@ -381,6 +402,8 @@ export function markOrderRejectedInHistory(
     return {
       ...o,
       syncStatus: 'REJECTED' as const,
+      lifecycleState: 'SERVER_REJECTED' as const,
+      requiresCashierSwitch: false,
       delayedReviewStatus: 'REJECTED' as const,
       rejectionReason: reasonText,
       syncError: `Owner Rejected: ${reasonText}`,
@@ -419,6 +442,10 @@ export function markOrderSyncFailedInHistory(
     return {
       ...o,
       syncStatus: 'SYNC_FAILED' as const,
+      lifecycleState:
+        kind === 'network' || kind === 'auth_expired'
+          ? ('RETRYABLE_FAILURE' as const)
+          : ('MANUAL_REVIEW' as const),
       syncError: error,
       syncErrorKind: kind,
       syncRequiresAuth: kind === 'auth_expired',
@@ -436,6 +463,62 @@ export interface MergeOrdersOptions {
    * Defaults to true when omitted.
    */
   dbFetchSucceeded?: boolean;
+}
+
+/**
+ * Determines whether a durable IndexedDB record (mapped to PosOrder) has newer or
+ * more specific lifecycle, recovery, identity, or audit metadata that must be
+ * mirrored into localStorage orderHistory on mount/rehydration.
+ * Never downgrades a confirmed SYNCED record to an unsynced status.
+ */
+export function shouldSyncIndexedDbOrderToHistoryMirror(
+  existingLocal: PosOrder | undefined,
+  idbOrder: PosOrder
+): boolean {
+  if (!existingLocal) {
+    return true;
+  }
+
+  const localAuditLen = existingLocal.manualReviewAudit?.length ?? 0;
+  const idbAuditLen = idbOrder.manualReviewAudit?.length ?? 0;
+  const hasNewAudit =
+    idbAuditLen > 0 &&
+    (idbAuditLen > localAuditLen ||
+      JSON.stringify(existingLocal.manualReviewAudit ?? []) !==
+        JSON.stringify(idbOrder.manualReviewAudit ?? []));
+
+  if (existingLocal.syncStatus === 'SYNCED') {
+    if (idbOrder.syncStatus !== 'SYNCED') {
+      return false;
+    }
+    return (
+      hasNewAudit ||
+      (existingLocal.cashierId ?? null) !== (idbOrder.cashierId ?? null) ||
+      (existingLocal.storeId ?? null) !== (idbOrder.storeId ?? null)
+    );
+  }
+
+  if (idbOrder.syncStatus === 'SYNCED') {
+    return true;
+  }
+
+  return (
+    existingLocal.syncStatus !== idbOrder.syncStatus ||
+    existingLocal.lifecycleState !== idbOrder.lifecycleState ||
+    mapOrderToLifecycleState(existingLocal) !== mapOrderToLifecycleState(idbOrder) ||
+    Boolean(existingLocal.requiresCashierSwitch) !== Boolean(idbOrder.requiresCashierSwitch) ||
+    (existingLocal.syncError ?? null) !== (idbOrder.syncError ?? null) ||
+    (existingLocal.syncErrorKind ?? undefined) !== (idbOrder.syncErrorKind ?? undefined) ||
+    Boolean(existingLocal.syncRequiresAuth) !== Boolean(idbOrder.syncRequiresAuth) ||
+    Boolean(existingLocal.lastTimeoutUncertain) !== Boolean(idbOrder.lastTimeoutUncertain) ||
+    (existingLocal.syncRetryCount ?? 0) !== (idbOrder.syncRetryCount ?? 0) ||
+    (existingLocal.nextRetryAt ?? null) !== (idbOrder.nextRetryAt ?? null) ||
+    (existingLocal.delayedReviewStatus ?? undefined) !== (idbOrder.delayedReviewStatus ?? undefined) ||
+    (existingLocal.rejectionReason ?? null) !== (idbOrder.rejectionReason ?? null) ||
+    (existingLocal.cashierId ?? null) !== (idbOrder.cashierId ?? null) ||
+    (existingLocal.storeId ?? null) !== (idbOrder.storeId ?? null) ||
+    hasNewAudit
+  );
 }
 
 /**
@@ -464,6 +547,8 @@ export function mergeDatabaseAndLocalOrders(
     byId.set(dbOrder.id, {
       ...dbOrder,
       syncStatus: 'SYNCED',
+      lifecycleState: 'COMPLETED',
+      requiresCashierSwitch: false,
       delayedReviewStatus: undefined,
       rejectionReason: null,
       syncError: null,
@@ -568,6 +653,8 @@ export function reconcileConfirmedDatabaseOrdersInHistory(
       tenderedPaise: localOrder.tenderedPaise ?? confirmed.tenderedPaise,
       changePaise: localOrder.changePaise ?? confirmed.changePaise,
       syncStatus: 'SYNCED' as const,
+      lifecycleState: 'COMPLETED' as const,
+      requiresCashierSwitch: false,
       delayedReviewStatus: undefined,
       rejectionReason: null,
       syncError: null,

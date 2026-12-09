@@ -20,24 +20,29 @@ import {
   PaymentMethod,
   recalculateOrderTotals,
 } from '@/lib/pos/order';
-import type { SplitPaymentTenderInput } from '@/app/actions/orders';
+import type { ActionErrorCode, SplitPaymentTenderInput } from '@/app/actions/orders';
 import {
   classifySyncError,
   lookupOrderSyncStatus,
+  recoverManualReviewOrderInDatabase,
   syncOfflineOrderToDatabase,
   type LookupOrderSyncStatusResult,
   type PushOrderResult,
 } from '@/lib/supabase/orders';
 import {
   getAllOfflineTransactionRecords,
+  mergeManualReviewAuditEntries,
   offlineRecordToPosOrder,
   recoverInterruptedSyncingTransactions,
   saveSyncMetadata,
   transitionOfflineTransactionRecord,
+  type ManualReviewAuditEntry,
   type OfflineTransactionRecord,
 } from '@/lib/offline/indexedDb';
 import {
+  classifyManualReviewRecoveryEligibility,
   isAutoSyncEligibleState,
+  type ManualReviewRecoveryReasonCode,
   type TransactionLifecycleState,
 } from '@/lib/offline/stateMachine';
 
@@ -54,6 +59,7 @@ export interface SyncActorContext {
   storeId: string | null;
   authType: 'supabase' | 'staff_pin' | null;
   staffMemberId: string | null;
+  actorId?: string | null;
   role: 'staff' | 'owner' | null;
 }
 
@@ -110,6 +116,7 @@ export interface SyncEngineDependencies {
       staffMemberId?: string | null;
     }
   ) => Promise<PushOrderResult>;
+  recoverManualReviewOrder?: typeof recoverManualReviewOrderInDatabase;
   lookupOrderStatus?: (orderId: string) => Promise<LookupOrderSyncStatusResult>;
   recordLastSyncAt?: (isoTimestamp: string) => Promise<void>;
   acquireLock?: <T>(fn: () => Promise<T>) => Promise<{ acquired: boolean; value?: T }>;
@@ -125,6 +132,7 @@ export interface SyncBroadcastMessage {
 }
 
 const currentTabId = `tab_${Math.random().toString(36).slice(2, 10)}`;
+let inTabSyncLockActive = false;
 
 /**
  * Computes bounded exponential backoff with ±25% jitter.
@@ -269,43 +277,178 @@ function releaseLocalStorageLease(): void {
 }
 
 /**
- * Acquires an exclusive multi-tab sync lock using Web Locks API when available,
- * falling back to a localStorage TTL lease lock.
+ * Acquires an exclusive single-flight (in-tab) and multi-tab sync lock using
+ * Web Locks API when available, falling back to a localStorage TTL lease lock.
  */
 export async function withMultiTabSyncLock<T>(
   fn: () => Promise<T>
 ): Promise<{ acquired: boolean; value?: T }> {
-  if (
-    typeof navigator !== 'undefined' &&
-    navigator.locks &&
-    typeof navigator.locks.request === 'function'
-  ) {
-    let executed = false;
-    let value: T | undefined;
-    await navigator.locks.request(
-      'everytime_pos_sync_lock',
-      { ifAvailable: true },
-      async (lock) => {
-        if (!lock) {
-          return;
-        }
-        executed = true;
-        value = await fn();
-      }
-    );
-    return { acquired: executed, value };
-  }
-
-  if (!tryAcquireLocalStorageLease()) {
+  if (inTabSyncLockActive) {
     return { acquired: false };
   }
-
+  inTabSyncLockActive = true;
   try {
-    const value = await fn();
-    return { acquired: true, value };
+    if (
+      typeof navigator !== 'undefined' &&
+      navigator.locks &&
+      typeof navigator.locks.request === 'function'
+    ) {
+      let executed = false;
+      let value: T | undefined;
+      await navigator.locks.request(
+        'everytime_pos_sync_lock',
+        { ifAvailable: true },
+        async (lock) => {
+          if (!lock) {
+            return;
+          }
+          executed = true;
+          value = await fn();
+        }
+      );
+      return { acquired: executed, value };
+    }
+
+    if (!tryAcquireLocalStorageLease()) {
+      return { acquired: false };
+    }
+
+    try {
+      const value = await fn();
+      return { acquired: true, value };
+    } finally {
+      releaseLocalStorageLease();
+    }
   } finally {
-    releaseLocalStorageLease();
+    inTabSyncLockActive = false;
   }
+}
+
+function authorizeManualReviewRecovery(
+  record: OfflineTransactionRecord,
+  actor?: SyncActorContext
+): {
+  authorized: boolean;
+  reason?: string;
+  reasonCode?: ManualReviewRecoveryReasonCode;
+  ineligible?: boolean;
+} {
+  const eligibility = classifyManualReviewRecoveryEligibility({
+    state: record.state,
+    lastError: record.lastError,
+    lastErrorKind: record.lastErrorKind,
+    requiresCashierSwitch: record.requiresCashierSwitch ?? false,
+    serverReviewStatus: record.serverReviewStatus,
+  });
+
+  if (!eligibility.eligible) {
+    return {
+      authorized: false,
+      ineligible: true,
+      reason:
+        eligibility.rejectionReason ||
+        'Order is not eligible for manual-review recovery.',
+    };
+  }
+
+  if (!actor || !actor.authType || !actor.role) {
+    return {
+      authorized: false,
+      reason:
+        'Authentication required: sign in as the original cashier or Store Owner to recover this order.',
+    };
+  }
+
+  if (!actor.storeId) {
+    return {
+      authorized: false,
+      reason: 'Unauthorized: Store assignment missing for recovery actor.',
+    };
+  }
+
+  if (record.storeId && actor.storeId !== record.storeId) {
+    return {
+      authorized: false,
+      reason:
+        'Transaction belongs to a different store and cannot be recovered from this account.',
+    };
+  }
+
+  if (actor.authType === 'supabase' && actor.role === 'owner') {
+    return { authorized: true, reasonCode: eligibility.reasonCode };
+  }
+
+  if (actor.authType === 'staff_pin') {
+    if (!actor.staffMemberId || !record.cashierRef.staffMemberId) {
+      return {
+        authorized: false,
+        reason:
+          'Original cashier ownership could not be established. Authorized Store Owner recovery is required.',
+      };
+    }
+    if (actor.staffMemberId !== record.cashierRef.staffMemberId) {
+      const cashierName = record.cashierRef.staffMemberName || 'original cashier';
+      return {
+        authorized: false,
+        reason: `Pending offline order ${record.localToken} was created by ${cashierName}. Sign in as ${cashierName} or Store Owner to recover it.`,
+      };
+    }
+    return { authorized: true, reasonCode: eligibility.reasonCode };
+  }
+
+  if (actor.authType === 'supabase' && actor.role === 'staff') {
+    if (record.cashierRef.cashierId) {
+      if (!actor.actorId || actor.actorId !== record.cashierRef.cashierId) {
+        return {
+          authorized: false,
+          reason:
+            'Only the original cashier or Store Owner can recover this manual-review order.',
+        };
+      }
+      return { authorized: true, reasonCode: eligibility.reasonCode };
+    }
+    if (record.cashierRef.staffMemberId && actor.staffMemberId) {
+      if (actor.staffMemberId !== record.cashierRef.staffMemberId) {
+        return {
+          authorized: false,
+          reason:
+            'Only the original cashier or Store Owner can recover this manual-review order.',
+        };
+      }
+      return { authorized: true, reasonCode: eligibility.reasonCode };
+    }
+    return {
+      authorized: false,
+      reason:
+        'Original cashier ownership could not be established. Authorized Store Owner recovery is required.',
+    };
+  }
+
+  return {
+    authorized: false,
+    reason: 'Unauthorized actor cannot recover manual-review order.',
+  };
+}
+
+export const MANUAL_REVIEW_AUTHZ_DENIAL_REGEX =
+  /manual-review recovery denied|only the original cashier|ownership|different store|another store|cross-store|store assignment missing|not assigned to a store|does not belong to (?:cashier'?s assigned |this |specified )?store|does not match existing (?:completed|delayed) order attribution|active staff or owner profile is required|original billing session|billing session (?:does not exist|not found|belongs to)|cashier attribution|attribution does not match|impersonation|ineligible|cannot be recovered|not eligible for.*recovery|forbidden:/i;
+
+function isManualReviewAuthzDenial(
+  errorCode?: ActionErrorCode,
+  errorMessage?: string | null
+): boolean {
+  if (errorCode === 'AUTH_REQUIRED') {
+    return false;
+  }
+  if (
+    errorCode === 'AUTHZ_DENIED' ||
+    errorCode === 'INELIGIBLE_RECOVERY'
+  ) {
+    return true;
+  }
+  return Boolean(
+    errorMessage && MANUAL_REVIEW_AUTHZ_DENIAL_REGEX.test(errorMessage)
+  );
 }
 
 function isActorAuthorizedForRecord(
@@ -373,6 +516,9 @@ export async function runOfflineSyncBatch(params: {
       return res.data ?? null;
     });
   const submitOfflineOrder = deps.submitOfflineOrder ?? syncOfflineOrderToDatabase;
+  const recoverManualReviewOrder =
+    deps.recoverManualReviewOrder ??
+    (deps.submitOfflineOrder ? undefined : recoverManualReviewOrderInDatabase);
   const lookupOrderStatus = deps.lookupOrderStatus ?? lookupOrderSyncStatus;
   const recordLastSyncAt =
     deps.recordLastSyncAt ??
@@ -404,25 +550,207 @@ export async function runOfflineSyncBatch(params: {
       attemptNo: number;
       attemptAt: string;
       errMsg: string;
+      errorCode?: ActionErrorCode;
       isThrown: boolean;
       preservePriorUncertainty: boolean;
+      isManualReviewRecovery?: boolean;
+      manualRecoveryReasonCode?: ManualReviewRecoveryReasonCode;
+      recoveryAttemptAudit?: ManualReviewAuditEntry[];
     }) => {
       const {
         record: rec,
         attemptNo: currentAttemptNo,
         attemptAt: currentAttemptAt,
         errMsg,
+        errorCode,
         isThrown,
         preservePriorUncertainty,
+        isManualReviewRecovery = false,
+        manualRecoveryReasonCode,
+        recoveryAttemptAudit,
       } = failure;
 
-      const rawKind: OrderSyncErrorKind = classifySyncError(errMsg);
+      const isAuthzDenial =
+        isManualReviewRecovery && isManualReviewAuthzDenial(errorCode, errMsg);
+      const rawKind: OrderSyncErrorKind =
+        errorCode === 'AUTH_REQUIRED'
+          ? 'auth_expired'
+          : errorCode === 'OWNER_REJECTED' || errorCode === 'ORDER_NOT_COMPLETED'
+            ? 'rejected'
+            : isAuthzDenial
+              ? 'validation'
+              : classifySyncError(errMsg);
       const effectiveKind: OrderSyncErrorKind =
         isThrown && rawKind === 'unknown' ? 'network' : rawKind;
       const uncertain =
         preservePriorUncertainty ||
         effectiveKind === 'network' ||
         isUncertainTimeoutError(errMsg);
+
+      if (isManualReviewRecovery) {
+        const deniedAudit = mergeManualReviewAuditEntries(
+          recoveryAttemptAudit || rec.manualReviewAudit,
+          [
+            {
+              timestamp: currentAttemptAt,
+              action: 'RECOVERY_DENIED',
+              actorRole: actor?.role ?? null,
+              actorId: actor?.actorId ?? null,
+              staffMemberId: actor?.staffMemberId ?? null,
+              reasonCode: manualRecoveryReasonCode ?? null,
+              outcome: errMsg,
+            },
+          ]
+        );
+        const preservedUncertainty = Boolean(
+          uncertain || rec.retryMetadata.lastTimeoutUncertain
+        );
+
+        // 1. Authorization or ineligibility denial: stay MANUAL_REVIEW, NEVER authExpired/requiresAuth
+        if (isAuthzDenial) {
+          const isIneligible =
+            errorCode === 'INELIGIBLE_RECOVERY' ||
+            /ineligible|cannot be recovered|not eligible for.*recovery/i.test(errMsg);
+          const preserveRetryExhaustedMeta =
+            !isIneligible && manualRecoveryReasonCode === 'RETRY_LIMIT_EXHAUSTED';
+
+          await transitionTransaction(rec.localId, 'MANUAL_REVIEW', {
+            lastError: preserveRetryExhaustedMeta ? rec.lastError : errMsg,
+            lastErrorKind: preserveRetryExhaustedMeta
+              ? rec.lastErrorKind ?? 'network'
+              : 'validation',
+            requiresAuth: false,
+            requiresCashierSwitch: Boolean(rec.requiresCashierSwitch),
+            retryMetadata: {
+              ...rec.retryMetadata,
+              attemptCount: rec.retryMetadata.attemptCount,
+              lastAttemptAt: currentAttemptAt,
+              nextRetryAt: null,
+              lastTimeoutUncertain: Boolean(
+                preservePriorUncertainty || rec.retryMetadata.lastTimeoutUncertain
+              ),
+            },
+            ...(deniedAudit ? { manualReviewAudit: deniedAudit } : {}),
+          });
+          manualReviewCount += 1;
+          results.push({
+            localId: rec.localId,
+            idempotencyKey: rec.idempotencyKey,
+            outcome: isIneligible ? 'MANUAL_REVIEW' : 'SKIPPED_ACTOR_MISMATCH',
+            error: errMsg,
+          });
+          return;
+        }
+
+        // 2. Genuine session expiration during manual-review recovery:
+        //    flag authExpired + requiresAuth, but keep in MANUAL_REVIEW with nextRetryAt=null
+        if (effectiveKind === 'auth_expired') {
+          authExpired = true;
+          const preserveRetryExhaustedMeta =
+            manualRecoveryReasonCode === 'RETRY_LIMIT_EXHAUSTED';
+          await transitionTransaction(rec.localId, 'MANUAL_REVIEW', {
+            lastError: preserveRetryExhaustedMeta ? rec.lastError : errMsg,
+            lastErrorKind: preserveRetryExhaustedMeta
+              ? rec.lastErrorKind ?? 'network'
+              : 'auth_expired',
+            requiresAuth: true,
+            requiresCashierSwitch: Boolean(rec.requiresCashierSwitch),
+            retryMetadata: {
+              ...rec.retryMetadata,
+              attemptCount: currentAttemptNo,
+              lastAttemptAt: currentAttemptAt,
+              nextRetryAt: null,
+              lastTimeoutUncertain: preservedUncertainty,
+            },
+            ...(deniedAudit ? { manualReviewAudit: deniedAudit } : {}),
+          });
+          manualReviewCount += 1;
+          results.push({
+            localId: rec.localId,
+            idempotencyKey: rec.idempotencyKey,
+            outcome: 'AUTH_REQUIRED',
+            error: errMsg,
+          });
+          return;
+        }
+
+        // 3. Transient network/timeout/lookup/internal failure during manual-review recovery:
+        //    NEVER downgrade to RETRYABLE_FAILURE or schedule automatic background retries.
+        if (
+          effectiveKind === 'network' ||
+          effectiveKind === 'unknown' ||
+          errorCode === 'INTERNAL_ERROR'
+        ) {
+          const maxAttempts =
+            rec.retryMetadata.maxAttempts > 0
+              ? rec.retryMetadata.maxAttempts
+              : MAX_AUTO_RETRY_ATTEMPTS;
+          const preservedLastError =
+            manualRecoveryReasonCode === 'RETRY_LIMIT_EXHAUSTED' &&
+            !/^max automatic retries \(\d+\) reached:/i.test(errMsg)
+              ? `Max automatic retries (${maxAttempts}) reached: ${errMsg}`
+              : errMsg;
+
+          await transitionTransaction(rec.localId, 'MANUAL_REVIEW', {
+            lastError: preservedLastError,
+            lastErrorKind:
+              manualRecoveryReasonCode === 'RETRY_LIMIT_EXHAUSTED'
+                ? 'network'
+                : effectiveKind,
+            requiresAuth: false,
+            requiresCashierSwitch: Boolean(rec.requiresCashierSwitch),
+            retryMetadata: {
+              ...rec.retryMetadata,
+              attemptCount: currentAttemptNo,
+              lastAttemptAt: currentAttemptAt,
+              nextRetryAt: null,
+              lastTimeoutUncertain: preservedUncertainty,
+            },
+            ...(deniedAudit ? { manualReviewAudit: deniedAudit } : {}),
+          });
+          manualReviewCount += 1;
+          results.push({
+            localId: rec.localId,
+            idempotencyKey: rec.idempotencyKey,
+            outcome: 'MANUAL_REVIEW',
+            error: errMsg,
+          });
+          return;
+        }
+
+        // 4. Permanent server rejection or validation failure during manual-review recovery
+        const isOwnerRejected =
+          errorCode === 'OWNER_REJECTED' ||
+          (effectiveKind === 'rejected' && /owner rejected/i.test(errMsg));
+        const rejectionRetryMeta = {
+          ...rec.retryMetadata,
+          attemptCount: currentAttemptNo,
+          lastAttemptAt: currentAttemptAt,
+          nextRetryAt: null,
+          lastTimeoutUncertain: preservePriorUncertainty,
+        };
+        const rejectionPatch = {
+          lastError: errMsg,
+          lastErrorKind: effectiveKind,
+          requiresAuth: false,
+          requiresCashierSwitch: false,
+          ...(isOwnerRejected
+            ? { serverReviewStatus: 'REJECTED' as const }
+            : {}),
+          retryMetadata: rejectionRetryMeta,
+          ...(deniedAudit ? { manualReviewAudit: deniedAudit } : {}),
+        };
+        await transitionTransaction(rec.localId, 'SERVER_REJECTED', rejectionPatch);
+        await transitionTransaction(rec.localId, 'MANUAL_REVIEW', rejectionPatch);
+        manualReviewCount += 1;
+        results.push({
+          localId: rec.localId,
+          idempotencyKey: rec.idempotencyKey,
+          outcome: 'MANUAL_REVIEW',
+          error: errMsg,
+        });
+        return;
+      }
 
       if (effectiveKind === 'auth_expired') {
         authExpired = true;
@@ -545,40 +873,126 @@ export async function runOfflineSyncBatch(params: {
         continue;
       }
 
-      const authScope = isActorAuthorizedForRecord(record, actor);
-      if (!authScope.authorized) {
-        await transitionTransaction(record.localId, 'MANUAL_REVIEW', {
-          lastError: authScope.reason || 'Cashier or store mismatch.',
-          lastErrorKind: 'validation',
-          requiresCashierSwitch: Boolean(authScope.requiresCashierSwitch),
-        });
-        manualReviewCount += 1;
-        results.push({
-          localId: record.localId,
-          idempotencyKey: record.idempotencyKey,
-          outcome: 'SKIPPED_ACTOR_MISMATCH',
-          error: authScope.reason,
-        });
-        continue;
+      const isManualReviewRecovery =
+        Boolean(specificOrderId) &&
+        record.localId === specificOrderId &&
+        record.state === 'MANUAL_REVIEW';
+
+      let manualRecoveryReasonCode: ManualReviewRecoveryReasonCode | undefined;
+
+      if (isManualReviewRecovery) {
+        // Fail closed BEFORE mutating stored record or touching the network
+        const recoveryAuth = authorizeManualReviewRecovery(record, actor);
+        if (!recoveryAuth.authorized) {
+          manualReviewCount += 1;
+          results.push({
+            localId: record.localId,
+            idempotencyKey: record.idempotencyKey,
+            outcome: recoveryAuth.ineligible
+              ? 'MANUAL_REVIEW'
+              : 'SKIPPED_ACTOR_MISMATCH',
+            error: recoveryAuth.reason,
+          });
+          continue;
+        }
+        manualRecoveryReasonCode = recoveryAuth.reasonCode;
+      } else {
+        const authScope = isActorAuthorizedForRecord(record, actor);
+        if (!authScope.authorized) {
+          await transitionTransaction(record.localId, 'MANUAL_REVIEW', {
+            lastError: authScope.reason || 'Cashier or store mismatch.',
+            lastErrorKind: 'validation',
+            requiresCashierSwitch: Boolean(authScope.requiresCashierSwitch),
+          });
+          manualReviewCount += 1;
+          results.push({
+            localId: record.localId,
+            idempotencyKey: record.idempotencyKey,
+            outcome: 'SKIPPED_ACTOR_MISMATCH',
+            error: authScope.reason,
+          });
+          continue;
+        }
       }
 
       // Transition to SYNCING before touching the network
       const attemptNo = (record.retryMetadata.attemptCount || 0) + 1;
       const attemptAt = new Date(nowMs).toISOString();
+      const recoveryAttemptAudit: ManualReviewAuditEntry[] | undefined =
+        isManualReviewRecovery
+          ? mergeManualReviewAuditEntries(record.manualReviewAudit, [
+              {
+                timestamp: attemptAt,
+                action: 'RECOVERY_ATTEMPT',
+                actorRole: actor?.role ?? null,
+                actorId: actor?.actorId ?? null,
+                staffMemberId: actor?.staffMemberId ?? null,
+                reasonCode: manualRecoveryReasonCode ?? null,
+                previousError: record.lastError,
+              },
+            ])
+          : undefined;
+      const buildResolvedAudit = (
+        timestamp: string,
+        outcome: string
+      ): ManualReviewAuditEntry[] | undefined =>
+        isManualReviewRecovery
+          ? mergeManualReviewAuditEntries(
+              recoveryAttemptAudit || record.manualReviewAudit,
+              [
+                {
+                  timestamp,
+                  action: 'RECOVERY_RESOLVED',
+                  actorRole: actor?.role ?? null,
+                  actorId: actor?.actorId ?? null,
+                  staffMemberId: actor?.staffMemberId ?? null,
+                  reasonCode: manualRecoveryReasonCode ?? null,
+                  outcome,
+                },
+              ]
+            )
+          : undefined;
+      const buildDeniedAudit = (
+        timestamp: string,
+        outcome: string
+      ): ManualReviewAuditEntry[] | undefined =>
+        isManualReviewRecovery
+          ? mergeManualReviewAuditEntries(
+              recoveryAttemptAudit || record.manualReviewAudit,
+              [
+                {
+                  timestamp,
+                  action: 'RECOVERY_DENIED',
+                  actorRole: actor?.role ?? null,
+                  actorId: actor?.actorId ?? null,
+                  staffMemberId: actor?.staffMemberId ?? null,
+                  reasonCode: manualRecoveryReasonCode ?? null,
+                  outcome,
+                },
+              ]
+            )
+          : undefined;
       await transitionTransaction(record.localId, 'SYNCING', {
         retryMetadata: {
           ...record.retryMetadata,
           attemptCount: attemptNo,
           lastAttemptAt: attemptAt,
         },
-        requiresCashierSwitch: false,
+        syncOriginState: isManualReviewRecovery ? 'MANUAL_REVIEW' : 'OUTBOX',
+        requiresCashierSwitch: isManualReviewRecovery
+          ? Boolean(record.requiresCashierSwitch)
+          : false,
+        ...(recoveryAttemptAudit
+          ? { manualReviewAudit: recoveryAttemptAudit }
+          : {}),
       });
 
       let lookupConfirmedNotFound = false;
 
       try {
-        // Step A: If previous attempt had an uncertain timeout/network failure, query by idempotencyKey FIRST
-        if (record.retryMetadata.lastTimeoutUncertain) {
+        // Step A: Run pre-flight server lookup when previous attempt had an uncertain timeout/network
+        // failure OR whenever recovering a MANUAL_REVIEW transaction (guarantees duplicate prevention).
+        if (record.retryMetadata.lastTimeoutUncertain || isManualReviewRecovery) {
           const lookup = await lookupOrderStatus(record.idempotencyKey);
 
           if (!lookup.success) {
@@ -589,8 +1003,12 @@ export async function runOfflineSyncBatch(params: {
               errMsg:
                 lookup.error ||
                 'Failed to verify existing server order status before retry.',
+              errorCode: lookup.errorCode,
               isThrown: false,
               preservePriorUncertainty: true,
+              isManualReviewRecovery,
+              manualRecoveryReasonCode,
+              recoveryAttemptAudit,
             });
             continue;
           }
@@ -619,6 +1037,10 @@ export async function runOfflineSyncBatch(params: {
                   typeof data.server_received_at === 'string'
                     ? data.server_received_at
                     : attemptAt;
+                const resolvedAudit = buildResolvedAudit(
+                  syncedIso,
+                  'COMPLETED_VIA_PREFLIGHT_LOOKUP'
+                );
                 await transitionTransaction(record.localId, 'SERVER_CONFIRMED', {
                   serverOrderId: record.idempotencyKey,
                   serverToken,
@@ -630,6 +1052,7 @@ export async function runOfflineSyncBatch(params: {
                   lastError: null,
                   lastErrorKind: null,
                   requiresAuth: false,
+                  requiresCashierSwitch: false,
                   retryMetadata: {
                     ...record.retryMetadata,
                     attemptCount: attemptNo,
@@ -637,9 +1060,12 @@ export async function runOfflineSyncBatch(params: {
                     nextRetryAt: null,
                     lastTimeoutUncertain: false,
                   },
+                  ...(resolvedAudit ? { manualReviewAudit: resolvedAudit } : {}),
                 });
                 await transitionTransaction(record.localId, 'COMPLETED', {
                   serverOrderId: record.idempotencyKey,
+                  requiresCashierSwitch: false,
+                  ...(resolvedAudit ? { manualReviewAudit: resolvedAudit } : {}),
                 });
                 lastSuccessfulSyncAt = syncedIso;
                 await recordLastSyncAt(syncedIso);
@@ -661,6 +1087,10 @@ export async function runOfflineSyncBatch(params: {
               }
 
               const nonCompletedReason = `Server order already exists with non-completed status (${resolvedOrderStatus || 'UNKNOWN'}).`;
+              const nonCompletedDeniedAudit = buildDeniedAudit(
+                attemptAt,
+                nonCompletedReason
+              );
               const nonCompletedRetryMeta = {
                 ...record.retryMetadata,
                 attemptCount: attemptNo,
@@ -672,13 +1102,21 @@ export async function runOfflineSyncBatch(params: {
                 lastError: nonCompletedReason,
                 lastErrorKind: 'rejected',
                 requiresAuth: false,
+                requiresCashierSwitch: false,
                 retryMetadata: nonCompletedRetryMeta,
+                ...(nonCompletedDeniedAudit
+                  ? { manualReviewAudit: nonCompletedDeniedAudit }
+                  : {}),
               });
               await transitionTransaction(record.localId, 'MANUAL_REVIEW', {
                 lastError: nonCompletedReason,
                 lastErrorKind: 'rejected',
                 requiresAuth: false,
+                requiresCashierSwitch: false,
                 retryMetadata: nonCompletedRetryMeta,
+                ...(nonCompletedDeniedAudit
+                  ? { manualReviewAudit: nonCompletedDeniedAudit }
+                  : {}),
               });
               manualReviewCount += 1;
               results.push({
@@ -704,6 +1142,10 @@ export async function runOfflineSyncBatch(params: {
                     : typeof data.server_received_at === 'string'
                       ? data.server_received_at
                       : attemptAt;
+                const approvedAudit = buildResolvedAudit(
+                  syncedIso,
+                  'APPROVED_VIA_PREFLIGHT_LOOKUP'
+                );
                 await transitionTransaction(record.localId, 'SERVER_CONFIRMED', {
                   serverOrderId: record.idempotencyKey,
                   serverToken,
@@ -716,6 +1158,7 @@ export async function runOfflineSyncBatch(params: {
                   lastError: null,
                   lastErrorKind: null,
                   requiresAuth: false,
+                  requiresCashierSwitch: false,
                   retryMetadata: {
                     ...record.retryMetadata,
                     attemptCount: attemptNo,
@@ -723,10 +1166,13 @@ export async function runOfflineSyncBatch(params: {
                     nextRetryAt: null,
                     lastTimeoutUncertain: false,
                   },
+                  ...(approvedAudit ? { manualReviewAudit: approvedAudit } : {}),
                 });
                 await transitionTransaction(record.localId, 'COMPLETED', {
                   serverOrderId: record.idempotencyKey,
                   serverReviewStatus: 'APPROVED',
+                  requiresCashierSwitch: false,
+                  ...(approvedAudit ? { manualReviewAudit: approvedAudit } : {}),
                 });
                 lastSuccessfulSyncAt = syncedIso;
                 await recordLastSyncAt(syncedIso);
@@ -764,19 +1210,31 @@ export async function runOfflineSyncBatch(params: {
                   nextRetryAt: null,
                   lastTimeoutUncertain: false,
                 };
+                const rejectedDeniedAudit = buildDeniedAudit(
+                  attemptAt,
+                  `Owner Rejected: ${reason}`
+                );
                 await transitionTransaction(record.localId, 'SERVER_REJECTED', {
                   serverReviewStatus: 'REJECTED',
                   lastError: `Owner Rejected: ${reason}`,
                   lastErrorKind: 'rejected',
                   requiresAuth: false,
+                  requiresCashierSwitch: false,
                   retryMetadata: rejectedRetryMeta,
+                  ...(rejectedDeniedAudit
+                    ? { manualReviewAudit: rejectedDeniedAudit }
+                    : {}),
                 });
                 await transitionTransaction(record.localId, 'MANUAL_REVIEW', {
                   serverReviewStatus: 'REJECTED',
                   lastError: `Owner Rejected: ${reason}`,
                   lastErrorKind: 'rejected',
                   requiresAuth: false,
+                  requiresCashierSwitch: false,
                   retryMetadata: rejectedRetryMeta,
+                  ...(rejectedDeniedAudit
+                    ? { manualReviewAudit: rejectedDeniedAudit }
+                    : {}),
                 });
                 manualReviewCount += 1;
                 results.push({
@@ -792,6 +1250,10 @@ export async function runOfflineSyncBatch(params: {
                 typeof data.server_received_at === 'string'
                   ? data.server_received_at
                   : attemptAt;
+              const pendingReviewAudit = buildResolvedAudit(
+                recvAt,
+                'PENDING_OWNER_REVIEW_VIA_PREFLIGHT_LOOKUP'
+              );
               await transitionTransaction(record.localId, 'PENDING_OWNER_REVIEW', {
                 serverReviewStatus: 'PENDING_REVIEW',
                 serverReceivedAt: recvAt,
@@ -803,6 +1265,7 @@ export async function runOfflineSyncBatch(params: {
                   'Awaiting Owner Review: Offline order queued for explicit Owner confirmation.',
                 lastErrorKind: 'delayed_review',
                 requiresAuth: false,
+                requiresCashierSwitch: false,
                 retryMetadata: {
                   ...record.retryMetadata,
                   attemptCount: attemptNo,
@@ -810,6 +1273,9 @@ export async function runOfflineSyncBatch(params: {
                   nextRetryAt: null,
                   lastTimeoutUncertain: false,
                 },
+                ...(pendingReviewAudit
+                  ? { manualReviewAudit: pendingReviewAudit }
+                  : {}),
               });
               lastSuccessfulSyncAt = recvAt;
               await recordLastSyncAt(recvAt);
@@ -833,10 +1299,15 @@ export async function runOfflineSyncBatch(params: {
             // Found on server with an unrecognized location: never fall through to catalog/submission
             const unknownFoundMsg =
               'Server confirmed an existing order with an unrecognized location/status; requires manual review.';
+            const unknownDeniedAudit = buildDeniedAudit(
+              attemptAt,
+              unknownFoundMsg
+            );
             await transitionTransaction(record.localId, 'MANUAL_REVIEW', {
               lastError: unknownFoundMsg,
               lastErrorKind: 'unknown',
               requiresAuth: false,
+              requiresCashierSwitch: false,
               retryMetadata: {
                 ...record.retryMetadata,
                 attemptCount: attemptNo,
@@ -844,6 +1315,9 @@ export async function runOfflineSyncBatch(params: {
                 nextRetryAt: null,
                 lastTimeoutUncertain: true,
               },
+              ...(unknownDeniedAudit
+                ? { manualReviewAudit: unknownDeniedAudit }
+                : {}),
             });
             manualReviewCount += 1;
             results.push({
@@ -866,6 +1340,7 @@ export async function runOfflineSyncBatch(params: {
           const analysis = analyzeCartCatalogReconciliation(preparedOrder, catalogItems);
           if (analysis.unresolvedItems.length > 0) {
             const msg = analysis.unresolvedItems.map((u) => u.reason).join(' ');
+            const catalogDeniedAudit = buildDeniedAudit(attemptAt, msg);
             const catalogRetryMeta = {
               ...record.retryMetadata,
               attemptCount: attemptNo,
@@ -877,13 +1352,21 @@ export async function runOfflineSyncBatch(params: {
               lastError: msg,
               lastErrorKind: 'validation',
               requiresAuth: false,
+              requiresCashierSwitch: false,
               retryMetadata: catalogRetryMeta,
+              ...(catalogDeniedAudit
+                ? { manualReviewAudit: catalogDeniedAudit }
+                : {}),
             });
             await transitionTransaction(record.localId, 'MANUAL_REVIEW', {
               lastError: msg,
               lastErrorKind: 'validation',
               requiresAuth: false,
+              requiresCashierSwitch: false,
               retryMetadata: catalogRetryMeta,
+              ...(catalogDeniedAudit
+                ? { manualReviewAudit: catalogDeniedAudit }
+                : {}),
             });
             manualReviewCount += 1;
             results.push({
@@ -902,6 +1385,7 @@ export async function runOfflineSyncBatch(params: {
               )
               .join(', ');
             const msg = `Price changed after payment for ${diffSummary}. Cannot silently alter paid order total.`;
+            const catalogDeniedAudit = buildDeniedAudit(attemptAt, msg);
             const catalogRetryMeta = {
               ...record.retryMetadata,
               attemptCount: attemptNo,
@@ -913,13 +1397,21 @@ export async function runOfflineSyncBatch(params: {
               lastError: msg,
               lastErrorKind: 'validation',
               requiresAuth: false,
+              requiresCashierSwitch: false,
               retryMetadata: catalogRetryMeta,
+              ...(catalogDeniedAudit
+                ? { manualReviewAudit: catalogDeniedAudit }
+                : {}),
             });
             await transitionTransaction(record.localId, 'MANUAL_REVIEW', {
               lastError: msg,
               lastErrorKind: 'validation',
               requiresAuth: false,
+              requiresCashierSwitch: false,
               retryMetadata: catalogRetryMeta,
+              ...(catalogDeniedAudit
+                ? { manualReviewAudit: catalogDeniedAudit }
+                : {}),
             });
             manualReviewCount += 1;
             results.push({
@@ -930,7 +1422,8 @@ export async function runOfflineSyncBatch(params: {
             });
             continue;
           }
-          if (analysis.changed) {
+          // Never recalculate or alter financial fields during MANUAL_REVIEW recovery
+          if (analysis.changed && !isManualReviewRecovery) {
             const totals = recalculateOrderTotals(
               analysis.reconciledItems,
               preparedOrder.discount,
@@ -945,6 +1438,7 @@ export async function runOfflineSyncBatch(params: {
         }
 
         // Step C: Submit idempotent OFFLINE_SYNC request with original order ID & attributions
+        // For MANUAL_REVIEW recovery, route through the server-authorized recovery action.
         const splitPaymentsArg =
           record.paymentBreakdown.length > 1
             ? record.paymentBreakdown.map((p) => ({
@@ -953,23 +1447,52 @@ export async function runOfflineSyncBatch(params: {
                 upiUtr: p.upiUtr,
               }))
             : undefined;
-        const res = await submitOfflineOrder(
-          preparedOrder,
-          record.paymentMethod,
-          record.tenderedPaise,
-          record.changePaise,
-          splitPaymentsArg,
-          {
-            ...(record.terminalId ? { terminalId: record.terminalId } : {}),
-            ...(record.billingSessionId
-              ? { billingSessionId: record.billingSessionId }
-              : {}),
-            ...(record.cashierRef.staffMemberId
-              ? { staffMemberId: record.cashierRef.staffMemberId }
-              : {}),
-            ...(preparedOrder.upiUtr ? { upiUtr: preparedOrder.upiUtr } : {}),
-          }
-        );
+        const res =
+          isManualReviewRecovery && recoverManualReviewOrder
+            ? await recoverManualReviewOrder(
+                preparedOrder,
+                record.paymentMethod,
+                record.tenderedPaise,
+                record.changePaise,
+                splitPaymentsArg,
+                {
+                  ...(record.terminalId ? { terminalId: record.terminalId } : {}),
+                  ...(record.billingSessionId
+                    ? { billingSessionId: record.billingSessionId }
+                    : {}),
+                  ...(record.storeId ? { storeId: record.storeId } : {}),
+                  ...(record.cashierRef.cashierId
+                    ? { cashierId: record.cashierRef.cashierId }
+                    : {}),
+                  ...(record.cashierRef.staffMemberId
+                    ? { staffMemberId: record.cashierRef.staffMemberId }
+                    : {}),
+                  ...(preparedOrder.upiUtr ? { upiUtr: preparedOrder.upiUtr } : {}),
+                  recoveryContext: {
+                    lastError: record.lastError,
+                    lastErrorKind: record.lastErrorKind,
+                    requiresCashierSwitch: Boolean(record.requiresCashierSwitch),
+                    serverReviewStatus: record.serverReviewStatus,
+                  },
+                }
+              )
+            : await submitOfflineOrder(
+                preparedOrder,
+                record.paymentMethod,
+                record.tenderedPaise,
+                record.changePaise,
+                splitPaymentsArg,
+                {
+                  ...(record.terminalId ? { terminalId: record.terminalId } : {}),
+                  ...(record.billingSessionId
+                    ? { billingSessionId: record.billingSessionId }
+                    : {}),
+                  ...(record.cashierRef.staffMemberId
+                    ? { staffMemberId: record.cashierRef.staffMemberId }
+                    : {}),
+                  ...(preparedOrder.upiUtr ? { upiUtr: preparedOrder.upiUtr } : {}),
+                }
+              );
 
         if (res.success) {
           const isApprovedDelayed =
@@ -999,19 +1522,31 @@ export async function runOfflineSyncBatch(params: {
                 nextRetryAt: null,
                 lastTimeoutUncertain: false,
               };
+              const rejectedDeniedAudit = buildDeniedAudit(
+                attemptAt,
+                `Owner Rejected: ${reason}`
+              );
               await transitionTransaction(record.localId, 'SERVER_REJECTED', {
                 serverReviewStatus: 'REJECTED',
                 lastError: `Owner Rejected: ${reason}`,
                 lastErrorKind: 'rejected',
                 requiresAuth: false,
+                requiresCashierSwitch: false,
                 retryMetadata: rejectedRetryMeta,
+                ...(rejectedDeniedAudit
+                  ? { manualReviewAudit: rejectedDeniedAudit }
+                  : {}),
               });
               await transitionTransaction(record.localId, 'MANUAL_REVIEW', {
                 serverReviewStatus: 'REJECTED',
                 lastError: `Owner Rejected: ${reason}`,
                 lastErrorKind: 'rejected',
                 requiresAuth: false,
+                requiresCashierSwitch: false,
                 retryMetadata: rejectedRetryMeta,
+                ...(rejectedDeniedAudit
+                  ? { manualReviewAudit: rejectedDeniedAudit }
+                  : {}),
               });
               manualReviewCount += 1;
               results.push({
@@ -1025,6 +1560,10 @@ export async function runOfflineSyncBatch(params: {
                 typeof res.data?.server_received_at === 'string'
                   ? res.data.server_received_at
                   : attemptAt;
+              const resolvedPendingAudit = buildResolvedAudit(
+                recvAt,
+                'PENDING_OWNER_REVIEW'
+              );
               await transitionTransaction(record.localId, 'PENDING_OWNER_REVIEW', {
                 serverReviewStatus: 'PENDING_REVIEW',
                 serverReceivedAt: recvAt,
@@ -1036,6 +1575,7 @@ export async function runOfflineSyncBatch(params: {
                   'Awaiting Owner Review: Offline order queued for explicit Owner confirmation.',
                 lastErrorKind: 'delayed_review',
                 requiresAuth: false,
+                requiresCashierSwitch: false,
                 retryMetadata: {
                   ...record.retryMetadata,
                   attemptCount: attemptNo,
@@ -1043,6 +1583,9 @@ export async function runOfflineSyncBatch(params: {
                   nextRetryAt: null,
                   lastTimeoutUncertain: false,
                 },
+                ...(resolvedPendingAudit
+                  ? { manualReviewAudit: resolvedPendingAudit }
+                  : {}),
               });
               lastSuccessfulSyncAt = recvAt;
               await recordLastSyncAt(recvAt);
@@ -1074,6 +1617,10 @@ export async function runOfflineSyncBatch(params: {
               ? res.data.server_received_at
               : attemptAt;
 
+          const resolvedCompletedAudit = buildResolvedAudit(
+            syncedAt,
+            isApprovedDelayed ? 'APPROVED_DELAYED_ORDER' : 'COMPLETED'
+          );
           await transitionTransaction(record.localId, 'SERVER_CONFIRMED', {
             serverOrderId: res.orderId || record.idempotencyKey,
             serverToken,
@@ -1086,6 +1633,7 @@ export async function runOfflineSyncBatch(params: {
             lastError: null,
             lastErrorKind: null,
             requiresAuth: false,
+            requiresCashierSwitch: false,
             retryMetadata: {
               ...record.retryMetadata,
               attemptCount: attemptNo,
@@ -1093,10 +1641,17 @@ export async function runOfflineSyncBatch(params: {
               nextRetryAt: null,
               lastTimeoutUncertain: false,
             },
+            ...(resolvedCompletedAudit
+              ? { manualReviewAudit: resolvedCompletedAudit }
+              : {}),
           });
           await transitionTransaction(record.localId, 'COMPLETED', {
             serverOrderId: res.orderId || record.idempotencyKey,
             ...(isApprovedDelayed ? { serverReviewStatus: 'APPROVED' as const } : {}),
+            requiresCashierSwitch: false,
+            ...(resolvedCompletedAudit
+              ? { manualReviewAudit: resolvedCompletedAudit }
+              : {}),
           });
           lastSuccessfulSyncAt = syncedAt;
           await recordLastSyncAt(syncedAt);
@@ -1117,14 +1672,19 @@ export async function runOfflineSyncBatch(params: {
           continue;
         }
 
-        // Handle structured server error via unified retry/rejection policy
+        // Handle structured server error via unified retry/rejection/manual-review policy
         await handleRecordFailure({
           record,
           attemptNo,
           attemptAt,
           errMsg: res.error || 'Failed to push offline order to database.',
+          errorCode: res.errorCode,
           isThrown: false,
-          preservePriorUncertainty: false,
+          preservePriorUncertainty:
+            isManualReviewRecovery && !lookupConfirmedNotFound,
+          isManualReviewRecovery,
+          manualRecoveryReasonCode,
+          recoveryAttemptAudit,
         });
       } catch (err: unknown) {
         const errMsg =
@@ -1136,8 +1696,12 @@ export async function runOfflineSyncBatch(params: {
           errMsg,
           isThrown: true,
           preservePriorUncertainty:
-            Boolean(record.retryMetadata.lastTimeoutUncertain) &&
+            (Boolean(record.retryMetadata.lastTimeoutUncertain) ||
+              isManualReviewRecovery) &&
             !lookupConfirmedNotFound,
+          isManualReviewRecovery,
+          manualRecoveryReasonCode,
+          recoveryAttemptAudit,
         });
       }
     }
@@ -1180,4 +1744,28 @@ export async function runOfflineSyncBatch(params: {
   }
 
   return lockResult.value;
+}
+
+/**
+ * Explicit entry point for recovering a single eligible MANUAL_REVIEW transaction.
+ * Enforces eligibility, actor/ownership verification, pre-flight lookup, and
+ * single-flight locking without touching any other outbox items.
+ */
+export async function recoverManualReviewTransaction(params: {
+  orderId: string;
+  actor?: SyncActorContext;
+  catalogItems?: MenuItem[];
+  catalogIsAuthoritative?: boolean;
+  nowMs?: number;
+  deps?: SyncEngineDependencies;
+}): Promise<SyncBatchResult> {
+  return runOfflineSyncBatch({
+    actor: params.actor,
+    catalogItems: params.catalogItems,
+    catalogIsAuthoritative: params.catalogIsAuthoritative,
+    specificOrderId: params.orderId,
+    force: true,
+    nowMs: params.nowMs,
+    deps: params.deps,
+  });
 }

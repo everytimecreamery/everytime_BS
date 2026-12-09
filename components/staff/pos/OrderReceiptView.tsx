@@ -8,6 +8,7 @@ import {
   calculatePaymentDifference,
   classifyLocalOrderSyncStatus,
 } from '@/lib/pos/orderHistory';
+import { mapOrderToLifecycleState } from '@/lib/offline/stateMachine';
 import {
   CheckCircle2,
   ArrowLeft,
@@ -27,6 +28,7 @@ interface OrderReceiptViewProps {
   onBack?: () => void;
   onClose?: () => void;
   onRetrySync?: () => Promise<void> | void;
+  retryLabel?: string;
   isRetryingSync?: boolean;
 }
 
@@ -55,12 +57,14 @@ export function OrderReceiptView({
   onBack,
   onClose,
   onRetrySync,
+  retryLabel = 'Retry Sync',
   isRetryingSync,
 }: OrderReceiptViewProps) {
   const { dateStr, timeStr } = formatFullDateTime(order.completedAt || order.createdAt);
   const paymentDiff = calculatePaymentDifference(order);
   const hasPaymentDiscrepancy = paymentDiff.differencePaise !== 0;
   const effectiveSyncStatus = classifyLocalOrderSyncStatus(order);
+  const effectiveLifecycleState = mapOrderToLifecycleState(order);
   const paymentSummary = getOrderPaymentSummary(order);
 
   const paymentIcon = paymentSummary.isSplit ? (
@@ -190,7 +194,7 @@ export function OrderReceiptView({
                 <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-red-50 dark:bg-red-950/45 text-red-800 dark:text-red-200 border border-red-200 dark:border-red-800/70 text-xs font-black tracking-wide uppercase">
                   <AlertCircle className="w-3.5 h-3.5 text-red-600 dark:text-red-400" />
                   <span>
-                    {order.lifecycleState === 'MANUAL_REVIEW'
+                    {effectiveLifecycleState === 'MANUAL_REVIEW'
                       ? 'LOCAL RECEIPT — REQUIRES MANUAL ATTENTION'
                       : 'LOCAL RECEIPT — NOT YET CONFIRMED IN DATABASE'}
                   </span>
@@ -203,14 +207,14 @@ export function OrderReceiptView({
                 {order.syncError && (
                   <p className="text-[11px] text-red-700 dark:text-red-300 font-medium">{order.syncError}</p>
                 )}
-                {onRetrySync && !order.requiresCashierSwitch && (
+                {onRetrySync && (
                   <button
                     type="button"
                     disabled={isRetryingSync}
                     onClick={() => void onRetrySync()}
                     className="px-3 py-1 rounded-lg bg-primary text-white text-xs font-bold cursor-pointer disabled:opacity-50"
                   >
-                    {isRetryingSync ? 'Syncing...' : 'Retry Sync'}
+                    {isRetryingSync ? 'Syncing...' : retryLabel}
                   </button>
                 )}
               </div>

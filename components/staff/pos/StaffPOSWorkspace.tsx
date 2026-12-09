@@ -53,8 +53,6 @@ import {
 import {
   addOrderToHistory,
   addOrderToHistoryWithStatus,
-  classifyLocalOrderSyncStatus,
-  isActionableUnsyncedOrder,
   isLegacyLocalOnlyOrder,
   loadOrderHistory,
   markOrderSyncedInHistory,
@@ -62,6 +60,7 @@ import {
   markOrderRejectedInHistory,
   markOrderSyncFailedInHistory,
   saveOrderHistoryWithStatus,
+  shouldSyncIndexedDbOrderToHistoryMirror,
 } from '@/lib/pos/orderHistory';
 import {
   buildOfflineTransactionRecord,
@@ -71,6 +70,7 @@ import {
   loadCachedSessionContext,
   loadDraftTicketsFromIndexedDB,
   loadSyncMetadata,
+  mergeManualReviewAuditEntries,
   offlineRecordToPosOrder,
   recoverInterruptedSyncingTransactions,
   saveCachedSessionContext,
@@ -81,8 +81,9 @@ import {
 } from '@/lib/offline/indexedDb';
 import {
   assertValidTransactionTransition,
+  isAutoSyncEligibleState,
   mapOrderToLifecycleState,
-  requiresManualAttentionState,
+  summarizeOrderLifecycleCounts,
   type TransactionLifecycleState,
 } from '@/lib/offline/stateMachine';
 import {
@@ -94,6 +95,7 @@ import {
   type ConnectivitySnapshot,
 } from '@/lib/offline/connectivity';
 import {
+  isUncertainTimeoutError,
   LAST_SUCCESSFUL_SYNC_METADATA_KEY,
   runOfflineSyncBatch,
   subscribeToSyncBroadcasts,
@@ -565,13 +567,13 @@ export function StaffPOSWorkspace({
           const idbRecords = idbRes.data || [];
           const idbById = new Map(idbRecords.map((r) => [r.localId, r]));
 
-          // Merge IndexedDB records into localStorage mirror non-destructively
+          // Merge IndexedDB records into localStorage mirror non-destructively,
+          // ensuring lifecycleState, requiresCashierSwitch, identity, and audit changes
+          // stay synchronized even when syncStatus is unchanged (e.g. both SYNC_FAILED).
           for (const rec of idbRecords) {
             const asOrder = offlineRecordToPosOrder(rec);
             const existingLocal = history.find((h) => h.id === rec.localId);
-            if (!existingLocal || (existingLocal.syncStatus !== 'SYNCED' && asOrder.syncStatus === 'SYNCED')) {
-              addOrderToHistory(asOrder);
-            } else if (existingLocal && existingLocal.syncStatus !== asOrder.syncStatus && existingLocal.syncStatus !== 'SYNCED') {
+            if (shouldSyncIndexedDbOrderToHistoryMirror(existingLocal, asOrder)) {
               addOrderToHistory(asOrder);
             }
           }
@@ -583,8 +585,13 @@ export function StaffPOSWorkspace({
               const rec = buildOfflineTransactionRecord({
                 order: h,
                 state: targetState,
-                storeId: authenticatedActor?.storeId ?? null,
-                authType: authenticatedActor?.authType ?? null,
+                storeId: h.storeId ?? authenticatedActor?.storeId ?? null,
+                cashierId: h.cashierId ?? null,
+                authType: h.cashierId
+                  ? 'supabase'
+                  : h.staffMemberId
+                    ? 'staff_pin'
+                    : authenticatedActor?.authType ?? null,
               });
               await saveOfflineTransactionRecord(rec);
             }
@@ -594,17 +601,11 @@ export function StaffPOSWorkspace({
         }
 
         if (history.length > 0) {
-          const unsynced = history.filter(isActionableUnsyncedOrder);
-          const awaitingReview = history.filter(
-            (o) => classifyLocalOrderSyncStatus(o) === 'PENDING_OWNER_REVIEW'
-          );
-          const manualOnly = unsynced.filter(
-            (o) => mapOrderToLifecycleState(o) === 'MANUAL_REVIEW'
-          );
-          setPendingSyncCount(unsynced.length);
-          setPendingOwnerReviewCount(awaitingReview.length);
-          setManualAttentionCount(manualOnly.length);
-          setSyncRequiresAuth(unsynced.some((o) => o.syncRequiresAuth));
+          const counts = summarizeOrderLifecycleCounts(history);
+          setPendingSyncCount(counts.outboxPendingTotal);
+          setPendingOwnerReviewCount(counts.pendingOwnerReview);
+          setManualAttentionCount(counts.manualAttentionTotal);
+          setSyncRequiresAuth(counts.authRequired > 0);
 
           const operationalHistory = history.filter((o) => !isLegacyLocalOnlyOrder(o));
           if (operationalHistory.length > 0) {
@@ -712,17 +713,11 @@ export function StaffPOSWorkspace({
 
   const refreshSyncCounters = useCallback(() => {
     const history = loadOrderHistory();
-    const unsynced = history.filter(isActionableUnsyncedOrder);
-    const awaitingReview = history.filter(
-      (o) => classifyLocalOrderSyncStatus(o) === 'PENDING_OWNER_REVIEW'
-    );
-    const manualOnly = unsynced.filter(
-      (o) => mapOrderToLifecycleState(o) === 'MANUAL_REVIEW'
-    );
-    setPendingSyncCount(unsynced.length);
-    setPendingOwnerReviewCount(awaitingReview.length);
-    setManualAttentionCount(manualOnly.length);
-    setSyncRequiresAuth(unsynced.some((o) => o.syncRequiresAuth));
+    const counts = summarizeOrderLifecycleCounts(history);
+    setPendingSyncCount(counts.outboxPendingTotal);
+    setPendingOwnerReviewCount(counts.pendingOwnerReview);
+    setManualAttentionCount(counts.manualAttentionTotal);
+    setSyncRequiresAuth(counts.authRequired > 0);
   }, []);
 
   /**
@@ -740,6 +735,12 @@ export function StaffPOSWorkspace({
         if (rec.state === 'COMPLETED') continue;
         const confirmed = history.find((h) => h.id === rec.localId && h.syncStatus === 'SYNCED');
         if (confirmed) {
+          if (rec.state === 'MANUAL_REVIEW' || rec.state === 'SERVER_REJECTED') {
+            if (rec.state === 'SERVER_REJECTED') {
+              await transitionOfflineTransactionRecord(rec.localId, 'PENDING_SYNC');
+            }
+            await transitionOfflineTransactionRecord(rec.localId, 'SYNCING');
+          }
           await transitionOfflineTransactionRecord(rec.localId, 'SERVER_CONFIRMED', {
             serverOrderId: confirmed.id,
             serverToken: confirmed.token,
@@ -777,11 +778,14 @@ export function StaffPOSWorkspace({
     ): Promise<{ ok: boolean; error?: string }> => {
       setLocalPersistenceError(null);
       const storeId =
-        billingStatus?.store?.id || authenticatedActor?.storeId || null;
+        order.storeId || billingStatus?.store?.id || authenticatedActor?.storeId || null;
+      const actorAuthType = authenticatedActor?.authType ?? null;
+      const actorId = authenticatedActor?.actorId ?? null;
       const cashierId =
-        authenticatedActor?.authType === 'supabase'
-          ? billingStatus?.actor?.id || null
-          : null;
+        order.cashierId ??
+        (actorAuthType === 'supabase'
+          ? actorId || billingStatus?.actor?.id || null
+          : null);
       const lastTimeoutUncertain = Boolean(
         extra?.lastTimeoutUncertain ?? order.lastTimeoutUncertain
       );
@@ -842,6 +846,8 @@ export function StaffPOSWorkspace({
 
         const mirrorRes = addOrderToHistoryWithStatus({
           ...order,
+          storeId,
+          cashierId,
           lifecycleState: targetState,
           lastTimeoutUncertain,
         });
@@ -856,6 +862,8 @@ export function StaffPOSWorkspace({
       // Fallback when IndexedDB is unavailable in runtime (e.g. jsdom unit tests)
       const fallbackWrite = addOrderToHistoryWithStatus({
         ...order,
+        storeId,
+        cashierId,
         lifecycleState: targetState,
         lastTimeoutUncertain,
       });
@@ -869,6 +877,7 @@ export function StaffPOSWorkspace({
       return { ok: true };
     },
     [
+      authenticatedActor?.actorId,
       authenticatedActor?.authType,
       authenticatedActor?.storeId,
       billingStatus?.actor?.id,
@@ -942,6 +951,8 @@ export function StaffPOSWorkspace({
             isPinAuthenticatedStaff && authenticatedActor?.staffMemberId
               ? authenticatedActor.staffMemberId
               : null,
+          actorId:
+            authenticatedActor?.actorId ?? billingStatus?.actor?.id ?? null,
           role: authenticatedActor?.role ?? null,
         };
 
@@ -957,8 +968,13 @@ export function StaffPOSWorkspace({
                   buildOfflineTransactionRecord({
                     order: o,
                     state: mapOrderToLifecycleState(o),
-                    storeId: actorContext.storeId,
-                    authType: actorContext.authType,
+                    storeId: o.storeId ?? actorContext.storeId,
+                    cashierId: o.cashierId ?? null,
+                    authType: o.cashierId
+                      ? 'supabase'
+                      : o.staffMemberId
+                        ? 'staff_pin'
+                        : actorContext.authType,
                   })
                 );
             },
@@ -979,6 +995,22 @@ export function StaffPOSWorkspace({
                 nextState,
                 localId
               );
+              const mergedAudit = mergeManualReviewAuditEntries(
+                current.manualReviewAudit,
+                patch?.manualReviewAudit
+              );
+              const applyAuditToHistory = () => {
+                if (!mergedAudit) return;
+                const withAudit = loadOrderHistory().map((o) =>
+                  o.id === localId
+                    ? {
+                        ...o,
+                        manualReviewAudit: mergedAudit,
+                      }
+                    : o
+                );
+                saveOrderHistoryWithStatus(withAudit);
+              };
               if (nextState === 'COMPLETED' || nextState === 'SERVER_CONFIRMED') {
                 const tokenStr = patch?.serverToken || current.token;
                 const parts = tokenStr.split('-');
@@ -989,11 +1021,13 @@ export function StaffPOSWorkspace({
                     : {}),
                   business_date: patch?.serverBusinessDate || current.businessDate,
                 });
+                applyAuditToHistory();
               } else if (nextState === 'PENDING_OWNER_REVIEW') {
                 markOrderPendingOwnerReviewInHistory(localId, {
                   business_date: patch?.serverBusinessDate || current.businessDate,
                   server_received_at: patch?.serverReceivedAt ?? null,
                 });
+                applyAuditToHistory();
               } else if (nextState === 'SERVER_REJECTED') {
                 if (patch?.serverReviewStatus === 'REJECTED') {
                   markOrderRejectedInHistory(
@@ -1007,6 +1041,7 @@ export function StaffPOSWorkspace({
                     patch?.lastErrorKind || 'validation'
                   );
                 }
+                applyAuditToHistory();
               } else if (
                 nextState === 'RETRYABLE_FAILURE' ||
                 nextState === 'MANUAL_REVIEW'
@@ -1016,6 +1051,7 @@ export function StaffPOSWorkspace({
                     localId,
                     patch?.lastError || 'Rejected by owner.'
                   );
+                  applyAuditToHistory();
                 } else {
                   const updated = loadOrderHistory().map((o) =>
                     o.id === localId
@@ -1033,9 +1069,10 @@ export function StaffPOSWorkspace({
                             lastTimeoutUncertain: patch.retryMetadata.lastTimeoutUncertain,
                           }
                           : {}),
-                        ...(patch?.requiresCashierSwitch
-                          ? { requiresCashierSwitch: true }
+                        ...(patch?.requiresCashierSwitch !== undefined
+                          ? { requiresCashierSwitch: Boolean(patch.requiresCashierSwitch) }
                           : {}),
+                        ...(mergedAudit ? { manualReviewAudit: mergedAudit } : {}),
                       }
                       : o
                   );
@@ -1048,6 +1085,11 @@ export function StaffPOSWorkspace({
                       ...o,
                       syncStatus: 'PENDING_SYNC' as const,
                       lifecycleState: nextState,
+                      requiresCashierSwitch:
+                        patch?.requiresCashierSwitch !== undefined
+                          ? Boolean(patch.requiresCashierSwitch)
+                          : o.requiresCashierSwitch,
+                      ...(mergedAudit ? { manualReviewAudit: mergedAudit } : {}),
                     }
                     : o
                 );
@@ -1058,8 +1100,13 @@ export function StaffPOSWorkspace({
                 ? buildOfflineTransactionRecord({
                   order: updatedOrder,
                   state: nextState,
-                  storeId: actorContext.storeId,
-                  authType: actorContext.authType,
+                  storeId: updatedOrder.storeId ?? actorContext.storeId,
+                  cashierId: updatedOrder.cashierId ?? null,
+                  authType: updatedOrder.cashierId
+                    ? 'supabase'
+                    : updatedOrder.staffMemberId
+                      ? 'staff_pin'
+                      : actorContext.authType,
                 })
                 : null;
             },
@@ -1112,7 +1159,14 @@ export function StaffPOSWorkspace({
             )?.error || 'Order requires manual attention.';
           setCloudSyncError(revErr);
           setSyncRequiresAuth(false);
-          markBackendOnline();
+          if (
+            classifySyncError(revErr) === 'network' ||
+            isUncertainTimeoutError(revErr)
+          ) {
+            markBackendUnavailable(revErr, false);
+          } else {
+            markBackendOnline();
+          }
           if (/billing session inactive|billing is currently stopped/i.test(revErr)) {
             setBillingFeedback({ type: 'error', message: revErr });
             void refreshBillingStatus();
@@ -1149,10 +1203,12 @@ export function StaffPOSWorkspace({
       }
     },
     [
+      authenticatedActor?.actorId,
       authenticatedActor?.authType,
       authenticatedActor?.role,
       authenticatedActor?.staffMemberId,
       authenticatedActor?.storeId,
+      billingStatus?.actor?.id,
       billingStatus?.store?.id,
       billingStatusLoaded,
       catalogItems,
@@ -1178,7 +1234,14 @@ export function StaffPOSWorkspace({
           await refreshBillingStatus();
           await refreshCatalog();
           const history = loadOrderHistory();
-          if (history.some(isActionableUnsyncedOrder)) {
+          const hasAutoSyncOrders = history.some(
+            (o) =>
+              !isLegacyLocalOnlyOrder(o) &&
+              o.status === 'COMPLETED' &&
+              !o.syncRequiresAuth &&
+              isAutoSyncEligibleState(mapOrderToLifecycleState(o))
+          );
+          if (hasAutoSyncOrders) {
             await handleRetryPendingSync();
           }
         }
@@ -1215,7 +1278,14 @@ export function StaffPOSWorkspace({
         void checkBackendConnectivity().then((snap) => {
           if (snap.status === 'ONLINE' && !snap.authExpired) {
             const history = loadOrderHistory();
-            if (history.some(isActionableUnsyncedOrder) && !isRetryingSync) {
+            const hasAutoSyncOrders = history.some(
+              (o) =>
+                !isLegacyLocalOnlyOrder(o) &&
+                o.status === 'COMPLETED' &&
+                !o.syncRequiresAuth &&
+                isAutoSyncEligibleState(mapOrderToLifecycleState(o))
+            );
+            if (hasAutoSyncOrders && !isRetryingSync) {
               void handleRetryPendingSync(undefined, { force: false });
             }
           }
@@ -1253,7 +1323,8 @@ export function StaffPOSWorkspace({
               !isLegacyLocalOnlyOrder(ord) &&
               ord.nextRetryAt &&
               (ord.syncRetryCount || 0) < 10 &&
-              isActionableUnsyncedOrder(ord)
+              !ord.syncRequiresAuth &&
+              isAutoSyncEligibleState(mapOrderToLifecycleState(ord))
             ) {
               const t = Date.parse(ord.nextRetryAt);
               if (!Number.isNaN(t)) {
@@ -1909,8 +1980,13 @@ export function StaffPOSWorkspace({
 
       const candidateOrder: PosOrder = {
         ...completedOrder,
+        storeId: billingStatus?.store?.id || authenticatedActor?.storeId || null,
         terminalId: attemptMeta.terminalId,
         billingSessionId: attemptMeta.billingSessionId,
+        cashierId:
+          authenticatedActor?.authType === 'supabase'
+            ? authenticatedActor.actorId || billingStatus?.actor?.id || null
+            : null,
         staffMemberId: attemptMeta.staffMemberId,
         staffMemberName: attemptMeta.staffMemberName,
         syncStatus: 'PENDING_SYNC',
@@ -2294,8 +2370,13 @@ export function StaffPOSWorkspace({
     const hasUncertainLiveAttempt = hadNetworkFailure || Boolean(existingAttemptMeta);
     const offlineQueuedOrder: PosOrder = {
       ...completedOrder,
+      storeId: billingStatus?.store?.id || authenticatedActor?.storeId || null,
       terminalId: attemptMeta.terminalId,
       billingSessionId: attemptMeta.billingSessionId,
+      cashierId:
+        authenticatedActor?.authType === 'supabase'
+          ? authenticatedActor.actorId || billingStatus?.actor?.id || null
+          : null,
       staffMemberId: attemptMeta.staffMemberId,
       staffMemberName: attemptMeta.staffMemberName,
       syncStatus: hadNetworkFailure ? 'SYNC_FAILED' : 'PENDING_SYNC',
@@ -2613,6 +2694,22 @@ export function StaffPOSWorkspace({
         onClose={() => setIsOrderHistoryOpen(false)}
         onRetryOrderSync={handleRetryPendingSync}
         onHistoryReconciled={handleHistoryReconciled}
+        currentActor={
+          authenticatedActor
+            ? {
+                role: authenticatedActor.role,
+                authType: authenticatedActor.authType,
+                storeId:
+                  billingStatus?.store?.id || authenticatedActor.storeId || null,
+                staffMemberId:
+                  isPinAuthenticatedStaff && authenticatedActor.staffMemberId
+                    ? authenticatedActor.staffMemberId
+                    : null,
+                actorId:
+                  authenticatedActor.actorId ?? billingStatus?.actor?.id ?? null,
+              }
+            : null
+        }
       />
     </div>
   );

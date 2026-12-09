@@ -4,18 +4,123 @@ import { cookies } from 'next/headers';
 import { createClient } from '@/utils/supabase/server';
 import { createServerAdminClient } from '@/lib/supabase/server';
 import type { Database, Json } from '@/lib/supabase/database.types';
-import { requireOwner, requireStaff } from '@/lib/auth/rbac';
-import { PosOrder, PaymentMethod } from '@/lib/pos/order';
+import {
+  AuthenticationRequiredError,
+  ForbiddenRoleError,
+  InvalidRoleError,
+  ProfileNotFoundError,
+  requireOwner,
+  requireStaff,
+} from '@/lib/auth/rbac';
+import { PosOrder, PaymentMethod, OrderSyncErrorKind } from '@/lib/pos/order';
+import {
+  classifyManualReviewRecoveryEligibility,
+  type ManualReviewRecoveryReasonCode,
+} from '@/lib/offline/stateMachine';
 import { isValidUUID } from '@/lib/utils';
 import {
   normalizeAndValidatePayments,
   type PaymentTenderInput,
 } from '@/lib/pos/payments';
 
+export type ActionErrorCode =
+  | 'AUTH_REQUIRED'
+  | 'AUTHZ_DENIED'
+  | 'INELIGIBLE_RECOVERY'
+  | 'VALIDATION_ERROR'
+  | 'ORDER_NOT_COMPLETED'
+  | 'OWNER_REJECTED'
+  | 'INTERNAL_ERROR';
+
 export interface ActionResponse {
   success: boolean;
   error?: string;
+  errorCode?: ActionErrorCode;
   data?: any;
+}
+
+const UNIFORM_MANUAL_REVIEW_ACCESS_DENIED_ERROR =
+  'Manual-review recovery denied: Only the original cashier or Store Owner can recover an eligible order with a verified store billing session.';
+
+const TRANSIENT_DB_ERROR_REGEX =
+  /timeout|timed out|etimedout|fetch failed|failed to fetch|econnrefused|econnreset|enotfound|bad gateway|service unavailable|gateway timeout|\b50[234]\b/i;
+
+const RAW_DB_INTERNAL_ERROR_REGEX =
+  /\bpgrst\d+\b|relation\s+"|column\s+"|violates\s+(?:unique|foreign\s+key|check|not-null)\s+constraint|duplicate\s+key\s+value|syntax\s+error\s+at\s+or\s+near|permission\s+denied\s+for\s+(?:table|relation|function|schema)|invalid\s+input\s+syntax\s+for\s+type|invalid\s+input\s+value\s+for\s+enum|null\s+value\s+in\s+column|deadlock\s+detected|could\s+not\s+serialize\s+access|function\s+[\w.]+\(.*\)\s+does\s+not\s+exist|schema\s+"public"/i;
+
+const DELEGATED_AUTH_REQUIRED_REGEX =
+  /^unauthorized(?:\s*[:!.-]?\s*)?$|authentication required|requires a valid authenticated cashier session|session expired|invalid(?: staff)? session|staff authentication session|jwt|not signed in|login required/i;
+
+const DELEGATED_AUTHZ_DENIED_REGEX =
+  /belongs to another store|different store|store mismatch|not assigned to a store|does not belong to (?:cashier'?s assigned |this |specified )?store|does not match existing (?:completed|delayed) order attribution|cashier impersonation|active staff or owner profile is required|only the original cashier|forbidden:/i;
+
+const SAFE_DELEGATED_VALIDATION_REGEX =
+  /^(?:validation error:|price manipulation|total manipulation|price mismatch|price changed|payment tampering|payment validation|insufficient cash|cash tendered|cash change mismatch|100% discount|complimentary|discount percentage|billing session inactive|billing is currently stopped|billing session attribution|terminal attribution mismatch|financial audit violation|order total must be greater|at least one order item|invalid payment method|invalid catalog price|variant selection is required|offline synchronization|upi utr)/i;
+
+function sanitizePrivilegedDbError(
+  context: string,
+  dbError: { message?: string; code?: string } | null | undefined,
+  fallbackMessage: string
+): string {
+  console.error(`[${context}] Privileged database query error:`, {
+    code: dbError?.code ?? null,
+    message: dbError?.message ?? 'Unknown database error',
+  });
+  if (dbError?.message && TRANSIENT_DB_ERROR_REGEX.test(dbError.message)) {
+    return 'Temporary server connection error while verifying order status. Please retry.';
+  }
+  return fallbackMessage;
+}
+
+function classifyAndSanitizeDelegatedRecoveryError(rawError: string): {
+  errorCode: ActionErrorCode;
+  error: string;
+} {
+  const trimmed = (rawError || '').trim();
+
+  if (DELEGATED_AUTH_REQUIRED_REGEX.test(trimmed)) {
+    return {
+      errorCode: 'AUTH_REQUIRED',
+      error: 'Authentication required. Please sign in to continue.',
+    };
+  }
+
+  if (DELEGATED_AUTHZ_DENIED_REGEX.test(trimmed)) {
+    console.error(
+      '[recoverManualReviewOrderAction:syncOfflineOrderAction] Authorization/scope denial:',
+      { message: trimmed }
+    );
+    return {
+      errorCode: 'AUTHZ_DENIED',
+      error: UNIFORM_MANUAL_REVIEW_ACCESS_DENIED_ERROR,
+    };
+  }
+
+  if (/owner rejected|has already been rejected/i.test(trimmed)) {
+    return {
+      errorCode: 'OWNER_REJECTED',
+      error: trimmed,
+    };
+  }
+
+  if (
+    SAFE_DELEGATED_VALIDATION_REGEX.test(trimmed) &&
+    !RAW_DB_INTERNAL_ERROR_REGEX.test(trimmed)
+  ) {
+    return {
+      errorCode: 'VALIDATION_ERROR',
+      error: trimmed,
+    };
+  }
+
+  return {
+    errorCode: 'INTERNAL_ERROR',
+    error: sanitizePrivilegedDbError(
+      'recoverManualReviewOrderAction:syncOfflineOrderAction',
+      { message: trimmed },
+      'Unable to submit manual-review recovery on server. Please try again.'
+    ),
+  };
 }
 
 export type LiveCheckoutSubmissionMode = 'LIVE' | 'OFFLINE_SYNC';
@@ -481,6 +586,540 @@ export async function syncOfflineOrderAction(payload: {
   });
 }
 
+export interface ManualReviewRecoveryContextInput {
+  lastError?: string | null;
+  lastErrorKind?: OrderSyncErrorKind | null;
+  requiresCashierSwitch?: boolean | null;
+  serverReviewStatus?: 'PENDING_REVIEW' | 'APPROVED' | 'REJECTED' | null;
+}
+
+/**
+ * Server-authorized recovery workflow for eligible MANUAL_REVIEW offline orders.
+ *
+ * Security & financial invariants:
+ * - Independently verifies actor identity, role, and store assignment via `requireStaff()`
+ *   (never trusts client-supplied role, actorId, storeId, cashierId, or ownership claims).
+ * - Treats client-supplied `recoveryContext` strictly as untrusted advisory metadata, never
+ *   as proof of authorization or a server-verified failure reason; unrecorded orders always
+ *   route through the existing fail-closed `OFFLINE_SYNC` Owner-review workflow.
+ * - Executes store-scoped pre-flight lookups (`.eq('store_id', storeId)` directly in the
+ *   database queries) on `public.orders`, `public.delayed_offline_orders`, and
+ *   `public.billing_sessions` before any resubmission so cross-store rows are never fetched
+ *   and already-committed orders are never duplicated.
+ * - Uses uniform, non-leaking external responses for missing records, foreign-store records,
+ *   and ownership mismatches, and sanitizes raw database/PostgREST errors.
+ * - Treats `billing_sessions.staff_member_id` as authoritative when present (rejecting any
+ *   conflicting client-supplied `staffMemberId`, including for Owner recovery).
+ * - Preserves exact original UUID, items, prices, taxes, payments, business date,
+ *   terminal ID, and billing session ID, delegating to `syncOfflineOrderAction` so
+ *   delayed Owner-review enforcement and append-only audit events remain intact.
+ */
+export async function recoverManualReviewOrderAction(payload: {
+  order: PosOrder;
+  method: PaymentMethod;
+  tenderedPaise?: number;
+  changePaise?: number;
+  payments?: SplitPaymentTenderInput[];
+  upiUtr?: string | null;
+  terminalId?: string | null;
+  billingSessionId?: string | null;
+  storeId?: string | null;
+  cashierId?: string | null;
+  staffMemberId?: string | null;
+  recoveryContext?: ManualReviewRecoveryContextInput;
+}): Promise<ActionResponse> {
+  try {
+    // 1. Independently authenticate actor and store assignment exclusively from server session
+    const auth = await requireStaff();
+    const sessionStoreId =
+      auth.authType === 'staff_pin' && auth.staffSession
+        ? auth.staffSession.storeId?.trim() || null
+        : auth.profile.store_id?.trim() || null;
+    const profileStoreId = auth.profile.store_id ? auth.profile.store_id.trim() : null;
+    if (
+      !sessionStoreId ||
+      (profileStoreId && profileStoreId !== sessionStoreId)
+    ) {
+      return {
+        success: false,
+        errorCode: 'AUTHZ_DENIED',
+        error: 'Manual-review recovery denied: Store assignment missing.',
+      };
+    }
+    const storeId = sessionStoreId;
+
+    const isOwner =
+      auth.authType === 'supabase' && auth.profile.role === 'owner';
+
+    const requestedStoreId =
+      typeof payload.storeId === 'string' && payload.storeId.trim()
+        ? payload.storeId.trim()
+        : null;
+    if (requestedStoreId && requestedStoreId !== storeId) {
+      return {
+        success: false,
+        errorCode: 'AUTHZ_DENIED',
+        error:
+          'Manual-review recovery denied: Cross-store manual-review recovery is prohibited.',
+      };
+    }
+
+    // Reject explicit cashier impersonation attempts for non-owners
+    if (!isOwner && payload.cashierId && payload.cashierId !== auth.user.id) {
+      return {
+        success: false,
+        errorCode: 'AUTHZ_DENIED',
+        error: UNIFORM_MANUAL_REVIEW_ACCESS_DENIED_ERROR,
+      };
+    }
+
+    // 2. Validate basic order integrity without recalculating or mutating any financial fields
+    const validated = validateOrderCheckoutBasics(payload);
+    if (!validated.ok) {
+      return {
+        success: false,
+        errorCode: 'VALIDATION_ERROR',
+        error: validated.error,
+      };
+    }
+
+    const { order } = payload;
+
+    // 3. Evaluate client-supplied recoveryContext strictly as untrusted advisory metadata.
+    //    Ineligible local reasons fail closed immediately; eligible advisory reasons NEVER
+    //    grant authorization or bypass server-side status/ownership/Owner-review checks below.
+    const recoveryCtx = payload.recoveryContext;
+    const advisoryEligibility = classifyManualReviewRecoveryEligibility({
+      state: 'MANUAL_REVIEW',
+      lastError: recoveryCtx?.lastError ?? order.syncError ?? null,
+      lastErrorKind: recoveryCtx?.lastErrorKind ?? order.syncErrorKind ?? null,
+      requiresCashierSwitch:
+        recoveryCtx?.requiresCashierSwitch ??
+        order.requiresCashierSwitch ??
+        false,
+      serverReviewStatus:
+        recoveryCtx?.serverReviewStatus ?? order.delayedReviewStatus ?? null,
+    });
+
+    if (!advisoryEligibility.eligible) {
+      return {
+        success: false,
+        errorCode: 'INELIGIBLE_RECOVERY',
+        error:
+          advisoryEligibility.rejectionReason ||
+          'Ineligible: Order cannot be recovered from manual review.',
+      };
+    }
+
+    const advisoryReasonCode: ManualReviewRecoveryReasonCode =
+      advisoryEligibility.reasonCode!;
+
+    const effectiveTerminalId =
+      payload.terminalId !== undefined
+        ? payload.terminalId
+        : order.terminalId ?? null;
+    const effectiveBillingSessionId =
+      payload.billingSessionId !== undefined
+        ? payload.billingSessionId
+        : order.billingSessionId ?? null;
+    const effectiveStaffMemberId =
+      payload.staffMemberId !== undefined
+        ? payload.staffMemberId
+        : order.staffMemberId ?? null;
+
+    // For PIN staff, immediately reject forged staffMemberId mismatches
+    if (
+      auth.authType === 'staff_pin' &&
+      auth.staffSession &&
+      effectiveStaffMemberId &&
+      effectiveStaffMemberId !== auth.staffSession.staffMemberId
+    ) {
+      return {
+        success: false,
+        errorCode: 'AUTHZ_DENIED',
+        error: UNIFORM_MANUAL_REVIEW_ACCESS_DENIED_ERROR,
+      };
+    }
+
+    const admin = createServerAdminClient();
+
+    // 4A. Store-scoped pre-flight lookup on public.orders (cross-store rows are never fetched)
+    const { data: existingOrder, error: orderLookupError } = await admin
+      .from('orders')
+      .select(
+        'id, store_id, terminal_id, billing_session_id, cashier_id, staff_member_id, token_terminal, token_seq, business_date, status, subtotal_paise, discount_paise, tax_paise, cgst_paise, sgst_paise, total_paise, server_received_at'
+      )
+      .eq('id', order.id)
+      .eq('store_id', storeId)
+      .maybeSingle();
+
+    if (orderLookupError) {
+      return {
+        success: false,
+        errorCode: 'INTERNAL_ERROR',
+        error: sanitizePrivilegedDbError(
+          'recoverManualReviewOrderAction:orders',
+          orderLookupError,
+          'Unable to verify existing order status on server. Please try again.'
+        ),
+      };
+    }
+
+    if (existingOrder) {
+      // Defense-in-depth store check using uniform non-leaking response
+      if (existingOrder.store_id !== storeId) {
+        return {
+          success: false,
+          errorCode: 'AUTHZ_DENIED',
+          error: UNIFORM_MANUAL_REVIEW_ACCESS_DENIED_ERROR,
+        };
+      }
+      if (!isOwner) {
+        if (auth.authType === 'staff_pin' && auth.staffSession) {
+          if (
+            existingOrder.cashier_id !== null ||
+            !existingOrder.staff_member_id ||
+            existingOrder.staff_member_id !== auth.staffSession.staffMemberId
+          ) {
+            return {
+              success: false,
+              errorCode: 'AUTHZ_DENIED',
+              error: UNIFORM_MANUAL_REVIEW_ACCESS_DENIED_ERROR,
+            };
+          }
+        } else if (
+          !existingOrder.cashier_id ||
+          existingOrder.cashier_id !== auth.user.id
+        ) {
+          return {
+            success: false,
+            errorCode: 'AUTHZ_DENIED',
+            error: UNIFORM_MANUAL_REVIEW_ACCESS_DENIED_ERROR,
+          };
+        }
+      }
+
+      if (existingOrder.status === 'COMPLETED') {
+        return {
+          success: true,
+          data: {
+            ...existingOrder,
+            order_id: existingOrder.id,
+            location: 'orders',
+            recovered_via_lookup: true,
+            resolution: 'COMPLETED',
+            recovery_reason_code: advisoryReasonCode,
+            recovery_reason_source: 'client_advisory',
+            recovery_reason_server_verified: false,
+            idempotent: true,
+          },
+        };
+      }
+
+      return {
+        success: false,
+        errorCode: 'ORDER_NOT_COMPLETED',
+        error: `Server order already exists with non-completed status (${existingOrder.status}).`,
+      };
+    }
+
+    // 4B. Store-scoped pre-flight lookup on public.delayed_offline_orders
+    const { data: existingDelayed, error: delayedLookupError } = await admin
+      .from('delayed_offline_orders')
+      .select(
+        'id, store_id, terminal_id, billing_session_id, cashier_id, staff_member_id, token_terminal, token_seq, business_date, server_received_date, claimed_business_date, claimed_business_date_valid, review_status, rejection_reason, reviewed_at, server_received_at, subtotal_paise, discount_paise, tax_paise, cgst_paise, sgst_paise, total_paise'
+      )
+      .eq('id', order.id)
+      .eq('store_id', storeId)
+      .maybeSingle();
+
+    if (delayedLookupError) {
+      return {
+        success: false,
+        errorCode: 'INTERNAL_ERROR',
+        error: sanitizePrivilegedDbError(
+          'recoverManualReviewOrderAction:delayed_offline_orders',
+          delayedLookupError,
+          'Unable to verify delayed offline order status on server. Please try again.'
+        ),
+      };
+    }
+
+    if (existingDelayed) {
+      if (existingDelayed.store_id !== storeId) {
+        return {
+          success: false,
+          errorCode: 'AUTHZ_DENIED',
+          error: UNIFORM_MANUAL_REVIEW_ACCESS_DENIED_ERROR,
+        };
+      }
+      if (!isOwner) {
+        if (auth.authType === 'staff_pin' && auth.staffSession) {
+          if (
+            existingDelayed.cashier_id !== null ||
+            !existingDelayed.staff_member_id ||
+            existingDelayed.staff_member_id !== auth.staffSession.staffMemberId
+          ) {
+            return {
+              success: false,
+              errorCode: 'AUTHZ_DENIED',
+              error: UNIFORM_MANUAL_REVIEW_ACCESS_DENIED_ERROR,
+            };
+          }
+        } else if (
+          !existingDelayed.cashier_id ||
+          existingDelayed.cashier_id !== auth.user.id
+        ) {
+          return {
+            success: false,
+            errorCode: 'AUTHZ_DENIED',
+            error: UNIFORM_MANUAL_REVIEW_ACCESS_DENIED_ERROR,
+          };
+        }
+      }
+
+      if (existingDelayed.review_status === 'APPROVED') {
+        return {
+          success: true,
+          data: {
+            ...existingDelayed,
+            order_id: existingDelayed.id,
+            location: 'delayed_offline_orders',
+            status: 'COMPLETED',
+            review_status: 'APPROVED',
+            delayed_review: false,
+            recovered_via_lookup: true,
+            resolution: 'COMPLETED',
+            recovery_reason_code: advisoryReasonCode,
+            recovery_reason_source: 'client_advisory',
+            recovery_reason_server_verified: false,
+            idempotent: true,
+          },
+        };
+      }
+
+      if (existingDelayed.review_status === 'REJECTED') {
+        const rejectionReason =
+          existingDelayed.rejection_reason ||
+          'Rejected by owner during delayed offline order review.';
+        return {
+          success: false,
+          errorCode: 'OWNER_REJECTED',
+          error: `Owner Rejected: ${rejectionReason}`,
+        };
+      }
+
+      if (existingDelayed.review_status === 'PENDING_REVIEW') {
+        return {
+          success: true,
+          data: {
+            ...existingDelayed,
+            order_id: existingDelayed.id,
+            location: 'delayed_offline_orders',
+            status: 'PENDING_OWNER_REVIEW',
+            review_status: 'PENDING_REVIEW',
+            delayed_review: true,
+            recovered_via_lookup: true,
+            resolution: 'PENDING_OWNER_REVIEW',
+            recovery_reason_code: advisoryReasonCode,
+            recovery_reason_source: 'client_advisory',
+            recovery_reason_server_verified: false,
+            idempotent: true,
+          },
+        };
+      }
+
+      return {
+        success: false,
+        errorCode: 'INELIGIBLE_RECOVERY',
+        error:
+          'Server confirmed an existing order with an unrecognized location/status; requires manual review.',
+      };
+    }
+
+    // 5. Store-scoped verification of original billing session and authoritative cashier ownership
+    if (!effectiveBillingSessionId || !isValidUUID(effectiveBillingSessionId)) {
+      return {
+        success: false,
+        errorCode: 'AUTHZ_DENIED',
+        error: UNIFORM_MANUAL_REVIEW_ACCESS_DENIED_ERROR,
+      };
+    }
+
+    const { data: billingSessionRow, error: sessionLookupError } = await admin
+      .from('billing_sessions')
+      .select('id, store_id, terminal_id, staff_member_id, started_by, status')
+      .eq('id', effectiveBillingSessionId)
+      .eq('store_id', storeId)
+      .maybeSingle();
+
+    if (sessionLookupError) {
+      return {
+        success: false,
+        errorCode: 'INTERNAL_ERROR',
+        error: sanitizePrivilegedDbError(
+          'recoverManualReviewOrderAction:billing_sessions',
+          sessionLookupError,
+          'Unable to verify original billing session on server. Please try again.'
+        ),
+      };
+    }
+
+    if (!billingSessionRow || billingSessionRow.store_id !== storeId) {
+      return {
+        success: false,
+        errorCode: 'AUTHZ_DENIED',
+        error: UNIFORM_MANUAL_REVIEW_ACCESS_DENIED_ERROR,
+      };
+    }
+
+    if (
+      effectiveTerminalId &&
+      billingSessionRow.terminal_id !== effectiveTerminalId
+    ) {
+      return {
+        success: false,
+        errorCode: 'VALIDATION_ERROR',
+        error:
+          'Validation error: Terminal attribution does not match the original billing session.',
+      };
+    }
+
+    // Treat server-verified billing_sessions.staff_member_id as authoritative whenever present.
+    // Never allow client-provided effectiveStaffMemberId to override a non-null server value (even for Owner).
+    if (
+      billingSessionRow.staff_member_id &&
+      effectiveStaffMemberId &&
+      effectiveStaffMemberId !== billingSessionRow.staff_member_id
+    ) {
+      return {
+        success: false,
+        errorCode: 'AUTHZ_DENIED',
+        error: UNIFORM_MANUAL_REVIEW_ACCESS_DENIED_ERROR,
+      };
+    }
+
+    if (!isOwner) {
+      if (auth.authType === 'staff_pin' && auth.staffSession) {
+        // Fail closed when original staff ownership is missing, the session was started by a
+        // Supabase user (started_by non-null, matching orders/delayed_offline_orders checks),
+        // or staff_member_id does not match the authenticated PIN staff session.
+        if (
+          billingSessionRow.started_by != null ||
+          !effectiveStaffMemberId ||
+          !billingSessionRow.staff_member_id
+        ) {
+          return {
+            success: false,
+            errorCode: 'AUTHZ_DENIED',
+            error: UNIFORM_MANUAL_REVIEW_ACCESS_DENIED_ERROR,
+          };
+        }
+        if (
+          billingSessionRow.staff_member_id !==
+            auth.staffSession.staffMemberId ||
+          effectiveStaffMemberId !== auth.staffSession.staffMemberId
+        ) {
+          return {
+            success: false,
+            errorCode: 'AUTHZ_DENIED',
+            error: UNIFORM_MANUAL_REVIEW_ACCESS_DENIED_ERROR,
+          };
+        }
+      } else {
+        // Supabase-authenticated staff: verify against authoritative billing_session.started_by
+        if (!billingSessionRow.started_by) {
+          return {
+            success: false,
+            errorCode: 'AUTHZ_DENIED',
+            error: UNIFORM_MANUAL_REVIEW_ACCESS_DENIED_ERROR,
+          };
+        }
+        if (billingSessionRow.started_by !== auth.user.id) {
+          return {
+            success: false,
+            errorCode: 'AUTHZ_DENIED',
+            error: UNIFORM_MANUAL_REVIEW_ACCESS_DENIED_ERROR,
+          };
+        }
+      }
+    }
+
+    // 6. Delegate through the existing fail-closed OFFLINE_SYNC workflow
+    //    (preserves UUID, items, amounts, payments, businessDate, terminalId, billingSessionId,
+    //    and routes strictly into delayed_offline_orders + delayed_offline_order_events for Owner review).
+    const preservedStaffMemberId =
+      billingSessionRow.staff_member_id ??
+      (auth.authType === 'staff_pin' && auth.staffSession
+        ? auth.staffSession.staffMemberId
+        : effectiveStaffMemberId ?? null);
+
+    const syncResult = await syncOfflineOrderAction({
+      order,
+      method: payload.method,
+      tenderedPaise: payload.tenderedPaise,
+      changePaise: payload.changePaise,
+      payments: payload.payments,
+      upiUtr: payload.upiUtr,
+      terminalId: effectiveTerminalId ?? billingSessionRow.terminal_id,
+      billingSessionId: effectiveBillingSessionId,
+      staffMemberId: preservedStaffMemberId,
+    });
+
+    if (!syncResult.success) {
+      const sanitized = classifyAndSanitizeDelegatedRecoveryError(
+        syncResult.error || ''
+      );
+      return {
+        success: false,
+        errorCode: sanitized.errorCode,
+        error: sanitized.error,
+      };
+    }
+
+    return {
+      success: true,
+      data: {
+        ...(syncResult.data && typeof syncResult.data === 'object'
+          ? syncResult.data
+          : { order_id: order.id }),
+        recovered_via_lookup: false,
+        recovery_reason_code: advisoryReasonCode,
+        recovery_reason_source: 'client_advisory',
+        recovery_reason_server_verified: false,
+      },
+    };
+  } catch (err: unknown) {
+    if (err instanceof AuthenticationRequiredError) {
+      return {
+        success: false,
+        errorCode: 'AUTH_REQUIRED',
+        error: err.message,
+      };
+    }
+    if (
+      err instanceof ForbiddenRoleError ||
+      err instanceof ProfileNotFoundError ||
+      err instanceof InvalidRoleError
+    ) {
+      return {
+        success: false,
+        errorCode: 'AUTHZ_DENIED',
+        error: UNIFORM_MANUAL_REVIEW_ACCESS_DENIED_ERROR,
+      };
+    }
+    return {
+      success: false,
+      errorCode: 'INTERNAL_ERROR',
+      error: sanitizePrivilegedDbError(
+        'recoverManualReviewOrderAction:catch',
+        err instanceof Error ? { message: err.message } : { message: String(err) },
+        'Failed to recover manual-review order. Please try again.'
+      ),
+    };
+  }
+}
+
 /**
  * Single authoritative finalized sales totals for Owner/Staff reporting parity.
  * Strictly excludes pending/rejected delayed offline orders and non-COMPLETED orders.
@@ -555,9 +1194,16 @@ export async function lookupOrderSyncStatusAction(
     }
 
     const auth = await requireStaff();
-    const storeId = auth.profile.store_id;
+    const storeId =
+      auth.authType === 'staff_pin' && auth.staffSession
+        ? auth.staffSession.storeId?.trim() || null
+        : auth.profile.store_id?.trim() || null;
     if (!storeId) {
-      return { success: false, error: 'Unauthorized: Store assignment missing.' };
+      return {
+        success: false,
+        errorCode: 'AUTHZ_DENIED',
+        error: 'Store assignment missing.',
+      };
     }
 
     const client =
@@ -581,7 +1227,15 @@ export async function lookupOrderSyncStatusAction(
 
     const { data: orderRow, error: orderErr } = await ordersQuery.maybeSingle();
     if (orderErr) {
-      return { success: false, error: orderErr.message };
+      return {
+        success: false,
+        errorCode: 'INTERNAL_ERROR',
+        error: sanitizePrivilegedDbError(
+          'lookupOrderSyncStatusAction:orders',
+          orderErr,
+          'Unable to verify order synchronization status on server. Please try again.'
+        ),
+      };
     }
 
     if (orderRow) {
@@ -634,7 +1288,15 @@ export async function lookupOrderSyncStatusAction(
 
     const { data: delayedRow, error: delayedErr } = await delayedQuery.maybeSingle();
     if (delayedErr) {
-      return { success: false, error: delayedErr.message };
+      return {
+        success: false,
+        errorCode: 'INTERNAL_ERROR',
+        error: sanitizePrivilegedDbError(
+          'lookupOrderSyncStatusAction:delayed_offline_orders',
+          delayedErr,
+          'Unable to verify delayed offline order status on server. Please try again.'
+        ),
+      };
     }
 
     if (delayedRow) {
@@ -683,12 +1345,32 @@ export async function lookupOrderSyncStatusAction(
       data: { found: false },
     };
   } catch (err: unknown) {
+    if (err instanceof AuthenticationRequiredError) {
+      return {
+        success: false,
+        errorCode: 'AUTH_REQUIRED',
+        error: err.message,
+      };
+    }
+    if (
+      err instanceof ForbiddenRoleError ||
+      err instanceof ProfileNotFoundError ||
+      err instanceof InvalidRoleError
+    ) {
+      return {
+        success: false,
+        errorCode: 'AUTHZ_DENIED',
+        error: 'Access denied while verifying order synchronization status.',
+      };
+    }
     return {
       success: false,
-      error:
-        err instanceof Error
-          ? err.message
-          : 'Failed to look up order synchronization status.',
+      errorCode: 'INTERNAL_ERROR',
+      error: sanitizePrivilegedDbError(
+        'lookupOrderSyncStatusAction:catch',
+        err instanceof Error ? { message: err.message } : { message: String(err) },
+        'Failed to look up order synchronization status.'
+      ),
     };
   }
 }

@@ -8,13 +8,19 @@ import {
   filterAndSortOrderHistory,
   calculateHistoryRevenuePaise,
   classifyLocalOrderSyncStatus,
-  isActionableUnsyncedOrder,
   isOrderFinalizedForReporting,
   loadOrderHistory,
   mergeDatabaseAndLocalOrders,
   normalizeLocalOrderSyncStatus,
   reconcileConfirmedDatabaseOrdersInHistory,
 } from '@/lib/pos/orderHistory';
+import {
+  canActorRecoverManualReviewOrder,
+  isAutoSyncEligibleState,
+  mapOrderToLifecycleState,
+  summarizeOrderLifecycleCounts,
+  type ManualReviewActorCheck,
+} from '@/lib/offline/stateMachine';
 import { fetchOrdersFromDatabaseWithStatus } from '@/lib/supabase/orders';
 import { formatPaise } from '@/lib/pos/calculations';
 import { getOrderPaymentSummary } from '@/lib/pos/payments';
@@ -43,6 +49,7 @@ interface OrderHistoryModalProps {
   onUpdateOrder?: (updatedOrder: PosOrder) => void;
   onRetryOrderSync?: (orderId: string) => Promise<boolean>;
   onHistoryReconciled?: () => void;
+  currentActor?: ManualReviewActorCheck | null;
 }
 
 function formatOrderTime(isoString?: string | null): string {
@@ -78,6 +85,7 @@ export function OrderHistoryModal({
   onClose,
   onRetryOrderSync,
   onHistoryReconciled,
+  currentActor = null,
 }: OrderHistoryModalProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [dateFilter, setDateFilter] = useState<DateFilterOption>('all');
@@ -237,17 +245,38 @@ export function OrderHistoryModal({
     return calculateHistoryRevenuePaise(filteredOperationalOrders);
   }, [filteredOperationalOrders]);
 
-  const actionableUnsyncedCount = useMemo(
-    () => operationalOrders.filter(isActionableUnsyncedOrder).length,
+  const lifecycleCounts = useMemo(
+    () => summarizeOrderLifecycleCounts(operationalOrders),
     [operationalOrders]
   );
 
-  const awaitingOwnerReviewCount = useMemo(
-    () =>
-      operationalOrders.filter(
-        (o) => classifyLocalOrderSyncStatus(o) === 'PENDING_OWNER_REVIEW'
-      ).length,
-    [operationalOrders]
+  const actionableUnsyncedCount = lifecycleCounts.outboxPendingTotal;
+  const manualAttentionCount = lifecycleCounts.manualAttentionTotal;
+  const awaitingOwnerReviewCount = lifecycleCounts.pendingOwnerReview;
+
+  const getOrderRetryAction = useCallback(
+    (order: PosOrder): { allowed: boolean; label: string } => {
+      const status = classifyLocalOrderSyncStatus(order);
+      if (status === 'LEGACY_LOCAL_ONLY') {
+        return { allowed: false, label: 'Retry Sync' };
+      }
+      const lifecycleState = mapOrderToLifecycleState(order);
+      if (lifecycleState === 'MANUAL_REVIEW') {
+        const recovery = canActorRecoverManualReviewOrder(order, currentActor);
+        return {
+          allowed: recovery.allowed,
+          label: 'Recover & Sync',
+        };
+      }
+      if (
+        isAutoSyncEligibleState(lifecycleState) &&
+        status !== 'PENDING_SYNC'
+      ) {
+        return { allowed: true, label: 'Retry Sync' };
+      }
+      return { allowed: false, label: 'Retry Sync' };
+    },
+    [currentActor]
   );
 
   if (!isOpen) return null;
@@ -270,19 +299,23 @@ export function OrderHistoryModal({
     >
       <div className="bg-card rounded-2xl border border-border w-full max-w-4xl h-[90vh] max-h-[820px] shadow-2xl flex flex-col overflow-hidden animate-in zoom-in-95 duration-150">
         {selectedOrder ? (
-          <OrderReceiptView
-            order={selectedOrder}
-            onBack={() => setSelectedOrder(null)}
-            onClose={handleClose}
-            onRetrySync={
-              onRetryOrderSync &&
-                isActionableUnsyncedOrder(selectedOrder) &&
-                classifyLocalOrderSyncStatus(selectedOrder) !== 'PENDING_SYNC'
-                ? () => handleRetrySync(selectedOrder.id)
-                : undefined
-            }
-            isRetryingSync={retryingOrderId === selectedOrder.id}
-          />
+          (() => {
+            const selectedRetry = getOrderRetryAction(selectedOrder);
+            return (
+              <OrderReceiptView
+                order={selectedOrder}
+                onBack={() => setSelectedOrder(null)}
+                onClose={handleClose}
+                onRetrySync={
+                  onRetryOrderSync && selectedRetry.allowed
+                    ? () => handleRetrySync(selectedOrder.id)
+                    : undefined
+                }
+                retryLabel={selectedRetry.label}
+                isRetryingSync={retryingOrderId === selectedOrder.id}
+              />
+            );
+          })()
         ) : (
           <>
             {/* Header */}
@@ -368,6 +401,11 @@ export function OrderHistoryModal({
                   <div className="text-xs font-bold text-amber-700 dark:text-amber-300 flex items-center gap-1 mt-1">
                     <Clock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
                     <span>{actionableUnsyncedCount} Unsynced</span>
+                  </div>
+                ) : manualAttentionCount > 0 ? (
+                  <div className="text-xs font-bold text-red-700 dark:text-red-300 flex items-center gap-1 mt-1">
+                    <AlertCircle className="w-3.5 h-3.5 text-red-600 dark:text-red-400" />
+                    <span>{manualAttentionCount} Manual Attention</span>
                   </div>
                 ) : awaitingOwnerReviewCount > 0 ? (
                   <div className="text-xs font-bold text-amber-800 dark:text-amber-300 flex items-center gap-1 mt-1">
@@ -506,15 +544,17 @@ export function OrderHistoryModal({
               ) : (
                 displayedOrders.map((order) => {
                   const status = classifyLocalOrderSyncStatus(order);
+                  const lifecycleState = mapOrderToLifecycleState(order);
                   const isSynced = status === 'SYNCED';
                   const isLegacy = status === 'LEGACY_LOCAL_ONLY';
                   const isPending = status === 'PENDING_SYNC';
-                  const isPendingReview = status === 'PENDING_OWNER_REVIEW';
-                  const isRejected = status === 'REJECTED';
-                  const isRetryable =
-                    !isLegacy &&
-                    !order.requiresCashierSwitch &&
-                    (status === 'SYNC_FAILED' || status === 'LOCAL_ONLY');
+                  const isPendingReview =
+                    status === 'PENDING_OWNER_REVIEW' ||
+                    lifecycleState === 'PENDING_OWNER_REVIEW';
+                  const isRejected =
+                    status === 'REJECTED' || lifecycleState === 'SERVER_REJECTED';
+                  const retryAction = getOrderRetryAction(order);
+                  const isRetryable = retryAction.allowed;
                   const paymentSummary = getOrderPaymentSummary(order);
 
                   return (
@@ -588,7 +628,7 @@ export function OrderHistoryModal({
                             <span className="text-[10px] font-bold text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/45 border border-red-200 dark:border-red-800/70 px-2 py-0.5 rounded-full flex items-center gap-1">
                               <AlertCircle className="w-3 h-3 text-red-600 dark:text-red-400" />
                               <span>
-                                {order.lifecycleState === 'MANUAL_REVIEW'
+                                {lifecycleState === 'MANUAL_REVIEW'
                                   ? 'Manual Attention'
                                   : status === 'SYNC_FAILED'
                                     ? 'Sync Failed'
@@ -621,7 +661,7 @@ export function OrderHistoryModal({
                           onClick={(e) => void handleRetrySync(order.id, e)}
                           className="px-2.5 py-1.5 rounded-lg bg-primary text-white text-[10.5px] font-bold shrink-0 cursor-pointer disabled:opacity-50"
                         >
-                          {retryingOrderId === order.id ? 'Syncing...' : 'Retry Sync'}
+                          {retryingOrderId === order.id ? 'Syncing...' : retryAction.label}
                         </button>
                       )}
                     </div>

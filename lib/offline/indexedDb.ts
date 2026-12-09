@@ -11,7 +11,12 @@
  */
 
 import type { POSCartItem } from '@/lib/pos/cart';
-import type { OrderSyncErrorKind, PaymentMethod, PosOrder } from '@/lib/pos/order';
+import type {
+  ManualReviewAuditEntry,
+  OrderSyncErrorKind,
+  PaymentMethod,
+  PosOrder,
+} from '@/lib/pos/order';
 import {
   assertValidTransactionTransition,
   mapLifecycleStateToOrderSyncStatus,
@@ -21,6 +26,8 @@ import {
 import { resolveBusinessDate } from '@/lib/business-day';
 import { getOrderPaymentSummary } from '@/lib/pos/payments';
 import { isValidUUID } from '@/lib/utils';
+
+export type { ManualReviewAuditEntry };
 
 export const OFFLINE_DB_NAME = 'everytime_pos_offline_db';
 export const OFFLINE_DB_VERSION = 1;
@@ -77,6 +84,42 @@ export interface TransactionPaymentLine {
   upiUtr: string | null;
 }
 
+/**
+ * Merges local diagnostic manual-review audit entries without overwriting historical
+ * entries, deduplicating by timestamp, action, actor identity, reason code, and outcome.
+ * Note: IndexedDB/localStorage audit entries are local diagnostic history (not tamper-proof);
+ * authoritative audit trails are append-only in PostgreSQL.
+ */
+export function mergeManualReviewAuditEntries(
+  existing?: readonly ManualReviewAuditEntry[] | null,
+  incoming?: readonly ManualReviewAuditEntry[] | null
+): ManualReviewAuditEntry[] | undefined {
+  const base = Array.isArray(existing) ? existing.map((e) => ({ ...e })) : [];
+  const next = Array.isArray(incoming) ? incoming : [];
+
+  if (base.length === 0 && next.length === 0) {
+    return undefined;
+  }
+
+  for (const entry of next) {
+    const isDuplicate = base.some(
+      (prev) =>
+        prev.timestamp === entry.timestamp &&
+        prev.action === entry.action &&
+        (prev.actorRole ?? null) === (entry.actorRole ?? null) &&
+        (prev.actorId ?? null) === (entry.actorId ?? null) &&
+        (prev.staffMemberId ?? null) === (entry.staffMemberId ?? null) &&
+        (prev.reasonCode ?? null) === (entry.reasonCode ?? null) &&
+        (prev.outcome ?? null) === (entry.outcome ?? null)
+    );
+    if (!isDuplicate) {
+      base.push({ ...entry });
+    }
+  }
+
+  return base;
+}
+
 export interface OfflineTransactionRecord {
   schemaVersion: number;
   localId: string;
@@ -106,6 +149,9 @@ export interface OfflineTransactionRecord {
   serverReviewStatus: 'PENDING_REVIEW' | 'APPROVED' | 'REJECTED' | null;
   requiresAuth: boolean;
   requiresCashierSwitch?: boolean;
+  /** Durable origin marker recorded while in SYNCING so interrupted manual-review recoveries always return to MANUAL_REVIEW, never PENDING_SYNC. */
+  syncOriginState?: 'MANUAL_REVIEW' | 'OUTBOX' | null;
+  manualReviewAudit?: ManualReviewAuditEntry[];
   localToken: string;
   updatedAt: string;
 }
@@ -369,14 +415,16 @@ export function buildOfflineTransactionRecord(params: {
           ? 'REJECTED'
           : 'UNCONFIRMED_LOCAL';
 
+  const initialAudit = mergeManualReviewAuditEntries(order.manualReviewAudit, null);
+
   return sanitizeForLocalPersistence({
     schemaVersion: OFFLINE_RECORD_SCHEMA_VERSION,
     localId: order.id,
     idempotencyKey: order.id,
-    storeId: params.storeId ?? null,
+    storeId: params.storeId ?? order.storeId ?? null,
     terminalId: order.terminalId ?? null,
     cashierRef: {
-      cashierId: params.cashierId ?? null,
+      cashierId: params.cashierId ?? order.cashierId ?? null,
       staffMemberId: order.staffMemberId ?? null,
       staffMemberName: order.staffMemberName ?? null,
       authType: params.authType ?? null,
@@ -422,7 +470,8 @@ export function buildOfflineTransactionRecord(params: {
     serverReceivedAt: order.syncedAt ?? null,
     serverReviewStatus: order.delayedReviewStatus ?? null,
     requiresAuth: Boolean(order.syncRequiresAuth),
-    requiresCashierSwitch: false,
+    requiresCashierSwitch: Boolean(order.requiresCashierSwitch),
+    ...(initialAudit ? { manualReviewAudit: initialAudit } : {}),
     localToken: order.token,
     updatedAt: now,
   });
@@ -467,8 +516,10 @@ export function offlineRecordToPosOrder(record: OfflineTransactionRecord): PosOr
     updatedAt: record.updatedAt,
     completedAt: record.completedAt,
     businessDate: record.serverBusinessDate || record.businessDate,
+    storeId: record.storeId ?? null,
     terminalId: record.terminalId,
     billingSessionId: record.billingSessionId,
+    cashierId: record.cashierRef.cashierId ?? null,
     staffMemberId: record.cashierRef.staffMemberId,
     staffMemberName: record.cashierRef.staffMemberName,
     syncStatus,
@@ -477,6 +528,9 @@ export function offlineRecordToPosOrder(record: OfflineTransactionRecord): PosOr
     nextRetryAt: record.retryMetadata.nextRetryAt,
     lastTimeoutUncertain: record.retryMetadata.lastTimeoutUncertain,
     requiresCashierSwitch: record.requiresCashierSwitch,
+    ...(Array.isArray(record.manualReviewAudit) && record.manualReviewAudit.length > 0
+      ? { manualReviewAudit: record.manualReviewAudit.map((e) => ({ ...e })) }
+      : {}),
     syncError: record.lastError,
     syncErrorKind: record.lastErrorKind ?? undefined,
     syncRequiresAuth: record.requiresAuth,
@@ -530,8 +584,14 @@ export async function saveOfflineTransactionRecord(
       assertValidTransactionTransition(existing.state, record.state, record.localId);
     }
 
+    const mergedAudit = mergeManualReviewAuditEntries(
+      existing?.manualReviewAudit,
+      record.manualReviewAudit
+    );
+
     const sanitized = sanitizeForLocalPersistence({
       ...record,
+      ...(mergedAudit ? { manualReviewAudit: mergedAudit } : {}),
       schemaVersion: OFFLINE_RECORD_SCHEMA_VERSION,
       updatedAt: new Date().toISOString(),
     });
@@ -604,6 +664,17 @@ export async function transitionOfflineTransactionRecord(
             ? 'REJECTED'
             : patch.paymentConfirmationStatus ?? existing.paymentConfirmationStatus;
 
+    const mergedAudit = mergeManualReviewAuditEntries(
+      existing.manualReviewAudit,
+      patch.manualReviewAudit
+    );
+
+    const syncOriginState: 'MANUAL_REVIEW' | 'OUTBOX' | null =
+      nextState === 'SYNCING'
+        ? patch.syncOriginState ??
+          (existing.state === 'MANUAL_REVIEW' ? 'MANUAL_REVIEW' : 'OUTBOX')
+        : patch.syncOriginState ?? null;
+
     const updated = sanitizeForLocalPersistence<OfflineTransactionRecord>({
       ...existing,
       ...patch,
@@ -612,6 +683,8 @@ export async function transitionOfflineTransactionRecord(
       schemaVersion: OFFLINE_RECORD_SCHEMA_VERSION,
       state: nextState,
       paymentConfirmationStatus,
+      syncOriginState,
+      ...(mergedAudit ? { manualReviewAudit: mergedAudit } : {}),
       updatedAt: new Date().toISOString(),
     });
 
@@ -711,9 +784,11 @@ export async function getOfflineTransactionRecord(
 }
 
 /**
- * Recovers any records stuck in SYNCING (e.g. due to browser tab close or crash mid-flight)
- * back to PENDING_SYNC with `lastTimeoutUncertain = true` so the next sync verifies server state
- * by idempotencyKey before resubmitting.
+ * Recovers any records stuck in SYNCING (e.g. due to browser tab close, refresh, or crash mid-flight).
+ * - Ordinary outbox records return to PENDING_SYNC with `lastTimeoutUncertain = true`.
+ * - Records that entered SYNCING from explicit MANUAL_REVIEW recovery ALWAYS return to MANUAL_REVIEW
+ *   with `nextRetryAt = null` and `lastTimeoutUncertain = true`, preserving `requiresCashierSwitch`,
+ *   original error eligibility metadata, and audit history so background sync can never auto-retry them.
  */
 export async function recoverInterruptedSyncingTransactions(): Promise<
   LocalPersistenceResult<OfflineTransactionRecord[]>
@@ -736,10 +811,59 @@ export async function recoverInterruptedSyncingTransactions(): Promise<
 
     for (const rec of all || []) {
       if (rec.state === 'SYNCING') {
+        const lastAudit =
+          Array.isArray(rec.manualReviewAudit) && rec.manualReviewAudit.length > 0
+            ? rec.manualReviewAudit[rec.manualReviewAudit.length - 1]
+            : null;
+        const originatedFromManualReview =
+          rec.syncOriginState === 'MANUAL_REVIEW' ||
+          (rec.syncOriginState !== 'OUTBOX' &&
+            (lastAudit?.action === 'RECOVERY_ATTEMPT' ||
+              Boolean(rec.requiresCashierSwitch)));
+
+        if (originatedFromManualReview) {
+          assertValidTransactionTransition('SYNCING', 'MANUAL_REVIEW', rec.localId);
+          const interruptedAudit = mergeManualReviewAuditEntries(
+            rec.manualReviewAudit,
+            [
+              {
+                timestamp: now,
+                action: 'RECOVERY_DENIED',
+                actorRole: lastAudit?.actorRole ?? null,
+                actorId: lastAudit?.actorId ?? null,
+                staffMemberId: lastAudit?.staffMemberId ?? null,
+                reasonCode: lastAudit?.reasonCode ?? null,
+                outcome:
+                  'Manual-review recovery was interrupted before server confirmation; verifying server state before retry.',
+              },
+            ]
+          );
+          const next: OfflineTransactionRecord = sanitizeForLocalPersistence({
+            ...rec,
+            state: 'MANUAL_REVIEW',
+            syncOriginState: null,
+            requiresCashierSwitch: Boolean(rec.requiresCashierSwitch),
+            retryMetadata: {
+              ...rec.retryMetadata,
+              nextRetryAt: null,
+              lastTimeoutUncertain: true,
+            },
+            lastError:
+              rec.lastError ||
+              'Previous manual-review recovery was interrupted; verify server state before retrying.',
+            ...(interruptedAudit ? { manualReviewAudit: interruptedAudit } : {}),
+            updatedAt: now,
+          });
+          await idbRequestToPromise(store.put(next));
+          recovered.push(next);
+          continue;
+        }
+
         assertValidTransactionTransition('SYNCING', 'PENDING_SYNC', rec.localId);
         const next: OfflineTransactionRecord = sanitizeForLocalPersistence({
           ...rec,
           state: 'PENDING_SYNC',
+          syncOriginState: null,
           retryMetadata: {
             ...rec.retryMetadata,
             lastTimeoutUncertain: true,
