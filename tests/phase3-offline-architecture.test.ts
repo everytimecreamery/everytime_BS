@@ -35,6 +35,7 @@ import {
   probeBackendHealth,
 } from '@/lib/offline/connectivity';
 import {
+  clearStaleAuthRequirementsAfterStaffRelogin,
   computeBackoffDelayMs,
   isUncertainTimeoutError,
   withMultiTabSyncLock,
@@ -1143,6 +1144,27 @@ describe('Phase 3 — Offline-First POS Architecture Verification', () => {
       expect(store.get(orderId)!.requiresAuth).toBe(true);
       expect(store.get(orderId)!.retryMetadata.nextRetryAt).toBeNull();
       expect(store.get(orderId)!.retryMetadata.lastTimeoutUncertain).toBe(true);
+
+      // H1 remediation: an auth-locked record is never resubmitted by any entry
+      // point (forced or not). Only the authorized stale-auth clear after a
+      // server-verified relogin may lift that restriction.
+      const authLockedBatch = await runOfflineSyncBatch({
+        actor: ACTOR,
+        catalogItems: changedPriceCatalog,
+        catalogIsAuthoritative: true,
+        force: true,
+        deps: { ...deps, submitOfflineOrder: submitMock, lookupOrderStatus: lookupMock },
+      });
+      expect(authLockedBatch.totalEligible).toBe(0);
+      expect(submitMock).not.toHaveBeenCalled();
+      expect(store.get(orderId)!.requiresAuth).toBe(true);
+
+      const clearRes = await clearStaleAuthRequirementsAfterStaffRelogin({
+        actor: ACTOR,
+        serverVerified: true,
+        deps,
+      });
+      expect(clearRes.clearedIds).toContain(orderId);
 
       const batch2 = await runOfflineSyncBatch({
         actor: ACTOR,

@@ -53,6 +53,7 @@ import {
 import {
   addOrderToHistory,
   addOrderToHistoryWithStatus,
+  clearStaleAuthRequirementsInOrderHistory,
   isLegacyLocalOnlyOrder,
   loadOrderHistory,
   markOrderSyncedInHistory,
@@ -95,6 +96,7 @@ import {
   type ConnectivitySnapshot,
 } from '@/lib/offline/connectivity';
 import {
+  clearStaleAuthRequirementsAfterStaffRelogin,
   isUncertainTimeoutError,
   LAST_SUCCESSFUL_SYNC_METADATA_KEY,
   runOfflineSyncBatch,
@@ -134,6 +136,12 @@ interface StaffPOSWorkspaceProps {
   initialBillingWarning?: string | null;
 }
 
+/**
+ * Bounded number of cross-tab retries for a stale-auth clear that found the
+ * shared sync lock busy. Limits duplicate work and prevents retry loops.
+ */
+const MAX_STALE_AUTH_CLEAR_RETRIES = 2;
+
 export function StaffPOSWorkspace({
   authenticatedActor,
   initialBillingWarning = null,
@@ -157,6 +165,12 @@ export function StaffPOSWorkspace({
 
   const [isOrderHistoryOpen, setIsOrderHistoryOpen] = useState(false);
   const inFlightSyncIdsRef = useRef<Set<string>>(new Set());
+  // Cross-tab stale-auth clearing: a clear skipped because another tab owned the
+  // sync lock stays pending and is retried once that tab reports batch completion.
+  const pendingStaleAuthClearRetryRef = useRef(false);
+  const staleAuthClearRetryAttemptsRef = useRef(0);
+  const refreshActorForStaleAuthClearRef = useRef(false);
+  const [staleAuthClearRetrySignal, setStaleAuthClearRetrySignal] = useState(0);
   const ordersRef = useRef<PosOrder[]>(orders);
   ordersRef.current = orders;
 
@@ -209,6 +223,9 @@ export function StaffPOSWorkspace({
   const [lastSuccessfulSyncAt, setLastSuccessfulSyncAt] = useState<string | null>(null);
   const [manualAttentionCount, setManualAttentionCount] = useState<number>(0);
   const [localPersistenceError, setLocalPersistenceError] = useState<string | null>(null);
+  const [isOutboxRehydrated, setIsOutboxRehydrated] = useState(false);
+  const [serverVerifiedStaffActor, setServerVerifiedStaffActor] =
+    useState<SyncActorContext | null>(null);
   const isPinAuthenticatedStaff = Boolean(
     authenticatedActor?.authType === 'staff_pin' &&
     authenticatedActor.staffMemberId
@@ -272,6 +289,9 @@ export function StaffPOSWorkspace({
   const markBackendUnavailable = useCallback((errorMsg?: string | null, authExpired = false) => {
     const browserOnline = getBrowserOnlineFlag();
     const nowIso = new Date().toISOString();
+    if (authExpired) {
+      setServerVerifiedStaffActor(null);
+    }
     setConnectivity((prev) => ({
       ...prev,
       status: deriveConnectivityState({ browserOnline, backendReachable: false }),
@@ -328,6 +348,7 @@ export function StaffPOSWorkspace({
       errMsg: string,
       authExpired: boolean
     ) => {
+      setServerVerifiedStaffActor(null);
       markBackendUnavailable(errMsg, authExpired);
       let continuitySnapshot = authExpired ? null : lastConfirmedBillingRef.current;
 
@@ -414,6 +435,52 @@ export function StaffPOSWorkspace({
         setBillingStatusLoaded(true);
         setBillingStatusError(null);
         setIsOfflineBillingContinuity(false);
+        const verifiedStaffActor: SyncActorContext | null = (() => {
+          if (!authenticatedActor || authenticatedActor.role !== 'staff') {
+            return null;
+          }
+          if (snapshot.actor?.role !== 'staff') {
+            return null;
+          }
+          const verifiedStoreId = snapshot.store?.id || null;
+          if (
+            !verifiedStoreId ||
+            !authenticatedActor.storeId ||
+            authenticatedActor.storeId !== verifiedStoreId
+          ) {
+            return null;
+          }
+          if (authenticatedActor.authType === 'staff_pin') {
+            if (
+              !authenticatedActor.staffMemberId ||
+              snapshot.actor?.id !== authenticatedActor.staffMemberId
+            ) {
+              return null;
+            }
+            return {
+              storeId: verifiedStoreId,
+              authType: 'staff_pin',
+              staffMemberId: authenticatedActor.staffMemberId,
+              actorId: authenticatedActor.staffMemberId,
+              role: 'staff',
+            };
+          }
+          if (authenticatedActor.authType === 'supabase') {
+            const verifiedActorId = authenticatedActor.actorId || null;
+            if (!verifiedActorId || snapshot.actor?.id !== verifiedActorId) {
+              return null;
+            }
+            return {
+              storeId: verifiedStoreId,
+              authType: 'supabase',
+              staffMemberId: null,
+              actorId: verifiedActorId,
+              role: 'staff',
+            };
+          }
+          return null;
+        })();
+        setServerVerifiedStaffActor(verifiedStaffActor);
         if (snapshot.active && snapshot.active_session) {
           lastConfirmedBillingRef.current = snapshot;
           setBillingActivationWarning(null);
@@ -480,11 +547,7 @@ export function StaffPOSWorkspace({
       setIsBillingLoading(false);
     }
   }, [
-    authenticatedActor?.employeeCode,
-    authenticatedActor?.fullName,
-    authenticatedActor?.role,
-    authenticatedActor?.staffMemberId,
-    authenticatedActor?.storeId,
+    authenticatedActor,
     isPinAuthenticatedStaff,
     markBackendOnline,
     markBackendUnavailable,
@@ -642,6 +705,7 @@ export function StaffPOSWorkspace({
       } finally {
         if (!cancelled) {
           hasRehydratedDraftsRef.current = true;
+          setIsOutboxRehydrated(true);
         }
       }
     };
@@ -1004,9 +1068,9 @@ export function StaffPOSWorkspace({
                 const withAudit = loadOrderHistory().map((o) =>
                   o.id === localId
                     ? {
-                        ...o,
-                        manualReviewAudit: mergedAudit,
-                      }
+                      ...o,
+                      manualReviewAudit: mergedAudit,
+                    }
                     : o
                 );
                 saveOrderHistoryWithStatus(withAudit);
@@ -1085,6 +1149,22 @@ export function StaffPOSWorkspace({
                       ...o,
                       syncStatus: 'PENDING_SYNC' as const,
                       lifecycleState: nextState,
+                      ...(patch?.requiresAuth !== undefined
+                        ? { syncRequiresAuth: Boolean(patch.requiresAuth) }
+                        : {}),
+                      ...(patch?.lastError !== undefined
+                        ? { syncError: patch.lastError }
+                        : {}),
+                      ...(patch?.lastErrorKind !== undefined
+                        ? { syncErrorKind: patch.lastErrorKind ?? undefined }
+                        : {}),
+                      ...(patch?.retryMetadata
+                        ? {
+                          syncRetryCount: patch.retryMetadata.attemptCount,
+                          nextRetryAt: patch.retryMetadata.nextRetryAt,
+                          lastTimeoutUncertain: patch.retryMetadata.lastTimeoutUncertain,
+                        }
+                        : {}),
                       requiresCashierSwitch:
                         patch?.requiresCashierSwitch !== undefined
                           ? Boolean(patch.requiresCashierSwitch)
@@ -1102,11 +1182,13 @@ export function StaffPOSWorkspace({
                   state: nextState,
                   storeId: updatedOrder.storeId ?? actorContext.storeId,
                   cashierId: updatedOrder.cashierId ?? null,
-                  authType: updatedOrder.cashierId
-                    ? 'supabase'
-                    : updatedOrder.staffMemberId
-                      ? 'staff_pin'
-                      : actorContext.authType,
+                  authType:
+                    updatedOrder.cashierAuthType ??
+                    (updatedOrder.cashierId
+                      ? 'supabase'
+                      : updatedOrder.staffMemberId
+                        ? 'staff_pin'
+                        : actorContext.authType),
                 })
                 : null;
             },
@@ -1137,6 +1219,25 @@ export function StaffPOSWorkspace({
         }
 
         if (batch.authExpired) {
+          // A MANUAL_REVIEW order that still carries an auth requirement can never
+          // be submitted again, and the ordinary relogin clear excludes
+          // MANUAL_REVIEW by design. Do not send Staff into a sign-in loop: report
+          // it as Owner investigation instead of an expired session.
+          const blockedOrder = specificOrderId
+            ? loadOrderHistory().find((o) => o.id === specificOrderId)
+            : undefined;
+          if (
+            blockedOrder &&
+            mapOrderToLifecycleState(blockedOrder) === 'MANUAL_REVIEW'
+          ) {
+            const ownerMsg =
+              'This order requires Owner investigation. Its authentication restriction cannot be cleared by signing in again.';
+            setSyncRequiresAuth(false);
+            setCloudSyncError(ownerMsg);
+            markBackendOnline();
+            refreshSyncCounters();
+            return false;
+          }
           setSyncRequiresAuth(true);
           const authErr =
             batch.results.find((r) => r.outcome === 'AUTH_REQUIRED')?.error ||
@@ -1222,6 +1323,162 @@ export function StaffPOSWorkspace({
     ]
   );
 
+  // Task 1.3 (A4): Clear stale authentication requirements ONLY after BOTH initial
+  // outbox rehydration (including interrupted SYNCING recovery) AND server-verified
+  // Staff session confirmation complete. Strictly scoped to the verified Staff identity.
+  // The localStorage mirror follows only ids the durable store cleared, and a
+  // failed write is never reported as a successful clear. A busy sync lock is
+  // retried when the in-flight sync finishes (isRetryingSync), never by polling.
+  // If another tab owns the shared lock, the attempt stays pending and is retried
+  // after that tab broadcasts SYNC_BATCH_COMPLETED, but only after this tab
+  // re-verifies the Staff actor and store with the server.
+  useEffect(() => {
+    if (!isOutboxRehydrated || !serverVerifiedStaffActor || isRetryingSync) {
+      if (!serverVerifiedStaffActor) {
+        // Logged out or unverified actor: a pending retry must never survive.
+        pendingStaleAuthClearRetryRef.current = false;
+        staleAuthClearRetryAttemptsRef.current = 0;
+        refreshActorForStaleAuthClearRef.current = false;
+      }
+      return;
+    }
+
+    let cancelled = false;
+    const clearStaleAuth = async () => {
+      try {
+        if (refreshActorForStaleAuthClearRef.current) {
+          // The retry must run on a freshly verified actor, never on a stale
+          // in-memory snapshot. The refreshed actor re-runs this effect.
+          refreshActorForStaleAuthClearRef.current = false;
+          await refreshBillingStatus();
+          return;
+        }
+        let clearedAny = false;
+        let mirrorClearedIds: string[] = [];
+        let durableClearSucceeded = true;
+        const useIdb = isIndexedDBAvailable();
+
+        if (useIdb) {
+          const clearRes = await clearStaleAuthRequirementsAfterStaffRelogin({
+            actor: serverVerifiedStaffActor,
+            serverVerified: true,
+          });
+          if (cancelled) return;
+          if (!clearRes.executed || clearRes.failed) {
+            // The durable clear did not happen: never clear the mirror ahead of it.
+            durableClearSucceeded = false;
+            if (!clearRes.executed && !clearRes.failed) {
+              // Another tab holds the shared sync lock. Keep a bounded pending
+              // retry that is triggered by that tab's batch-completion broadcast.
+              pendingStaleAuthClearRetryRef.current = true;
+            } else {
+              // A real failure is reported, not silently retried.
+              pendingStaleAuthClearRetryRef.current = false;
+              staleAuthClearRetryAttemptsRef.current = 0;
+            }
+            if (clearRes.failed) {
+              setLocalPersistenceError(
+                clearRes.error ||
+                  'Failed to clear stale authentication requirements in offline storage.'
+              );
+            }
+          } else {
+            pendingStaleAuthClearRetryRef.current = false;
+            staleAuthClearRetryAttemptsRef.current = 0;
+            mirrorClearedIds = clearRes.clearedIds;
+            for (const rec of clearRes.updatedRecords) {
+              const mirrorWrite = addOrderToHistoryWithStatus(
+                offlineRecordToPosOrder(rec)
+              );
+              if (!mirrorWrite.ok) {
+                durableClearSucceeded = false;
+                setLocalPersistenceError(
+                  mirrorWrite.quotaExceeded
+                    ? 'Warning: localStorage mirror quota full. Pending offline orders keep their authentication requirement until storage is freed.'
+                    : mirrorWrite.error ||
+                      'Failed to update the local order history mirror.'
+                );
+              }
+            }
+          }
+        }
+
+        if (durableClearSucceeded) {
+          const mirrorRes = clearStaleAuthRequirementsInOrderHistory(
+            serverVerifiedStaffActor,
+            {
+              serverVerified: true,
+              ...(useIdb ? { onlyOrderIds: mirrorClearedIds } : {}),
+            }
+          );
+          if (cancelled) return;
+          if (!mirrorRes.ok) {
+            durableClearSucceeded = false;
+            setLocalPersistenceError(
+              mirrorRes.quotaExceeded
+                ? 'Warning: localStorage mirror quota full. Pending offline orders keep their authentication requirement until storage is freed.'
+                : mirrorRes.error ||
+                  'Failed to update the local order history mirror.'
+            );
+          } else if (mirrorRes.clearedIds.length > 0) {
+            clearedAny = true;
+          }
+        }
+
+        if (durableClearSucceeded && mirrorClearedIds.length > 0) {
+          clearedAny = true;
+        }
+
+        if (clearedAny && !cancelled) {
+          setCloudSyncError((prev) =>
+            prev && classifySyncError(prev) === 'auth_expired' ? null : prev
+          );
+          refreshSyncCounters();
+        }
+        if (cancelled) return;
+        // A local (non-IDB) mirror clear is the durable path in that mode, so a
+        // successful mirror clear also resolves the pending retry.
+        if (!useIdb && durableClearSucceeded) {
+          pendingStaleAuthClearRetryRef.current = false;
+          staleAuthClearRetryAttemptsRef.current = 0;
+        }
+      } catch (err) {
+        // Storage failure is reported, never hidden: the banner and counters keep
+        // reflecting the still-durable authentication requirement.
+        setLocalPersistenceError(
+          err instanceof Error
+            ? err.message
+            : 'Failed to clear stale authentication requirements.'
+        );
+      }
+    };
+
+    void clearStaleAuth();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    isOutboxRehydrated,
+    serverVerifiedStaffActor,
+    isRetryingSync,
+    staleAuthClearRetrySignal,
+    refreshBillingStatus,
+    refreshSyncCounters,
+  ]);
+
+  // A different, logged-out, or unauthenticated Staff actor must never inherit a
+  // pending stale-auth clear retry from the previous session.
+  const staleAuthActorKey = `${authenticatedActor?.authType ?? ''}:${
+    authenticatedActor?.actorId ?? ''
+  }:${authenticatedActor?.staffMemberId ?? ''}:${
+    authenticatedActor?.storeId ?? ''
+  }`;
+  useEffect(() => {
+    pendingStaleAuthClearRetryRef.current = false;
+    staleAuthClearRetryAttemptsRef.current = 0;
+    refreshActorForStaleAuthClearRef.current = false;
+  }, [staleAuthActorKey]);
+
   // Automatically monitor connectivity, recover on reconnect, listen to multi-tab broadcasts,
   // and schedule bounded exponential-backoff retries when backend is available.
   useEffect(() => {
@@ -1230,7 +1487,7 @@ export function StaffPOSWorkspace({
     const handleOnline = () => {
       void (async () => {
         const snap = await checkBackendConnectivity();
-        if (snap.status === 'ONLINE') {
+        if (snap.status === 'ONLINE' && !snap.authExpired) {
           await refreshBillingStatus();
           await refreshCatalog();
           const history = loadOrderHistory();
@@ -1239,10 +1496,11 @@ export function StaffPOSWorkspace({
               !isLegacyLocalOnlyOrder(o) &&
               o.status === 'COMPLETED' &&
               !o.syncRequiresAuth &&
+              o.syncErrorKind !== 'auth_expired' &&
               isAutoSyncEligibleState(mapOrderToLifecycleState(o))
           );
           if (hasAutoSyncOrders) {
-            await handleRetryPendingSync();
+            await handleRetryPendingSync(undefined, { force: false });
           }
         }
       })();
@@ -1255,7 +1513,19 @@ export function StaffPOSWorkspace({
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
 
-    const unsubscribeBroadcast = subscribeToSyncBroadcasts(() => {
+    const unsubscribeBroadcast = subscribeToSyncBroadcasts((msg) => {
+      // Another tab finished a sync batch and released the shared lock. If this
+      // tab's relogin clear was skipped because that lock was busy, re-verify the
+      // actor and retry a bounded number of times. No timers, no polling.
+      if (
+        msg.type === 'SYNC_BATCH_COMPLETED' &&
+        pendingStaleAuthClearRetryRef.current &&
+        staleAuthClearRetryAttemptsRef.current < MAX_STALE_AUTH_CLEAR_RETRIES
+      ) {
+        staleAuthClearRetryAttemptsRef.current += 1;
+        refreshActorForStaleAuthClearRef.current = true;
+        setStaleAuthClearRetrySignal((n) => n + 1);
+      }
       if (isIndexedDBAvailable()) {
         void getAllOfflineTransactionRecords().then((res) => {
           for (const rec of res.data || []) {
@@ -1283,6 +1553,7 @@ export function StaffPOSWorkspace({
                 !isLegacyLocalOnlyOrder(o) &&
                 o.status === 'COMPLETED' &&
                 !o.syncRequiresAuth &&
+                o.syncErrorKind !== 'auth_expired' &&
                 isAutoSyncEligibleState(mapOrderToLifecycleState(o))
             );
             if (hasAutoSyncOrders && !isRetryingSync) {
@@ -1298,7 +1569,7 @@ export function StaffPOSWorkspace({
     if (
       !isTestEnv &&
       connectivity.status === 'ONLINE' &&
-      !syncRequiresAuth &&
+      !connectivity.authExpired &&
       !isRetryingSync
     ) {
       const scheduleFromHistoryOrIdb = async () => {
@@ -1308,6 +1579,8 @@ export function StaffPOSWorkspace({
           for (const rec of res.data || []) {
             if (
               (rec.state === 'RETRYABLE_FAILURE' || rec.state === 'PENDING_SYNC') &&
+              !rec.requiresAuth &&
+              rec.lastErrorKind !== 'auth_expired' &&
               (rec.retryMetadata.attemptCount || 0) < 10 &&
               rec.retryMetadata.nextRetryAt
             ) {
@@ -1324,6 +1597,7 @@ export function StaffPOSWorkspace({
               ord.nextRetryAt &&
               (ord.syncRetryCount || 0) < 10 &&
               !ord.syncRequiresAuth &&
+              ord.syncErrorKind !== 'auth_expired' &&
               isAutoSyncEligibleState(mapOrderToLifecycleState(ord))
             ) {
               const t = Date.parse(ord.nextRetryAt);
@@ -1352,6 +1626,7 @@ export function StaffPOSWorkspace({
     };
   }, [
     checkBackendConnectivity,
+    connectivity.authExpired,
     connectivity.status,
     handleRetryPendingSync,
     isRetryingSync,
@@ -1359,7 +1634,6 @@ export function StaffPOSWorkspace({
     refreshBillingStatus,
     refreshCatalog,
     refreshSyncCounters,
-    syncRequiresAuth,
   ]);
 
   // After a cold offline recovery reload into the live authenticated Staff POS,
@@ -1369,12 +1643,26 @@ export function StaffPOSWorkspace({
       typeof process !== 'undefined' && Boolean(process.env?.VITEST);
     if (isTestEnv || hasTriggeredInitialOnlineSyncRef.current) return;
     if (
+      !isOutboxRehydrated ||
       pendingSyncCount <= 0 ||
       !billingStatusLoaded ||
-      syncRequiresAuth ||
+      connectivity.authExpired ||
       isRetryingSync ||
       !getBrowserOnlineFlag()
     ) {
+      return;
+    }
+
+    const history = loadOrderHistory();
+    const hasAutoSyncOrders = history.some(
+      (o) =>
+        !isLegacyLocalOnlyOrder(o) &&
+        o.status === 'COMPLETED' &&
+        !o.syncRequiresAuth &&
+        o.syncErrorKind !== 'auth_expired' &&
+        isAutoSyncEligibleState(mapOrderToLifecycleState(o))
+    );
+    if (!hasAutoSyncOrders) {
       return;
     }
 
@@ -1388,7 +1676,9 @@ export function StaffPOSWorkspace({
   }, [
     billingStatusLoaded,
     checkBackendConnectivity,
+    connectivity.authExpired,
     handleRetryPendingSync,
+    isOutboxRehydrated,
     isRetryingSync,
     pendingSyncCount,
     syncRequiresAuth,
@@ -2697,17 +2987,17 @@ export function StaffPOSWorkspace({
         currentActor={
           authenticatedActor
             ? {
-                role: authenticatedActor.role,
-                authType: authenticatedActor.authType,
-                storeId:
-                  billingStatus?.store?.id || authenticatedActor.storeId || null,
-                staffMemberId:
-                  isPinAuthenticatedStaff && authenticatedActor.staffMemberId
-                    ? authenticatedActor.staffMemberId
-                    : null,
-                actorId:
-                  authenticatedActor.actorId ?? billingStatus?.actor?.id ?? null,
-              }
+              role: authenticatedActor.role,
+              authType: authenticatedActor.authType,
+              storeId:
+                billingStatus?.store?.id || authenticatedActor.storeId || null,
+              staffMemberId:
+                isPinAuthenticatedStaff && authenticatedActor.staffMemberId
+                  ? authenticatedActor.staffMemberId
+                  : null,
+              actorId:
+                authenticatedActor.actorId ?? billingStatus?.actor?.id ?? null,
+            }
             : null
         }
       />

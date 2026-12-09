@@ -30,6 +30,7 @@ import {
   type PushOrderResult,
 } from '@/lib/supabase/orders';
 import {
+  clearStaleAuthRequirementsInIndexedDB,
   getAllOfflineTransactionRecords,
   mergeManualReviewAuditEntries,
   offlineRecordToPosOrder,
@@ -42,6 +43,7 @@ import {
 import {
   classifyManualReviewRecoveryEligibility,
   isAutoSyncEligibleState,
+  isStaleAuthRequirementEligibleForClearing,
   type ManualReviewRecoveryReasonCode,
   type TransactionLifecycleState,
 } from '@/lib/offline/stateMachine';
@@ -54,6 +56,30 @@ export const BASE_BACKOFF_MS = 2_000;
 export const MAX_BACKOFF_MS = 120_000;
 export const MAX_AUTO_RETRY_ATTEMPTS = 10;
 const DEFAULT_LEASE_TTL_MS = 30_000;
+
+/**
+ * Bounded retry budget for the post-relogin stale-auth clear while the shared
+ * sync lock is busy. The clear must never skip silently and must never run
+ * concurrently with an in-flight sync batch.
+ */
+export const STALE_AUTH_CLEAR_LOCK_ATTEMPTS = 3;
+const STALE_AUTH_CLEAR_LOCK_WAIT_MS = 5_000;
+
+/**
+ * Shared authentication-failure guard for EVERY synchronization entry point
+ * (background, manual, forced, order-specific/batch). A record that recorded an
+ * authentication failure must never be submitted again until the explicit
+ * stale-auth clear runs after a server-verified Staff relogin.
+ */
+export function isAuthRequirementBlocked(record: {
+  requiresAuth?: boolean | null;
+  lastErrorKind?: OrderSyncErrorKind | null;
+}): boolean {
+  return Boolean(record.requiresAuth) || record.lastErrorKind === 'auth_expired';
+}
+
+export const AUTH_REQUIRED_SYNC_BLOCKED_REASON =
+  'Authentication required: this offline order stays locked until the original Staff member signs in again and the stale authentication requirement is cleared.';
 
 export interface SyncActorContext {
   storeId: string | null;
@@ -133,6 +159,53 @@ export interface SyncBroadcastMessage {
 
 const currentTabId = `tab_${Math.random().toString(36).slice(2, 10)}`;
 let inTabSyncLockActive = false;
+const inTabLockReleaseWaiters = new Set<() => void>();
+
+function notifyInTabSyncLockReleased(): void {
+  for (const resolve of inTabLockReleaseWaiters) {
+    resolve();
+  }
+  inTabLockReleaseWaiters.clear();
+}
+
+function waitForInTabSyncLockRelease(): Promise<void> {
+  return new Promise((resolve) => {
+    inTabLockReleaseWaiters.add(resolve);
+  });
+}
+
+async function waitForInTabSyncLockReleaseBounded(waitMs: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      waitForInTabSyncLockRelease(),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, waitMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+/**
+ * Bounded retry for lock-guarded maintenance work. When this tab's own sync
+ * batch holds the single-flight lock, wait for its release instead of skipping.
+ * Cross-tab contention is never polled; the caller retries on the next trigger.
+ */
+async function runWithBoundedLockRetry<T>(
+  lockRunner: <U>(fn: () => Promise<U>) => Promise<{ acquired: boolean; value?: U }>,
+  task: () => Promise<T>,
+  options: { maxAttempts: number; waitMs: number }
+): Promise<{ acquired: boolean; value?: T }> {
+  let result = await lockRunner(task);
+  for (let attempt = 1; attempt < options.maxAttempts && !result.acquired; attempt += 1) {
+    if (!inTabSyncLockActive) break;
+    await waitForInTabSyncLockReleaseBounded(options.waitMs);
+    result = await lockRunner(task);
+  }
+  return result;
+}
 
 /**
  * Computes bounded exponential backoff with ±25% jitter.
@@ -321,6 +394,7 @@ export async function withMultiTabSyncLock<T>(
     }
   } finally {
     inTabSyncLockActive = false;
+    notifyInTabSyncLockReleased();
   }
 }
 
@@ -455,27 +529,85 @@ function isActorAuthorizedForRecord(
   record: OfflineTransactionRecord,
   actor?: SyncActorContext
 ): { authorized: boolean; reason?: string; requiresCashierSwitch?: boolean } {
-  if (!actor) return { authorized: true };
-  if (actor.storeId && record.storeId && actor.storeId !== record.storeId) {
+  const cashierName = record.cashierRef.staffMemberName || 'original cashier';
+  const cashierMismatch = {
+    authorized: false,
+    requiresCashierSwitch: true,
+    reason: `Pending offline order ${record.localToken} was created by ${cashierName}. Sign in as ${cashierName} or Store Owner to synchronize it.`,
+  };
+
+  // Fail closed: without a verified actor, a resolved store, and a resolvable
+  // cashier identity + auth type, this record must never be submitted.
+  //
+  // Operational consequence for legacy records that lack stored attribution:
+  // a record with no auth type, no store, or no cashier/staff identity can
+  // never be matched to an account. It stays out of automatic sync and moves to
+  // MANUAL_REVIEW with `requiresCashierSwitch`. Sync only resumes after an
+  // authorized Staff/Owner session whose attribution matches the record, or via
+  // the Owner manual-review recovery path. Nothing is guessed or reassigned, and
+  // no financial or attribution data is rewritten to make it eligible.
+  if (!actor || !actor.authType || !actor.role) {
+    return {
+      authorized: false,
+      requiresCashierSwitch: true,
+      reason:
+        'Authentication required: no verified Staff or Owner session is available to synchronize this offline order.',
+    };
+  }
+
+  if (!actor.storeId || !record.storeId) {
+    return {
+      authorized: false,
+      requiresCashierSwitch: true,
+      reason:
+        'Store attribution is missing for this transaction or account, so synchronization is blocked.',
+    };
+  }
+
+  if (actor.storeId !== record.storeId) {
     return {
       authorized: false,
       reason: 'Transaction belongs to a different store and cannot be synced from this account.',
     };
   }
-  if (
-    actor.authType === 'staff_pin' &&
-    actor.staffMemberId &&
-    record.cashierRef.staffMemberId &&
-    actor.staffMemberId !== record.cashierRef.staffMemberId
-  ) {
-    const cashierName = record.cashierRef.staffMemberName || 'original cashier';
-    return {
-      authorized: false,
-      requiresCashierSwitch: true,
-      reason: `Pending offline order ${record.localToken} was created by ${cashierName}. Sign in as ${cashierName} or Store Owner to synchronize it.`,
-    };
+
+  if (actor.authType === 'supabase' && actor.role === 'owner') {
+    return { authorized: true };
   }
-  return { authorized: true };
+
+  if (actor.authType === 'staff_pin') {
+    if (!actor.staffMemberId) return cashierMismatch;
+    if (record.cashierRef.authType !== 'staff_pin') return cashierMismatch;
+    if (
+      !record.cashierRef.staffMemberId ||
+      record.cashierRef.staffMemberId !== actor.staffMemberId
+    ) {
+      return cashierMismatch;
+    }
+    return { authorized: true };
+  }
+
+  if (actor.authType === 'supabase' && actor.role === 'staff') {
+    if (record.cashierRef.authType !== 'supabase') return cashierMismatch;
+    if (record.cashierRef.cashierId) {
+      if (!actor.actorId || actor.actorId !== record.cashierRef.cashierId) {
+        return cashierMismatch;
+      }
+      return { authorized: true };
+    }
+    if (record.cashierRef.staffMemberId) {
+      if (
+        !actor.staffMemberId ||
+        actor.staffMemberId !== record.cashierRef.staffMemberId
+      ) {
+        return cashierMismatch;
+      }
+      return { authorized: true };
+    }
+    return cashierMismatch;
+  }
+
+  return cashierMismatch;
 }
 
 /**
@@ -530,11 +662,72 @@ export async function runOfflineSyncBatch(params: {
     ((ev) => broadcastSyncEvent({ type: ev.type, orderId: ev.orderId, state: ev.state }));
 
   const lockResult = await lockRunner<SyncBatchResult>(async () => {
+    // Every entry point (background, manual, forced, order-specific) requires a
+    // verified actor. An unauthenticated or unverified actor submits nothing and
+    // never mutates a stored record.
+    if (!actor || !actor.authType || !actor.role) {
+      const unauthorizedResults: SyncRunItemResult[] = [];
+      if (specificOrderId) {
+        const requested = (await loadTransactions()).find(
+          (rec) => rec.localId === specificOrderId
+        );
+        unauthorizedResults.push({
+          localId: requested?.localId ?? specificOrderId,
+          idempotencyKey: requested?.idempotencyKey ?? specificOrderId,
+          outcome: 'SKIPPED_ACTOR_MISMATCH',
+          error:
+            'Authentication required: no verified Staff or Owner session is available to synchronize this offline order.',
+        });
+      }
+      return {
+        executed: true,
+        lockAcquired: true,
+        totalEligible: 0,
+        syncedCount: 0,
+        pendingOwnerReviewCount: 0,
+        retryableFailureCount: 0,
+        manualReviewCount: 0,
+        authExpired: false,
+        lastSuccessfulSyncAt: null,
+        results: unauthorizedResults,
+      };
+    }
+
     const allRecords = await loadTransactions();
+    const requestedRecord = specificOrderId
+      ? allRecords.find((rec) => rec.localId === specificOrderId)
+      : undefined;
+
+    // Shared boundary: an order that recorded an authentication failure is never
+    // submitted, regardless of how synchronization was triggered.
+    if (requestedRecord && isAuthRequirementBlocked(requestedRecord)) {
+      return {
+        executed: true,
+        lockAcquired: true,
+        totalEligible: 0,
+        syncedCount: 0,
+        pendingOwnerReviewCount: 0,
+        retryableFailureCount: 0,
+        manualReviewCount: 1,
+        authExpired: true,
+        lastSuccessfulSyncAt: null,
+        results: [
+          {
+            localId: requestedRecord.localId,
+            idempotencyKey: requestedRecord.idempotencyKey,
+            outcome: 'AUTH_REQUIRED',
+            error: AUTH_REQUIRED_SYNC_BLOCKED_REASON,
+          },
+        ],
+      };
+    }
+
     const candidates = allRecords.filter((rec) => {
       if (specificOrderId && rec.localId !== specificOrderId) return false;
+      if (isAuthRequirementBlocked(rec)) return false;
       if (specificOrderId && rec.state === 'MANUAL_REVIEW') return true;
-      return isAutoSyncEligibleState(rec.state);
+      if (!isAutoSyncEligibleState(rec.state)) return false;
+      return true;
     });
 
     const results: SyncRunItemResult[] = [];
@@ -1768,4 +1961,172 @@ export async function recoverManualReviewTransaction(params: {
     nowMs: params.nowMs,
     deps: params.deps,
   });
+}
+
+export interface ClearStaleAuthRequirementsResult {
+  executed: boolean;
+  lockAcquired: boolean;
+  /** True when the durable IndexedDB clear failed; callers must not clear mirrors. */
+  failed: boolean;
+  error?: string;
+  clearedIds: string[];
+  skippedIds: string[];
+  updatedRecords: OfflineTransactionRecord[];
+}
+
+/**
+ * Clears stale authentication requirements (`requiresAuth` / `auth_expired`) for
+ * eligible outbox transactions belonging to a server-verified Staff actor after
+ * a successful relogin.
+ *
+ * Security & lifecycle guarantees:
+ * - Strictly fail-closed unless `serverVerified === true` AND `actor` represents
+ *   an authenticated Staff identity (`role === 'staff'`) with verified `storeId`
+ *   and cashier identifier (`staffMemberId` for `staff_pin`; `actorId` or
+ *   `staffMemberId` for `supabase`).
+ * - Coordinates via the multi-tab sync lock so clearing never races with an
+ *   in-flight sync batch.
+ * - Recovers interrupted `SYNCING` records first (preserving Task 1.2's
+ *   `syncOriginState` so interrupted manual-review recoveries always return to
+ *   `MANUAL_REVIEW` and are never downgraded to `PENDING_SYNC`).
+ * - Never touches `MANUAL_REVIEW` records, other Staff members' records, or
+ *   records from another store.
+ */
+export async function clearStaleAuthRequirementsAfterStaffRelogin(params: {
+  actor: SyncActorContext | null | undefined;
+  serverVerified: boolean;
+  deps?: Pick<
+    SyncEngineDependencies,
+    'loadTransactions' | 'transitionTransaction' | 'acquireLock' | 'broadcastUpdate'
+  >;
+}): Promise<ClearStaleAuthRequirementsResult> {
+  const emptyUnexecuted: ClearStaleAuthRequirementsResult = {
+    executed: false,
+    lockAcquired: false,
+    failed: false,
+    clearedIds: [],
+    skippedIds: [],
+    updatedRecords: [],
+  };
+
+  const { actor, serverVerified, deps = {} } = params;
+  if (serverVerified !== true) {
+    return emptyUnexecuted;
+  }
+  if (!actor || actor.role !== 'staff' || !actor.authType || !actor.storeId) {
+    return emptyUnexecuted;
+  }
+  if (actor.authType === 'staff_pin' && !actor.staffMemberId) {
+    return emptyUnexecuted;
+  }
+  if (actor.authType === 'supabase' && !actor.actorId && !actor.staffMemberId) {
+    return emptyUnexecuted;
+  }
+
+  const emitBroadcast =
+    deps.broadcastUpdate ??
+    ((ev) => broadcastSyncEvent({ type: ev.type, orderId: ev.orderId, state: ev.state }));
+
+  const lockTask = async (): Promise<ClearStaleAuthRequirementsResult> => {
+    const useCustomDeps = Boolean(deps.loadTransactions && deps.transitionTransaction);
+    let clearedIds: string[] = [];
+    let skippedIds: string[] = [];
+    let updatedRecords: OfflineTransactionRecord[] = [];
+
+    if (useCustomDeps) {
+      const allRecords = await deps.loadTransactions!();
+      for (const rec of allRecords) {
+        const hasStaleAuth =
+          Boolean(rec.requiresAuth) || rec.lastErrorKind === 'auth_expired';
+        if (!hasStaleAuth) {
+          continue;
+        }
+        if (!isStaleAuthRequirementEligibleForClearing(rec, actor)) {
+          skippedIds.push(rec.localId);
+          continue;
+        }
+        const updated = await deps.transitionTransaction!(rec.localId, 'PENDING_SYNC', {
+          requiresAuth: false,
+          lastError: null,
+          lastErrorKind: null,
+          syncOriginState: null,
+          retryMetadata: {
+            ...rec.retryMetadata,
+            nextRetryAt: null,
+          },
+        });
+        if (!updated) {
+          // The transition did not persist (for example a stale state guard or a
+          // rejected write). The record still carries its auth requirement, so it
+          // must not be reported as cleared anywhere downstream.
+          skippedIds.push(rec.localId);
+          continue;
+        }
+        clearedIds.push(rec.localId);
+        updatedRecords.push(updated);
+      }
+    } else {
+      // Recover interrupted SYNCING transactions first so Task 1.2's durable
+      // syncOriginState protections keep interrupted MANUAL_REVIEW recoveries in MANUAL_REVIEW.
+      await recoverInterruptedSyncingTransactions();
+      const res = await clearStaleAuthRequirementsInIndexedDB(actor, {
+        serverVerified: true,
+      });
+      if (!res.ok) {
+        // Fail closed: nothing changed durably, so callers must keep the
+        // localStorage mirror and the auth banner untouched.
+        return {
+          executed: true,
+          lockAcquired: true,
+          failed: true,
+          error:
+            res.error ||
+            'Failed to clear stale authentication requirements in offline storage.',
+          clearedIds: [],
+          skippedIds: [],
+          updatedRecords: [],
+        };
+      }
+      if (res.data) {
+        clearedIds = res.data.clearedIds;
+        skippedIds = res.data.skippedIds;
+        updatedRecords = res.data.updatedRecords;
+      }
+    }
+
+    if (clearedIds.length > 0) {
+      const nowIso = new Date().toISOString();
+      for (const orderId of clearedIds) {
+        emitBroadcast({
+          type: 'SYNC_STATE_UPDATED',
+          orderId,
+          state: 'PENDING_SYNC',
+          tabId: currentTabId,
+          timestamp: nowIso,
+        });
+      }
+    }
+
+    return {
+      executed: true,
+      lockAcquired: true,
+      failed: false,
+      clearedIds,
+      skippedIds,
+      updatedRecords,
+    };
+  };
+
+  const lockResult = deps.acquireLock
+    ? await deps.acquireLock(lockTask)
+    : await runWithBoundedLockRetry(withMultiTabSyncLock, lockTask, {
+        maxAttempts: STALE_AUTH_CLEAR_LOCK_ATTEMPTS,
+        waitMs: STALE_AUTH_CLEAR_LOCK_WAIT_MS,
+      });
+
+  if (!lockResult.acquired || !lockResult.value) {
+    return emptyUnexecuted;
+  }
+
+  return lockResult.value;
 }

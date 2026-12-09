@@ -19,8 +19,10 @@ import type {
 } from '@/lib/pos/order';
 import {
   assertValidTransactionTransition,
+  isStaleAuthRequirementEligibleForClearing,
   mapLifecycleStateToOrderSyncStatus,
   type PaymentConfirmationStatus,
+  type StaleAuthClearActor,
   type TransactionLifecycleState,
 } from '@/lib/offline/stateMachine';
 import { resolveBusinessDate } from '@/lib/business-day';
@@ -427,7 +429,9 @@ export function buildOfflineTransactionRecord(params: {
       cashierId: params.cashierId ?? order.cashierId ?? null,
       staffMemberId: order.staffMemberId ?? null,
       staffMemberName: order.staffMemberName ?? null,
-      authType: params.authType ?? null,
+      // Keep the recorded auth mode when no explicit one is supplied so identity
+      // attribution never silently degrades to inference.
+      authType: params.authType ?? order.cashierAuthType ?? null,
     },
     billingSessionId: order.billingSessionId ?? null,
     businessDate,
@@ -522,6 +526,7 @@ export function offlineRecordToPosOrder(record: OfflineTransactionRecord): PosOr
     cashierId: record.cashierRef.cashierId ?? null,
     staffMemberId: record.cashierRef.staffMemberId,
     staffMemberName: record.cashierRef.staffMemberName,
+    cashierAuthType: record.cashierRef.authType ?? null,
     syncStatus,
     lifecycleState: record.state,
     syncRetryCount: record.retryMetadata.attemptCount,
@@ -887,6 +892,124 @@ export async function recoverInterruptedSyncingTransactions(): Promise<
       errorCode: classified.errorCode,
       error: classified.message,
       data: [],
+    };
+  } finally {
+    db.close();
+  }
+}
+
+export interface ClearStaleAuthIndexedDbResult {
+  clearedIds: string[];
+  skippedIds: string[];
+  updatedRecords: OfflineTransactionRecord[];
+}
+
+/**
+ * Atomically clears stale authentication requirements (`requiresAuth` / `auth_expired`)
+ * in IndexedDB for eligible outbox transactions owned by a server-verified Staff actor.
+ *
+ * Security & lifecycle invariants:
+ * - Strictly requires `options.serverVerified === true` and a valid Staff actor with storeId.
+ * - Never touches `MANUAL_REVIEW`, `SYNCING`, `SERVER_REJECTED`, `PENDING_OWNER_REVIEW`,
+ *   `SERVER_CONFIRMED`, `COMPLETED`, or `DRAFT` records.
+ * - Never lets one Staff member clear another Staff member's records.
+ * - Preserves original UUIDs, order items, financial snapshots, payment breakdown,
+ *   GST, business date, cashier/store/terminal/billing-session attribution, and
+ *   `lastTimeoutUncertain` / retry attempt counters.
+ */
+export async function clearStaleAuthRequirementsInIndexedDB(
+  actor: StaleAuthClearActor | null | undefined,
+  options: { serverVerified: boolean }
+): Promise<LocalPersistenceResult<ClearStaleAuthIndexedDbResult>> {
+  const emptyResult: ClearStaleAuthIndexedDbResult = {
+    clearedIds: [],
+    skippedIds: [],
+    updatedRecords: [],
+  };
+
+  if (options?.serverVerified !== true) {
+    return { ok: true, data: emptyResult };
+  }
+
+  if (!actor || actor.role !== 'staff' || !actor.authType || !actor.storeId) {
+    return { ok: true, data: emptyResult };
+  }
+
+  if (actor.authType === 'staff_pin' && !actor.staffMemberId) {
+    return { ok: true, data: emptyResult };
+  }
+
+  if (actor.authType === 'supabase' && !actor.actorId && !actor.staffMemberId) {
+    return { ok: true, data: emptyResult };
+  }
+
+  const dbRes = await openOfflineDatabase();
+  if (!dbRes.ok || !dbRes.data) {
+    return {
+      ok: false,
+      errorCode: dbRes.errorCode,
+      error: dbRes.error,
+      data: emptyResult,
+    };
+  }
+
+  const db = dbRes.data;
+  try {
+    const tx = db.transaction(STORE_TRANSACTIONS, 'readwrite');
+    const store = tx.objectStore(STORE_TRANSACTIONS);
+    const all = (await idbRequestToPromise(
+      store.getAll()
+    )) as OfflineTransactionRecord[];
+
+    const clearedIds: string[] = [];
+    const skippedIds: string[] = [];
+    const updatedRecords: OfflineTransactionRecord[] = [];
+    const now = new Date().toISOString();
+
+    for (const rec of all || []) {
+      const hasStaleAuth =
+        Boolean(rec.requiresAuth) || rec.lastErrorKind === 'auth_expired';
+      if (!hasStaleAuth) {
+        continue;
+      }
+
+      if (!isStaleAuthRequirementEligibleForClearing(rec, actor)) {
+        skippedIds.push(rec.localId);
+        continue;
+      }
+
+      assertValidTransactionTransition(rec.state, 'PENDING_SYNC', rec.localId);
+      const next: OfflineTransactionRecord = sanitizeForLocalPersistence({
+        ...rec,
+        state: 'PENDING_SYNC',
+        requiresAuth: false,
+        lastError: null,
+        lastErrorKind: null,
+        syncOriginState: null,
+        retryMetadata: {
+          ...rec.retryMetadata,
+          nextRetryAt: null,
+        },
+        updatedAt: now,
+      });
+
+      await idbRequestToPromise(store.put(next));
+      clearedIds.push(rec.localId);
+      updatedRecords.push(next);
+    }
+
+    await idbTxCompletePromise(tx);
+    return {
+      ok: true,
+      data: { clearedIds, skippedIds, updatedRecords },
+    };
+  } catch (err) {
+    const classified = classifyIdbError(err);
+    return {
+      ok: false,
+      errorCode: classified.errorCode,
+      error: classified.message,
+      data: emptyResult,
     };
   } finally {
     db.close();

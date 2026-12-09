@@ -121,6 +121,11 @@ export interface PosOrder {
   cashierId?: string | null;
   staffMemberId?: string | null;
   staffMemberName?: string | null;
+  /**
+   * Authoritative authentication mode of the attributed cashier, mirrored from
+   * the durable offline record. Optional for legacy orders that predate it.
+   */
+  cashierAuthType?: 'supabase' | 'staff_pin' | null;
 
   // Cloud Synchronization Tracking
   syncStatus?: OrderSyncStatus;

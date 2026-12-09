@@ -17,8 +17,11 @@ import { formatTerminalToken, isValidUUID } from '@/lib/utils';
 import { resolveBusinessDate } from '@/lib/business-day';
 import { getOrderPaymentSummary } from '@/lib/pos/payments';
 import {
+  assertValidTransactionTransition,
   isAutoSyncEligibleState,
+  isStaleAuthRequirementEligibleForClearing,
   mapOrderToLifecycleState,
+  type StaleAuthClearActor,
 } from '@/lib/offline/stateMachine';
 import { mergeManualReviewAuditEntries } from '@/lib/offline/indexedDb';
 
@@ -454,6 +457,137 @@ export function markOrderSyncFailedInHistory(
   });
   saveOrderHistory(updated);
   return updated;
+}
+
+export interface ClearStaleAuthMirrorResult {
+  /** False only when the mirror write itself failed; nothing was cleared then. */
+  ok: boolean;
+  error?: string;
+  quotaExceeded?: boolean;
+  clearedIds: string[];
+  updatedOrders: PosOrder[];
+}
+
+/**
+ * Clears stale authentication requirements in the localStorage order history mirror
+ * for eligible outbox orders owned by a server-verified Staff actor.
+ * Uses the exact same fail-closed eligibility rules as IndexedDB so MANUAL_REVIEW,
+ * cross-cashier, cross-store, and unverified records are never modified.
+ *
+ * When `onlyOrderIds` is given, the mirror only follows ids that IndexedDB already
+ * cleared durably (the mirror never leads the durable store). The write result is
+ * reported so a failed mirror write is never reported as a successful clear.
+ */
+export function clearStaleAuthRequirementsInOrderHistory(
+  actor: StaleAuthClearActor | null | undefined,
+  options: { serverVerified: boolean; onlyOrderIds?: readonly string[] }
+): ClearStaleAuthMirrorResult {
+  const empty: ClearStaleAuthMirrorResult = {
+    ok: true,
+    clearedIds: [],
+    updatedOrders: [],
+  };
+
+  if (options?.serverVerified !== true) {
+    return empty;
+  }
+  if (!actor || actor.role !== 'staff' || !actor.authType || !actor.storeId) {
+    return empty;
+  }
+  if (actor.authType === 'staff_pin' && !actor.staffMemberId) {
+    return empty;
+  }
+  if (actor.authType === 'supabase' && !actor.actorId && !actor.staffMemberId) {
+    return empty;
+  }
+
+  const restrictTo = options.onlyOrderIds ? new Set(options.onlyOrderIds) : null;
+  if (restrictTo && restrictTo.size === 0) {
+    return empty;
+  }
+
+  const current = loadOrderHistory();
+  if (current.length === 0) {
+    return empty;
+  }
+
+  const clearedIds: string[] = [];
+  const updatedOrders: PosOrder[] = [];
+  const now = new Date().toISOString();
+
+  const nextHistory = current.map((o) => {
+    if (isLegacyLocalOnlyOrder(o) || o.status !== 'COMPLETED') {
+      return o;
+    }
+    const isRestrictedTarget = Boolean(restrictTo && restrictTo.has(o.id));
+    if (restrictTo && !isRestrictedTarget) {
+      return o;
+    }
+    const state = mapOrderToLifecycleState(o);
+    const eligible = isStaleAuthRequirementEligibleForClearing(
+      {
+        state,
+        storeId: o.storeId ?? null,
+        // In restricted mode the durable IndexedDB record is authoritative and
+        // has already verified this order carries a stale auth requirement.
+        requiresAuth: Boolean(o.syncRequiresAuth) || isRestrictedTarget,
+        lastErrorKind: o.syncErrorKind ?? null,
+        requiresCashierSwitch: o.requiresCashierSwitch,
+        serverReviewStatus: o.delayedReviewStatus ?? null,
+        cashierRef: {
+          cashierId: o.cashierId ?? null,
+          staffMemberId: o.staffMemberId ?? null,
+          // Prefer the recorded auth mode. Inference is a legacy-only fallback
+          // for orders stored before `cashierAuthType` existed; it must never be
+          // used to guess a mode that contradicts the durable record.
+          authType:
+            o.cashierAuthType !== undefined
+              ? o.cashierAuthType
+              : o.cashierId
+                ? 'supabase'
+                : o.staffMemberId
+                  ? 'staff_pin'
+                  : null,
+        },
+      },
+      actor
+    );
+    if (!eligible) {
+      return o;
+    }
+
+    assertValidTransactionTransition(state, 'PENDING_SYNC', o.id);
+    const nextOrder: PosOrder = {
+      ...o,
+      syncStatus: 'PENDING_SYNC',
+      lifecycleState: 'PENDING_SYNC',
+      syncRequiresAuth: false,
+      syncError: null,
+      syncErrorKind: undefined,
+      nextRetryAt: null,
+      updatedAt: now,
+    };
+    clearedIds.push(o.id);
+    updatedOrders.push(nextOrder);
+    return nextOrder;
+  });
+
+  if (clearedIds.length === 0) {
+    return empty;
+  }
+
+  const writeRes = saveOrderHistoryWithStatus(nextHistory);
+  if (!writeRes.ok) {
+    return {
+      ok: false,
+      error: writeRes.error,
+      quotaExceeded: writeRes.quotaExceeded,
+      clearedIds: [],
+      updatedOrders: [],
+    };
+  }
+
+  return { ok: true, clearedIds, updatedOrders };
 }
 
 export interface MergeOrdersOptions {

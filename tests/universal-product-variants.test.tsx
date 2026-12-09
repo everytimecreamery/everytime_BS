@@ -83,6 +83,18 @@ const TERMINAL_ID = '00000000-0000-0000-0000-000000000002';
 const SESSION_ID = '55555555-5555-5555-5555-555555555551';
 const STAFF_ID = '44444444-4444-4444-4444-444444444441';
 
+// Production renders the POS with the server-verified Staff actor
+// (app/staff/page.tsx -> requireStaff); offline sync requires that identity.
+const TEST_AUTHENTICATED_ACTOR = {
+  authType: 'staff_pin' as const,
+  actorId: '22222222-2222-2222-2222-222222222222',
+  staffMemberId: STAFF_ID,
+  fullName: 'Rohan Sharma',
+  employeeCode: 'ROHAN-01',
+  role: 'staff' as const,
+  storeId: STORE_ID,
+};
+
 const activeBillingSnapshot = {
   server_now: '2026-12-01T12:00:00.000Z',
   store: { id: STORE_ID, name: 'Everytime Creamery' },
@@ -496,7 +508,7 @@ describe('Phase 2 Task 1 — Universal Product Variants', () => {
 
   describe('2. Multi-Category Variant Selection, Cart Identity & Pricing in Staff POS', () => {
     it('supports variants across Thickshakes, Sundaes, Takeaway Tubs (including Frequent tab), and Custom Categories while excluding archived variants', async () => {
-      render(<StaffPOSWorkspace />);
+      render(<StaffPOSWorkspace authenticatedActor={TEST_AUTHENTICATED_ACTOR} />);
 
       await waitFor(() => {
         expect(screen.getByText('BILLING ON')).toBeInTheDocument();
@@ -565,7 +577,7 @@ describe('Phase 2 Task 1 — Universal Product Variants', () => {
     });
 
     it('keeps distinct variants of the same product as distinct cart items and merges identical variants', async () => {
-      render(<StaffPOSWorkspace />);
+      render(<StaffPOSWorkspace authenticatedActor={TEST_AUTHENTICATED_ACTOR} />);
 
       await waitFor(() => {
         expect(screen.getByText('BILLING ON')).toBeInTheDocument();
@@ -603,7 +615,7 @@ describe('Phase 2 Task 1 — Universal Product Variants', () => {
     });
 
     it('updates prices dynamically when changing variants on a variant-enabled Waffle while leaving variantless waffles unchanged', async () => {
-      render(<StaffPOSWorkspace />);
+      render(<StaffPOSWorkspace authenticatedActor={TEST_AUTHENTICATED_ACTOR} />);
 
       await waitFor(() => {
         expect(screen.getByText('BILLING ON')).toBeInTheDocument();
@@ -649,7 +661,7 @@ describe('Phase 2 Task 1 — Universal Product Variants', () => {
 
   describe('3. Draft Persistence, Offline Workflow & Server Checkout Validation', () => {
     it('preserves multi-category product variants across draft persistence and unmount/remount restoration', async () => {
-      const { unmount } = render(<StaffPOSWorkspace />);
+      const { unmount } = render(<StaffPOSWorkspace authenticatedActor={TEST_AUTHENTICATED_ACTOR} />);
 
       await waitFor(() => {
         expect(screen.getByText('BILLING ON')).toBeInTheDocument();
@@ -688,7 +700,7 @@ describe('Phase 2 Task 1 — Universal Product Variants', () => {
 
       // Unmount and remount to simulate full page reload
       unmount();
-      render(<StaffPOSWorkspace />);
+      render(<StaffPOSWorkspace authenticatedActor={TEST_AUTHENTICATED_ACTOR} />);
 
       const restoredCart = screen.getByLabelText('Order Cart');
       await waitFor(() => {
@@ -740,7 +752,7 @@ describe('Phase 2 Task 1 — Universal Product Variants', () => {
         error: 'Failed to fetch: network disconnected',
       });
 
-      render(<StaffPOSWorkspace />);
+      render(<StaffPOSWorkspace authenticatedActor={TEST_AUTHENTICATED_ACTOR} />);
 
       await waitFor(() => {
         expect(screen.getByText('BILLING ON')).toBeInTheDocument();
@@ -815,7 +827,7 @@ describe('Phase 2 Task 1 — Universal Product Variants', () => {
         makeMultiCategoryCatalogResponse({ shakeLargePricePaise: 24900 })
       );
 
-      render(<StaffPOSWorkspace />);
+      render(<StaffPOSWorkspace authenticatedActor={TEST_AUTHENTICATED_ACTOR} />);
 
       await waitFor(() => {
         expect(screen.getByText('BILLING ON')).toBeInTheDocument();

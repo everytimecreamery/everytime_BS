@@ -29,6 +29,7 @@ interface OrderReceiptViewProps {
   onClose?: () => void;
   onRetrySync?: () => Promise<void> | void;
   retryLabel?: string;
+  retryBlockedReason?: string;
   isRetryingSync?: boolean;
 }
 
@@ -58,6 +59,7 @@ export function OrderReceiptView({
   onClose,
   onRetrySync,
   retryLabel = 'Retry Sync',
+  retryBlockedReason,
   isRetryingSync,
 }: OrderReceiptViewProps) {
   const { dateStr, timeStr } = formatFullDateTime(order.completedAt || order.createdAt);
@@ -206,6 +208,14 @@ export function OrderReceiptView({
                 </p>
                 {order.syncError && (
                   <p className="text-[11px] text-red-700 dark:text-red-300 font-medium">{order.syncError}</p>
+                )}
+                {retryBlockedReason && (
+                  <p
+                    role="note"
+                    className="text-[11px] text-amber-700 dark:text-amber-300 font-semibold"
+                  >
+                    {retryBlockedReason}
+                  </p>
                 )}
                 {onRetrySync && (
                   <button

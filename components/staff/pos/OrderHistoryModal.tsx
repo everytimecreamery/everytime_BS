@@ -255,17 +255,37 @@ export function OrderHistoryModal({
   const awaitingOwnerReviewCount = lifecycleCounts.pendingOwnerReview;
 
   const getOrderRetryAction = useCallback(
-    (order: PosOrder): { allowed: boolean; label: string } => {
+    (
+      order: PosOrder
+    ): { allowed: boolean; label: string; blockedReason?: string } => {
       const status = classifyLocalOrderSyncStatus(order);
       if (status === 'LEGACY_LOCAL_ONLY') {
         return { allowed: false, label: 'Retry Sync' };
       }
       const lifecycleState = mapOrderToLifecycleState(order);
       if (lifecycleState === 'MANUAL_REVIEW') {
+        // MANUAL_REVIEW is excluded from the stale-auth clearing path by design,
+        // so a record that still carries an auth requirement can never be
+        // submitted by signing in again. Offering the action here would send
+        // Staff into a sign-in loop that cannot resolve the restriction.
+        if (
+          Boolean(order.syncRequiresAuth) ||
+          order.syncErrorKind === 'auth_expired'
+        ) {
+          return {
+            allowed: false,
+            label: 'Recover & Sync',
+            blockedReason:
+              'This order requires Owner investigation. Its authentication restriction cannot be cleared by signing in again.',
+          };
+        }
         const recovery = canActorRecoverManualReviewOrder(order, currentActor);
         return {
           allowed: recovery.allowed,
           label: 'Recover & Sync',
+          ...(recovery.allowed || !recovery.reason
+            ? {}
+            : { blockedReason: recovery.reason }),
         };
       }
       if (
@@ -312,6 +332,7 @@ export function OrderHistoryModal({
                     : undefined
                 }
                 retryLabel={selectedRetry.label}
+                retryBlockedReason={selectedRetry.blockedReason}
                 isRetryingSync={retryingOrderId === selectedOrder.id}
               />
             );

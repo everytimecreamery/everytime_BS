@@ -74,6 +74,19 @@ import {
 } from '@/lib/pos/menuCatalog';
 import type { MenuItem } from '@/lib/mock/menu';
 
+// Production always renders the POS with the server-verified Staff actor
+// (app/staff/page.tsx -> requireStaff). Offline synchronization requires that
+// verified identity, so these offline flows must exercise the same context.
+const TEST_AUTHENTICATED_ACTOR = {
+  authType: 'staff_pin' as const,
+  actorId: '22222222-2222-2222-2222-222222222222',
+  staffMemberId: '44444444-4444-4444-4444-444444444441',
+  fullName: 'Rohan Sharma',
+  employeeCode: 'ROHAN-01',
+  role: 'staff' as const,
+  storeId: '00000000-0000-0000-0000-000000000001',
+};
+
 describe('Offline POS Reconciliation, Local Order History & Cloud Sync Recovery', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -278,7 +291,7 @@ describe('Offline POS Reconciliation, Local Order History & Cloud Sync Recovery'
         error: 'Failed to fetch: network disconnected',
       });
 
-      render(<StaffPOSWorkspace />);
+      render(<StaffPOSWorkspace authenticatedActor={TEST_AUTHENTICATED_ACTOR} />);
 
       await waitFor(() => {
         expect(screen.getByText('BILLING ON')).toBeInTheDocument();
@@ -366,7 +379,7 @@ describe('Offline POS Reconciliation, Local Order History & Cloud Sync Recovery'
         error: 'Authentication required. Please sign in to continue.',
       });
 
-      render(<StaffPOSWorkspace />);
+      render(<StaffPOSWorkspace authenticatedActor={TEST_AUTHENTICATED_ACTOR} />);
 
       await waitFor(() => {
         expect(screen.getByText('BILLING ON')).toBeInTheDocument();
@@ -412,7 +425,7 @@ describe('Offline POS Reconciliation, Local Order History & Cloud Sync Recovery'
           },
         }));
 
-      render(<StaffPOSWorkspace />);
+      render(<StaffPOSWorkspace authenticatedActor={TEST_AUTHENTICATED_ACTOR} />);
 
       await waitFor(() => {
         expect(screen.getByText('BILLING ON')).toBeInTheDocument();
@@ -476,7 +489,7 @@ describe('Offline POS Reconciliation, Local Order History & Cloud Sync Recovery'
         error: 'Failed to fetch: network unavailable',
       });
 
-      render(<StaffPOSWorkspace />);
+      render(<StaffPOSWorkspace authenticatedActor={TEST_AUTHENTICATED_ACTOR} />);
 
       await waitFor(() => {
         expect(screen.getByText('BILLING ON')).toBeInTheDocument();
@@ -552,7 +565,7 @@ describe('Offline POS Reconciliation, Local Order History & Cloud Sync Recovery'
         error: 'Failed to fetch: network disconnected',
       });
 
-      render(<StaffPOSWorkspace />);
+      render(<StaffPOSWorkspace authenticatedActor={TEST_AUTHENTICATED_ACTOR} />);
 
       await waitFor(() => {
         expect(screen.getByText('BILLING ON')).toBeInTheDocument();
@@ -703,7 +716,7 @@ describe('Offline POS Reconciliation, Local Order History & Cloud Sync Recovery'
           })
       );
 
-      render(<StaffPOSWorkspace />);
+      render(<StaffPOSWorkspace authenticatedActor={TEST_AUTHENTICATED_ACTOR} />);
 
       await waitFor(() => {
         expect(screen.getByText('BILLING ON')).toBeInTheDocument();
@@ -796,7 +809,7 @@ describe('Offline POS Reconciliation, Local Order History & Cloud Sync Recovery'
         },
       });
 
-      render(<StaffPOSWorkspace />);
+      render(<StaffPOSWorkspace authenticatedActor={TEST_AUTHENTICATED_ACTOR} />);
 
       await waitFor(() => {
         expect(screen.getByText('BILLING ON')).toBeInTheDocument();
@@ -842,7 +855,7 @@ describe('Offline POS Reconciliation, Local Order History & Cloud Sync Recovery'
         error: 'Failed to fetch: Supabase unreachable',
       });
 
-      render(<StaffPOSWorkspace />);
+      render(<StaffPOSWorkspace authenticatedActor={TEST_AUTHENTICATED_ACTOR} />);
 
       fireEvent.click(screen.getByRole('button', { name: /Order History/i }));
       const historyDialog = screen.getByRole('dialog', { name: /Order History/i });
@@ -876,7 +889,7 @@ describe('Offline POS Reconciliation, Local Order History & Cloud Sync Recovery'
         orders: [confirmedDbOrder],
       });
 
-      render(<StaffPOSWorkspace />);
+      render(<StaffPOSWorkspace authenticatedActor={TEST_AUTHENTICATED_ACTOR} />);
 
       // Initially shows Delayed Offline Order Review alert banner
       expect(screen.getByText(/Delayed Offline Order Review/i)).toBeInTheDocument();

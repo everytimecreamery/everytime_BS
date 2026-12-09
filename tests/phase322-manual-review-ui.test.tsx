@@ -704,5 +704,123 @@ describe('Phase 3.2.2 Task 1.2 — UI Counters & Cashier-Aware Recovery', () => 
     expect(stored?.lastTimeoutUncertain).toBe(true);
     expect(stored?.requiresCashierSwitch).toBe(true);
   });
+
+  // -------------------------------------------------------------------------
+  // R1 — a MANUAL_REVIEW order that still requires auth is not a sign-in problem
+  // -------------------------------------------------------------------------
+  it('R1: MANUAL_REVIEW with a stale authentication requirement hides Recover & Sync and states that Owner investigation is required', async () => {
+    addOrderToHistory(
+      makeManualReviewOrder({
+        syncRequiresAuth: true,
+        syncErrorKind: 'auth_expired',
+        syncError: 'Authentication required. Session expired.',
+        requiresCashierSwitch: true,
+      })
+    );
+
+    render(
+      <StaffPOSWorkspace
+        authenticatedActor={{
+          authType: 'staff_pin',
+          role: 'staff',
+          staffMemberId: STAFF_A_ID,
+          storeId: STORE_ID,
+          fullName: 'Asha',
+          employeeCode: 'ASHA-01',
+        }}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('BILLING ON')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /1 Manual Attention/i }));
+    const historyDialog = screen.getByRole('dialog', { name: /Order History/i });
+
+    await waitFor(() => {
+      expect(within(historyDialog).getByText('1 Manual Attention')).toBeInTheDocument();
+    });
+
+    // The owning cashier is not offered a recovery action that cannot work, and no
+    // sync is attempted automatically.
+    expect(
+      within(historyDialog).queryByRole('button', { name: /Recover & Sync/i })
+    ).not.toBeInTheDocument();
+    expect(
+      within(historyDialog).queryByRole('button', { name: /Retry Sync/i })
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(
+      within(historyDialog).getByRole('button', {
+        name: /View receipt for order OFF-201/i,
+      })
+    );
+
+    await waitFor(() => {
+      expect(
+        within(historyDialog).getByText(/This order requires Owner investigation/i)
+      ).toBeInTheDocument();
+    });
+    // Never instruct Staff to sign in again for a restriction relogin cannot clear.
+    expect(
+      within(historyDialog).queryByText(/sign in as/i)
+    ).not.toBeInTheDocument();
+    expect(
+      within(historyDialog).queryByRole('button', { name: /Recover & Sync/i })
+    ).not.toBeInTheDocument();
+
+    expect(mockRecoverManualReviewOrderInDatabase).not.toHaveBeenCalled();
+    expect(mockSyncOfflineOrderToDatabase).not.toHaveBeenCalled();
+
+    const stored = loadOrderHistory().find((o) => o.id === ORDER_UUID);
+    expect(stored?.lifecycleState).toBe('MANUAL_REVIEW');
+    expect(stored?.syncRequiresAuth).toBe(true);
+  });
+
+  it('R1: MANUAL_REVIEW without a stale authentication requirement keeps ordinary cashier recovery', async () => {
+    addOrderToHistory(makeManualReviewOrder());
+
+    render(
+      <StaffPOSWorkspace
+        authenticatedActor={{
+          authType: 'staff_pin',
+          role: 'staff',
+          staffMemberId: STAFF_A_ID,
+          storeId: STORE_ID,
+          fullName: 'Asha',
+          employeeCode: 'ASHA-01',
+        }}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('BILLING ON')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /1 Manual Attention/i }));
+    const historyDialog = screen.getByRole('dialog', { name: /Order History/i });
+
+    await waitFor(() => {
+      expect(
+        within(historyDialog).getByRole('button', { name: /Recover & Sync/i })
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.click(
+      within(historyDialog).getByRole('button', {
+        name: /View receipt for order OFF-201/i,
+      })
+    );
+
+    await waitFor(() => {
+      expect(
+        within(historyDialog).getByRole('button', { name: /Recover & Sync/i })
+      ).toBeInTheDocument();
+    });
+    expect(
+      within(historyDialog).queryByText(/This order requires Owner investigation/i)
+    ).not.toBeInTheDocument();
+  });
 });
 

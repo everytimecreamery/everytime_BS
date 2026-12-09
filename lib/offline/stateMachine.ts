@@ -640,3 +640,109 @@ export function canActorRecoverManualReviewOrder(
     reason: 'Unauthorized actor cannot recover manual-review order.',
   };
 }
+
+export interface StaleAuthClearActor {
+  role?: 'staff' | 'owner' | null;
+  authType?: 'supabase' | 'staff_pin' | null;
+  storeId?: string | null;
+  staffMemberId?: string | null;
+  actorId?: string | null;
+}
+
+export interface StaleAuthRecordCandidate {
+  state: TransactionLifecycleState;
+  storeId: string | null;
+  requiresAuth: boolean;
+  lastErrorKind: OrderSyncErrorKind | null;
+  requiresCashierSwitch?: boolean;
+  serverReviewStatus: 'PENDING_REVIEW' | 'APPROVED' | 'REJECTED' | null;
+  cashierRef: {
+    cashierId: string | null;
+    staffMemberId: string | null;
+    authType: 'supabase' | 'staff_pin' | null;
+  };
+}
+
+/**
+ * Pure fail-closed eligibility check determining whether an offline transaction
+ * record has a stale authentication requirement that may be cleared for a
+ * server-verified Staff actor after relogin.
+ *
+ * Security & lifecycle invariants:
+ * - Only outbox auto-sync-eligible states (`LOCAL_PERSISTED`, `PENDING_SYNC`,
+ *   `RETRYABLE_FAILURE`) are eligible; `MANUAL_REVIEW`, `SYNCING`,
+ *   `SERVER_REJECTED`, `PENDING_OWNER_REVIEW`, `SERVER_CONFIRMED`, `COMPLETED`,
+ *   and `DRAFT` are strictly excluded.
+ * - Requires a server-verified Staff actor (`role === 'staff'`) with matching
+ *   non-empty `storeId` and exact cashier identity ownership.
+ * - Never allows one Staff member (or an Owner login) to clear another Staff
+ *   member's authentication requirement.
+ */
+export function isStaleAuthRequirementEligibleForClearing(
+  record: StaleAuthRecordCandidate,
+  actor?: StaleAuthClearActor | null
+): boolean {
+  if (!isAutoSyncEligibleState(record.state)) {
+    return false;
+  }
+
+  if (record.requiresCashierSwitch === true) {
+    return false;
+  }
+
+  if (
+    record.serverReviewStatus === 'PENDING_REVIEW' ||
+    record.serverReviewStatus === 'APPROVED' ||
+    record.serverReviewStatus === 'REJECTED'
+  ) {
+    return false;
+  }
+
+  const hasStaleAuthRequirement =
+    Boolean(record.requiresAuth) || record.lastErrorKind === 'auth_expired';
+  if (!hasStaleAuthRequirement) {
+    return false;
+  }
+
+  if (!actor || actor.role !== 'staff' || !actor.authType) {
+    return false;
+  }
+
+  if (!actor.storeId || !record.storeId || actor.storeId !== record.storeId) {
+    return false;
+  }
+
+  if (actor.authType === 'staff_pin') {
+    if (!actor.staffMemberId) {
+      return false;
+    }
+    // PIN Staff login cannot authorize orders owned by a Supabase Staff identity
+    if (record.cashierRef.cashierId || record.cashierRef.authType === 'supabase') {
+      return false;
+    }
+    return (
+      Boolean(record.cashierRef.staffMemberId) &&
+      record.cashierRef.staffMemberId === actor.staffMemberId
+    );
+  }
+
+  if (actor.authType === 'supabase') {
+    // Supabase Staff login cannot authorize PIN-only staff orders unless matched
+    // via a verified Supabase cashierId (or explicit non-PIN staffMemberId).
+    if (record.cashierRef.authType === 'staff_pin') {
+      return false;
+    }
+    if (record.cashierRef.cashierId) {
+      return (
+        Boolean(actor.actorId) &&
+        record.cashierRef.cashierId === actor.actorId
+      );
+    }
+    if (record.cashierRef.staffMemberId && actor.staffMemberId) {
+      return record.cashierRef.staffMemberId === actor.staffMemberId;
+    }
+    return false;
+  }
+
+  return false;
+}

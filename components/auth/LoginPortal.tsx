@@ -12,6 +12,15 @@ import {
   type AuthActionResult,
 } from '@/app/owner/login/actions';
 import {
+  isIndexedDBAvailable,
+  offlineRecordToPosOrder,
+} from '@/lib/offline/indexedDb';
+import { clearStaleAuthRequirementsAfterStaffRelogin } from '@/lib/offline/syncEngine';
+import {
+  addOrderToHistory,
+  clearStaleAuthRequirementsInOrderHistory,
+} from '@/lib/pos/orderHistory';
+import {
   ShieldCheck,
   Mail,
   Lock,
@@ -226,6 +235,45 @@ export function LoginPortal({ defaultMode = 'owner' }: LoginPortalProps) {
           formData
         );
         if (result.success) {
+          if (result.staff?.id && result.staff?.storeId) {
+            const verifiedActor = {
+              authType: 'staff_pin' as const,
+              role: 'staff' as const,
+              storeId: result.staff.storeId,
+              staffMemberId: result.staff.id,
+              actorId: result.staff.id,
+            };
+            try {
+              let mirrorClearedIds: string[] = [];
+              let durableClearSucceeded = true;
+              const useIdb = isIndexedDBAvailable();
+              if (useIdb) {
+                const clearRes =
+                  await clearStaleAuthRequirementsAfterStaffRelogin({
+                    actor: verifiedActor,
+                    serverVerified: true,
+                  });
+                if (!clearRes.executed || clearRes.failed) {
+                  // The durable clear did not happen, so the mirror must not lead it.
+                  // StaffPOSWorkspace retries after mount.
+                  durableClearSucceeded = false;
+                } else {
+                  mirrorClearedIds = clearRes.clearedIds;
+                  for (const rec of clearRes.updatedRecords) {
+                    addOrderToHistory(offlineRecordToPosOrder(rec));
+                  }
+                }
+              }
+              if (durableClearSucceeded) {
+                clearStaleAuthRequirementsInOrderHistory(verifiedActor, {
+                  serverVerified: true,
+                  ...(useIdb ? { onlyOrderIds: mirrorClearedIds } : {}),
+                });
+              }
+            } catch {
+              // Non-fatal: StaffPOSWorkspace will re-verify and clear after mount
+            }
+          }
           setSuccessState({
             contextKey: submitContextKey,
             message: 'PIN verified! Opening Staff POS Terminal...',
