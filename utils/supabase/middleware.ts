@@ -12,14 +12,7 @@ import {
   MIDDLEWARE_PROFILE_LEGACY_COLUMNS,
   fetchUserProfileById,
 } from "@/lib/auth/profile-lookup";
-
-const supabaseUrl =
-  process.env.NEXT_PUBLIC_SUPABASE_URL ||
-  "https://guvdawwjgxwvdqqedvfy.supabase.co";
-const supabaseKey =
-  process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-  "";
+import { getSupabasePublicConfig } from "@/utils/supabase/config";
 
 function buildRedirectResponse(
   targetUrl: URL,
@@ -37,6 +30,8 @@ function buildRedirectResponse(
 }
 
 export const updateSession = async (request: NextRequest) => {
+  const { supabaseUrl, supabaseKey } = getSupabasePublicConfig();
+
   let supabaseResponse = NextResponse.next({
     request: {
       headers: request.headers,

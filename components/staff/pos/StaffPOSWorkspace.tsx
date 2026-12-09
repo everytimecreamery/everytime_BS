@@ -772,6 +772,7 @@ export function StaffPOSWorkspace({
         serverBusinessDate?: string | null;
         serverReceivedAt?: string | null;
         serverReviewStatus?: 'PENDING_REVIEW' | 'APPROVED' | 'REJECTED' | null;
+        lastTimeoutUncertain?: boolean;
       }
     ): Promise<{ ok: boolean; error?: string }> => {
       setLocalPersistenceError(null);
@@ -781,6 +782,9 @@ export function StaffPOSWorkspace({
         authenticatedActor?.authType === 'supabase'
           ? billingStatus?.actor?.id || null
           : null;
+      const lastTimeoutUncertain = Boolean(
+        extra?.lastTimeoutUncertain ?? order.lastTimeoutUncertain
+      );
 
       if (isIndexedDBAvailable()) {
         const initialRecord = buildOfflineTransactionRecord({
@@ -789,6 +793,7 @@ export function StaffPOSWorkspace({
           storeId,
           cashierId,
           authType: authenticatedActor?.authType ?? null,
+          lastTimeoutUncertain,
         });
         const firstWrite = await saveOfflineTransactionRecord(initialRecord);
         if (!firstWrite.ok) {
@@ -838,6 +843,7 @@ export function StaffPOSWorkspace({
         const mirrorRes = addOrderToHistoryWithStatus({
           ...order,
           lifecycleState: targetState,
+          lastTimeoutUncertain,
         });
         if (!mirrorRes.ok && mirrorRes.quotaExceeded) {
           setLocalPersistenceError(
@@ -851,6 +857,7 @@ export function StaffPOSWorkspace({
       const fallbackWrite = addOrderToHistoryWithStatus({
         ...order,
         lifecycleState: targetState,
+        lastTimeoutUncertain,
       });
       if (!fallbackWrite.ok) {
         const errMsg = fallbackWrite.quotaExceeded
@@ -1019,6 +1026,13 @@ export function StaffPOSWorkspace({
                         syncError: patch?.lastError || 'Sync failed.',
                         syncErrorKind: patch?.lastErrorKind || 'validation',
                         syncRequiresAuth: Boolean(patch?.requiresAuth),
+                        ...(patch?.retryMetadata
+                          ? {
+                            syncRetryCount: patch.retryMetadata.attemptCount,
+                            nextRetryAt: patch.retryMetadata.nextRetryAt,
+                            lastTimeoutUncertain: patch.retryMetadata.lastTimeoutUncertain,
+                          }
+                          : {}),
                         ...(patch?.requiresCashierSwitch
                           ? { requiresCashierSwitch: true }
                           : {}),
@@ -2239,7 +2253,8 @@ export function StaffPOSWorkspace({
 
     invalidateLiveCheckoutToken(targetOrder.id);
 
-    const attemptMeta = pendingCheckoutAttemptRef.current.get(targetOrder.id) ?? {
+    const existingAttemptMeta = pendingCheckoutAttemptRef.current.get(targetOrder.id);
+    const attemptMeta = existingAttemptMeta ?? {
       completedAt: new Date().toISOString(),
       terminalId: billingStatus?.terminal?.id || null,
       billingSessionId: billingStatus?.active_session?.session_id || null,
@@ -2276,6 +2291,7 @@ export function StaffPOSWorkspace({
     );
 
     const hadNetworkFailure = checkoutError?.kind === 'network';
+    const hasUncertainLiveAttempt = hadNetworkFailure || Boolean(existingAttemptMeta);
     const offlineQueuedOrder: PosOrder = {
       ...completedOrder,
       terminalId: attemptMeta.terminalId,
@@ -2284,6 +2300,7 @@ export function StaffPOSWorkspace({
       staffMemberName: attemptMeta.staffMemberName,
       syncStatus: hadNetworkFailure ? 'SYNC_FAILED' : 'PENDING_SYNC',
       lifecycleState: hadNetworkFailure ? 'RETRYABLE_FAILURE' : 'PENDING_SYNC',
+      lastTimeoutUncertain: hasUncertainLiveAttempt,
       syncError:
         cloudSyncError ||
         (hadNetworkFailure
@@ -2296,7 +2313,8 @@ export function StaffPOSWorkspace({
 
     const persistRes = await persistOrderDurably(
       offlineQueuedOrder,
-      hadNetworkFailure ? 'RETRYABLE_FAILURE' : 'PENDING_SYNC'
+      hadNetworkFailure ? 'RETRYABLE_FAILURE' : 'PENDING_SYNC',
+      { lastTimeoutUncertain: hasUncertainLiveAttempt }
     );
     if (!persistRes.ok) {
       // Fail loudly: do NOT clear cart or close payment dialog if local persistence failed!

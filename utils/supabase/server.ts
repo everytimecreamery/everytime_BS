@@ -1,16 +1,10 @@
 import { createServerClient } from "@supabase/ssr";
 import { cookies } from "next/headers";
 import type { Database } from "@/lib/supabase/database.types";
-
-const supabaseUrl =
-  process.env.NEXT_PUBLIC_SUPABASE_URL ||
-  "https://guvdawwjgxwvdqqedvfy.supabase.co";
-const supabaseKey =
-  process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-  "";
+import { getSupabasePublicConfig } from "@/utils/supabase/config";
 
 export const createClient = (cookieStore: Awaited<ReturnType<typeof cookies>>) => {
+  const { supabaseUrl, supabaseKey } = getSupabasePublicConfig();
   return createServerClient<Database>(
     supabaseUrl,
     supabaseKey,

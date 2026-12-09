@@ -109,6 +109,7 @@ export interface PosOrder {
   lifecycleState?: string;
   syncRetryCount?: number;
   nextRetryAt?: string | null;
+  lastTimeoutUncertain?: boolean;
   requiresCashierSwitch?: boolean;
   syncError?: string | null;
   syncErrorKind?: OrderSyncErrorKind;

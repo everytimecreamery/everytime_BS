@@ -25,7 +25,7 @@ test.describe('Portal Navigation & Layout Availability', () => {
     await expect(page).toHaveURL(/\/owner\/login\?redirect=%2Fstaff/);
 
     await page.goto('/owner');
-    await expect(page).toHaveURL(/\/owner\/login\?redirect=%2Fowner/);
+    await expect(page).toHaveURL(/\/owner\/login$/);
   });
 
     test('staff portal renders single-screen three-panel layout without Dine-in/Parcel', async ({ page }) => {

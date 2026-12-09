@@ -4,6 +4,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 
 const mockPushOrderToDatabase = vi.fn();
 const mockSyncOfflineOrderToDatabase = vi.fn();
+const mockLookupOrderSyncStatus = vi.fn();
 const mockFetchOrdersFromDatabaseWithStatus = vi.fn();
 const mockGetCurrentBillingSessionAction = vi.fn();
 const mockRequireStaff = vi.fn();
@@ -60,6 +61,7 @@ vi.mock('@/lib/supabase/orders', async () => {
     })),
     pushOrderToDatabase: (...args: unknown[]) => mockPushOrderToDatabase(...args),
     syncOfflineOrderToDatabase: (...args: unknown[]) => mockSyncOfflineOrderToDatabase(...args),
+    lookupOrderSyncStatus: (...args: unknown[]) => mockLookupOrderSyncStatus(...args),
     fetchOrdersFromDatabaseWithStatus: (...args: unknown[]) =>
       mockFetchOrdersFromDatabaseWithStatus(...args),
     fetchOrdersFromDatabase: async () => {
@@ -159,6 +161,10 @@ describe('Phase 3 — Offline UI, Health Route, Quota Failure & Shift Continuity
     mockSyncOfflineOrderToDatabase.mockResolvedValue({
       success: false,
       error: 'Failed to fetch: network disconnected',
+    });
+    mockLookupOrderSyncStatus.mockResolvedValue({
+      success: true,
+      found: false,
     });
   });
 
@@ -408,5 +414,89 @@ describe('Phase 3 — Offline UI, Health Route, Quota Failure & Shift Continuity
       expect(screen.getByText(/Billing is currently closed/i)).toBeInTheDocument();
     });
     fetchSpy.mockRestore();
+  });
+
+  it('5. Phase 3.2.2 (A5): queuing offline after a failed/timed-out live checkout preserves lastTimeoutUncertain=true and runs pre-flight server lookup before submission', async () => {
+    // First live checkout attempt times out after server may have committed
+    mockPushOrderToDatabase.mockRejectedValueOnce(new Error('Request timed out after 15s'));
+
+    render(
+      <StaffPOSWorkspace
+        authenticatedActor={{
+          authType: 'staff_pin',
+          role: 'staff',
+          staffMemberId: '44444444-4444-4444-8444-444444444441',
+          storeId: '00000000-0000-0000-0000-000000000001',
+          fullName: 'Rohan Sharma',
+          employeeCode: 'ROHAN-01',
+        }}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('BILLING ON')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Sundaes/i }));
+    fireEvent.click(screen.getByRole('article', { name: /Hot Chocolate Fudge/i }));
+    fireEvent.click(screen.getByRole('button', { name: /PROCEED TO PAYMENT/i }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: /Confirm Payment Received/i })
+      ).toBeInTheDocument();
+    });
+
+    // Attempt live checkout -> times out
+    fireEvent.click(screen.getByRole('button', { name: /Confirm Payment Received/i }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: /Queue Offline & Continue/i })
+      ).toBeInTheDocument();
+    });
+
+    const originalUuid = (mockPushOrderToDatabase.mock.calls[0]?.[0] as PosOrder).id;
+    expect(originalUuid).toBeTruthy();
+
+    // Queue offline after the timed-out live checkout attempt
+    fireEvent.click(screen.getByRole('button', { name: /Queue Offline & Continue/i }));
+
+    await waitFor(() => {
+      const saved = loadOrderHistory();
+      expect(saved).toHaveLength(1);
+      expect(saved[0].id).toBe(originalUuid);
+      expect(saved[0].syncStatus).toBe('SYNC_FAILED');
+      expect(saved[0].lastTimeoutUncertain).toBe(true);
+    });
+
+    // On reconnect / Retry Sync: server lookup confirms original live checkout ALREADY committed!
+    mockLookupOrderSyncStatus.mockResolvedValueOnce({
+      success: true,
+      found: true,
+      location: 'orders',
+      status: 'COMPLETED',
+      data: {
+        order_id: originalUuid,
+        token_terminal: 'T1',
+        token_seq: 77,
+        business_date: '2026-12-05',
+        server_received_at: '2026-12-05T10:05:00.000Z',
+      },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Retry Sync/i }));
+
+    await waitFor(() => {
+      const synced = loadOrderHistory();
+      expect(synced).toHaveLength(1);
+      expect(synced[0].id).toBe(originalUuid);
+      expect(synced[0].syncStatus).toBe('SYNCED');
+      expect(synced[0].token).toBe('T1-077');
+    });
+
+    // Pre-flight lookup ran with the exact original UUID and prevented duplicate offline submission
+    expect(mockLookupOrderSyncStatus).toHaveBeenCalledWith(originalUuid);
+    expect(mockSyncOfflineOrderToDatabase).not.toHaveBeenCalled();
   });
 });

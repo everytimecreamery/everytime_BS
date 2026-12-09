@@ -78,6 +78,9 @@ export interface PushOrderResult {
   error?: string;
 }
 
+const HTTP_TRANSIENT_GATEWAY_STATUS_REGEX =
+  /(?:^50[234](?:$|[\s:.,)-])|\b(?:http(?:\/\d(?:\.\d)?)?\s+|status(?:\s+code)?[:\s]+|error[:\s]+|code[:\s]+)50[234]\b|\b502\b.*\bgateway\b|\b503\b.*\bunavailable\b|\b504\b.*\b(?:gateway|timeout)\b)/i;
+
 export function classifySyncError(errorMessage?: string): OrderSyncErrorKind {
   const msg = (errorMessage || '').toLowerCase();
   if (
@@ -155,6 +158,8 @@ export function classifySyncError(errorMessage?: string): OrderSyncErrorKind {
     msg.includes('offline') ||
     msg.includes('timeout') ||
     msg.includes('timed out') ||
+    msg.includes('etimedout') ||
+    msg.includes('abort') ||
     msg.includes('connection') ||
     msg.includes('econnrefused') ||
     msg.includes('econnreset') ||
@@ -163,7 +168,8 @@ export function classifySyncError(errorMessage?: string): OrderSyncErrorKind {
     msg.includes('socket') ||
     msg.includes('bad gateway') ||
     msg.includes('gateway timeout') ||
-    msg.includes('service unavailable')
+    msg.includes('service unavailable') ||
+    HTTP_TRANSIENT_GATEWAY_STATUS_REGEX.test(msg)
   ) {
     return 'network';
   }

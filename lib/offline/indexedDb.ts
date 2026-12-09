@@ -347,6 +347,7 @@ export function buildOfflineTransactionRecord(params: {
   cashierId?: string | null;
   authType?: 'supabase' | 'staff_pin' | null;
   maxAttempts?: number;
+  lastTimeoutUncertain?: boolean;
 }): OfflineTransactionRecord {
   const { order, state } = params;
   const now = new Date().toISOString();
@@ -408,7 +409,9 @@ export function buildOfflineTransactionRecord(params: {
       maxAttempts: params.maxAttempts ?? 10,
       nextRetryAt: null,
       lastAttemptAt: order.lastSyncAttemptAt ?? null,
-      lastTimeoutUncertain: false,
+      lastTimeoutUncertain: Boolean(
+        params.lastTimeoutUncertain ?? order.lastTimeoutUncertain
+      ),
     },
     lastError: order.syncError ?? null,
     lastErrorKind: order.syncErrorKind ?? null,
@@ -472,6 +475,7 @@ export function offlineRecordToPosOrder(record: OfflineTransactionRecord): PosOr
     lifecycleState: record.state,
     syncRetryCount: record.retryMetadata.attemptCount,
     nextRetryAt: record.retryMetadata.nextRetryAt,
+    lastTimeoutUncertain: record.retryMetadata.lastTimeoutUncertain,
     requiresCashierSwitch: record.requiresCashierSwitch,
     syncError: record.lastError,
     syncErrorKind: record.lastErrorKind ?? undefined,

@@ -140,12 +140,30 @@ export function computeBackoffDelayMs(
   return Math.round(raw * jitterMultiplier);
 }
 
+const HTTP_TRANSIENT_STATUS_REGEX =
+  /(?:^50[234](?:$|[\s:.,)-])|\b(?:http(?:\/\d(?:\.\d)?)?\s+|status(?:\s+code)?[:\s]+|error[:\s]+|code[:\s]+)50[234]\b|\b502\b.*\bgateway\b|\b503\b.*\bunavailable\b|\b504\b.*\b(?:gateway|timeout)\b)/i;
+
 /**
- * Returns true if the error message indicates a timeout or uncertain transport failure
- * where the server may have already committed the transaction.
+ * Returns true if the error message indicates a timeout, gateway failure, or
+ * uncertain network/transport failure where the server may have already committed
+ * the transaction. Strictly returns false for validation, rejection, or auth errors.
  */
 export function isUncertainTimeoutError(errorMessage?: string | null): boolean {
-  const msg = (errorMessage || '').toLowerCase();
+  const raw = errorMessage || '';
+  const kind = classifySyncError(raw);
+  if (
+    kind === 'validation' ||
+    kind === 'rejected' ||
+    kind === 'auth_expired' ||
+    kind === 'delayed_review' ||
+    kind === 'legacy_incompatible'
+  ) {
+    return false;
+  }
+  if (kind === 'network') {
+    return true;
+  }
+  const msg = raw.toLowerCase();
   return (
     msg.includes('timeout') ||
     msg.includes('timed out') ||
@@ -153,7 +171,10 @@ export function isUncertainTimeoutError(errorMessage?: string | null): boolean {
     msg.includes('abort') ||
     msg.includes('gateway') ||
     msg.includes('econnreset') ||
-    msg.includes('lost')
+    msg.includes('lost') ||
+    msg.includes('failed to fetch') ||
+    msg.includes('fetch failed') ||
+    HTTP_TRANSIENT_STATUS_REGEX.test(msg)
   );
 }
 
@@ -378,6 +399,134 @@ export async function runOfflineSyncBatch(params: {
     let authExpired = false;
     let lastSuccessfulSyncAt: string | null = null;
 
+    const handleRecordFailure = async (failure: {
+      record: OfflineTransactionRecord;
+      attemptNo: number;
+      attemptAt: string;
+      errMsg: string;
+      isThrown: boolean;
+      preservePriorUncertainty: boolean;
+    }) => {
+      const {
+        record: rec,
+        attemptNo: currentAttemptNo,
+        attemptAt: currentAttemptAt,
+        errMsg,
+        isThrown,
+        preservePriorUncertainty,
+      } = failure;
+
+      const rawKind: OrderSyncErrorKind = classifySyncError(errMsg);
+      const effectiveKind: OrderSyncErrorKind =
+        isThrown && rawKind === 'unknown' ? 'network' : rawKind;
+      const uncertain =
+        preservePriorUncertainty ||
+        effectiveKind === 'network' ||
+        isUncertainTimeoutError(errMsg);
+
+      if (effectiveKind === 'auth_expired') {
+        authExpired = true;
+        await transitionTransaction(rec.localId, 'RETRYABLE_FAILURE', {
+          lastError: errMsg,
+          lastErrorKind: 'auth_expired',
+          requiresAuth: true,
+          retryMetadata: {
+            ...rec.retryMetadata,
+            attemptCount: currentAttemptNo,
+            lastAttemptAt: currentAttemptAt,
+            nextRetryAt: null,
+            lastTimeoutUncertain: uncertain,
+          },
+        });
+        retryableFailureCount += 1;
+        results.push({
+          localId: rec.localId,
+          idempotencyKey: rec.idempotencyKey,
+          outcome: 'AUTH_REQUIRED',
+          error: errMsg,
+        });
+        return;
+      }
+
+      if (effectiveKind === 'network' || effectiveKind === 'unknown') {
+        const maxAttempts =
+          rec.retryMetadata.maxAttempts > 0
+            ? rec.retryMetadata.maxAttempts
+            : MAX_AUTO_RETRY_ATTEMPTS;
+
+        if (currentAttemptNo >= maxAttempts) {
+          await transitionTransaction(rec.localId, 'MANUAL_REVIEW', {
+            lastError: `Max automatic retries (${maxAttempts}) reached: ${errMsg}`,
+            lastErrorKind: effectiveKind,
+            requiresAuth: false,
+            retryMetadata: {
+              ...rec.retryMetadata,
+              attemptCount: currentAttemptNo,
+              lastAttemptAt: currentAttemptAt,
+              nextRetryAt: null,
+              lastTimeoutUncertain: uncertain,
+            },
+          });
+          manualReviewCount += 1;
+          results.push({
+            localId: rec.localId,
+            idempotencyKey: rec.idempotencyKey,
+            outcome: 'MANUAL_REVIEW',
+            error: errMsg,
+          });
+        } else {
+          const delayMs = computeBackoffDelayMs(currentAttemptNo);
+          await transitionTransaction(rec.localId, 'RETRYABLE_FAILURE', {
+            lastError: errMsg,
+            lastErrorKind: effectiveKind,
+            requiresAuth: false,
+            retryMetadata: {
+              ...rec.retryMetadata,
+              attemptCount: currentAttemptNo,
+              lastAttemptAt: currentAttemptAt,
+              nextRetryAt: new Date(nowMs + delayMs).toISOString(),
+              lastTimeoutUncertain: uncertain,
+            },
+          });
+          retryableFailureCount += 1;
+          results.push({
+            localId: rec.localId,
+            idempotencyKey: rec.idempotencyKey,
+            outcome: 'RETRYABLE_FAILURE',
+            error: errMsg,
+          });
+        }
+        return;
+      }
+
+      // Permanent validation / billing / business rejection -> SERVER_REJECTED -> MANUAL_REVIEW
+      const rejectionRetryMeta = {
+        ...rec.retryMetadata,
+        attemptCount: currentAttemptNo,
+        lastAttemptAt: currentAttemptAt,
+        nextRetryAt: null,
+        lastTimeoutUncertain: preservePriorUncertainty,
+      };
+      const rejectionPatch = {
+        lastError: errMsg,
+        lastErrorKind: effectiveKind,
+        requiresAuth: false,
+        ...(effectiveKind === 'rejected'
+          ? { serverReviewStatus: 'REJECTED' as const }
+          : {}),
+        retryMetadata: rejectionRetryMeta,
+      };
+      await transitionTransaction(rec.localId, 'SERVER_REJECTED', rejectionPatch);
+      await transitionTransaction(rec.localId, 'MANUAL_REVIEW', rejectionPatch);
+      manualReviewCount += 1;
+      results.push({
+        localId: rec.localId,
+        idempotencyKey: rec.idempotencyKey,
+        outcome: 'MANUAL_REVIEW',
+        error: errMsg,
+      });
+    };
+
     for (const record of candidates) {
       if (authExpired && !specificOrderId) {
         break;
@@ -425,186 +574,377 @@ export async function runOfflineSyncBatch(params: {
         requiresCashierSwitch: false,
       });
 
-      // Step A: If previous attempt had an uncertain timeout, query by idempotencyKey FIRST
-      if (record.retryMetadata.lastTimeoutUncertain) {
-        const lookup = await lookupOrderStatus(record.idempotencyKey);
-        if (lookup.success && lookup.found) {
-          const data = lookup.data || {};
-          if (lookup.location === 'orders' && lookup.status === 'COMPLETED') {
-            const serverToken =
-              typeof data.token_terminal === 'string' && typeof data.token_seq === 'number'
-                ? `${data.token_terminal}-${String(data.token_seq).padStart(3, '0')}`
-                : record.serverToken || record.localToken;
-            const syncedIso =
-              typeof data.server_received_at === 'string'
-                ? data.server_received_at
-                : attemptAt;
-            await transitionTransaction(record.localId, 'SERVER_CONFIRMED', {
-              serverOrderId: record.idempotencyKey,
-              serverToken,
-              serverBusinessDate:
-                typeof data.business_date === 'string'
-                  ? data.business_date
-                  : record.businessDate,
-              serverReceivedAt: syncedIso,
-              lastError: null,
-              lastErrorKind: null,
-              requiresAuth: false,
-              retryMetadata: {
+      let lookupConfirmedNotFound = false;
+
+      try {
+        // Step A: If previous attempt had an uncertain timeout/network failure, query by idempotencyKey FIRST
+        if (record.retryMetadata.lastTimeoutUncertain) {
+          const lookup = await lookupOrderStatus(record.idempotencyKey);
+
+          if (!lookup.success) {
+            await handleRecordFailure({
+              record,
+              attemptNo,
+              attemptAt,
+              errMsg:
+                lookup.error ||
+                'Failed to verify existing server order status before retry.',
+              isThrown: false,
+              preservePriorUncertainty: true,
+            });
+            continue;
+          }
+
+          if (lookup.found) {
+            const data = lookup.data || {};
+            const resolvedOrderStatus =
+              lookup.status ??
+              (typeof data.status === 'string' ? data.status : undefined);
+            const resolvedReviewStatus =
+              lookup.reviewStatus ??
+              (data.review_status === 'PENDING_REVIEW' ||
+              data.review_status === 'APPROVED' ||
+              data.review_status === 'REJECTED'
+                ? data.review_status
+                : undefined);
+
+            if (lookup.location === 'orders') {
+              if (resolvedOrderStatus === 'COMPLETED') {
+                const serverToken =
+                  typeof data.token_terminal === 'string' &&
+                  typeof data.token_seq === 'number'
+                    ? `${data.token_terminal}-${String(data.token_seq).padStart(3, '0')}`
+                    : record.serverToken || record.localToken;
+                const syncedIso =
+                  typeof data.server_received_at === 'string'
+                    ? data.server_received_at
+                    : attemptAt;
+                await transitionTransaction(record.localId, 'SERVER_CONFIRMED', {
+                  serverOrderId: record.idempotencyKey,
+                  serverToken,
+                  serverBusinessDate:
+                    typeof data.business_date === 'string'
+                      ? data.business_date
+                      : record.businessDate,
+                  serverReceivedAt: syncedIso,
+                  lastError: null,
+                  lastErrorKind: null,
+                  requiresAuth: false,
+                  retryMetadata: {
+                    ...record.retryMetadata,
+                    attemptCount: attemptNo,
+                    lastAttemptAt: attemptAt,
+                    nextRetryAt: null,
+                    lastTimeoutUncertain: false,
+                  },
+                });
+                await transitionTransaction(record.localId, 'COMPLETED', {
+                  serverOrderId: record.idempotencyKey,
+                });
+                lastSuccessfulSyncAt = syncedIso;
+                await recordLastSyncAt(syncedIso);
+                syncedCount += 1;
+                emitBroadcast({
+                  type: 'SYNC_STATE_UPDATED',
+                  orderId: record.localId,
+                  state: 'COMPLETED',
+                  tabId: currentTabId,
+                  timestamp: syncedIso,
+                });
+                results.push({
+                  localId: record.localId,
+                  idempotencyKey: record.idempotencyKey,
+                  outcome: 'COMPLETED',
+                  serverOrderId: record.idempotencyKey,
+                });
+                continue;
+              }
+
+              const nonCompletedReason = `Server order already exists with non-completed status (${resolvedOrderStatus || 'UNKNOWN'}).`;
+              const nonCompletedRetryMeta = {
                 ...record.retryMetadata,
                 attemptCount: attemptNo,
                 lastAttemptAt: attemptAt,
                 nextRetryAt: null,
                 lastTimeoutUncertain: false,
-              },
-            });
-            await transitionTransaction(record.localId, 'COMPLETED', {
-              serverOrderId: record.idempotencyKey,
-            });
-            lastSuccessfulSyncAt = syncedIso;
-            await recordLastSyncAt(syncedIso);
-            syncedCount += 1;
-            emitBroadcast({
-              type: 'SYNC_STATE_UPDATED',
-              orderId: record.localId,
-              state: 'COMPLETED',
-              tabId: currentTabId,
-              timestamp: syncedIso,
-            });
-            results.push({
-              localId: record.localId,
-              idempotencyKey: record.idempotencyKey,
-              outcome: 'COMPLETED',
-              serverOrderId: record.idempotencyKey,
-            });
-            continue;
-          }
-
-          if (lookup.location === 'delayed_offline_orders') {
-            if (lookup.reviewStatus === 'REJECTED') {
-              const reason =
-                lookup.rejectionReason ||
-                'Rejected by owner during delayed offline order review.';
+              };
               await transitionTransaction(record.localId, 'SERVER_REJECTED', {
-                serverReviewStatus: 'REJECTED',
-                lastError: `Owner Rejected: ${reason}`,
+                lastError: nonCompletedReason,
                 lastErrorKind: 'rejected',
+                requiresAuth: false,
+                retryMetadata: nonCompletedRetryMeta,
               });
               await transitionTransaction(record.localId, 'MANUAL_REVIEW', {
-                serverReviewStatus: 'REJECTED',
-                lastError: `Owner Rejected: ${reason}`,
+                lastError: nonCompletedReason,
                 lastErrorKind: 'rejected',
+                requiresAuth: false,
+                retryMetadata: nonCompletedRetryMeta,
               });
               manualReviewCount += 1;
               results.push({
                 localId: record.localId,
                 idempotencyKey: record.idempotencyKey,
                 outcome: 'MANUAL_REVIEW',
-                error: reason,
+                error: nonCompletedReason,
+                serverOrderId: record.idempotencyKey,
               });
               continue;
             }
 
-            await transitionTransaction(record.localId, 'PENDING_OWNER_REVIEW', {
-              serverReviewStatus: 'PENDING_REVIEW',
-              serverReceivedAt:
+            if (lookup.location === 'delayed_offline_orders') {
+              if (resolvedReviewStatus === 'APPROVED') {
+                const serverToken =
+                  typeof data.token_terminal === 'string' &&
+                  typeof data.token_seq === 'number'
+                    ? `${data.token_terminal}-${String(data.token_seq).padStart(3, '0')}`
+                    : record.serverToken || record.localToken;
+                const syncedIso =
+                  typeof data.reviewed_at === 'string'
+                    ? data.reviewed_at
+                    : typeof data.server_received_at === 'string'
+                      ? data.server_received_at
+                      : attemptAt;
+                await transitionTransaction(record.localId, 'SERVER_CONFIRMED', {
+                  serverOrderId: record.idempotencyKey,
+                  serverToken,
+                  serverBusinessDate:
+                    typeof data.business_date === 'string'
+                      ? data.business_date
+                      : record.businessDate,
+                  serverReceivedAt: syncedIso,
+                  serverReviewStatus: 'APPROVED',
+                  lastError: null,
+                  lastErrorKind: null,
+                  requiresAuth: false,
+                  retryMetadata: {
+                    ...record.retryMetadata,
+                    attemptCount: attemptNo,
+                    lastAttemptAt: attemptAt,
+                    nextRetryAt: null,
+                    lastTimeoutUncertain: false,
+                  },
+                });
+                await transitionTransaction(record.localId, 'COMPLETED', {
+                  serverOrderId: record.idempotencyKey,
+                  serverReviewStatus: 'APPROVED',
+                });
+                lastSuccessfulSyncAt = syncedIso;
+                await recordLastSyncAt(syncedIso);
+                syncedCount += 1;
+                emitBroadcast({
+                  type: 'SYNC_STATE_UPDATED',
+                  orderId: record.localId,
+                  state: 'COMPLETED',
+                  tabId: currentTabId,
+                  timestamp: syncedIso,
+                });
+                results.push({
+                  localId: record.localId,
+                  idempotencyKey: record.idempotencyKey,
+                  outcome: 'COMPLETED',
+                  serverOrderId: record.idempotencyKey,
+                });
+                continue;
+              }
+
+              if (
+                resolvedReviewStatus === 'REJECTED' ||
+                resolvedOrderStatus === 'REJECTED'
+              ) {
+                const reason =
+                  lookup.rejectionReason ||
+                  (typeof data.rejection_reason === 'string'
+                    ? data.rejection_reason
+                    : null) ||
+                  'Rejected by owner during delayed offline order review.';
+                const rejectedRetryMeta = {
+                  ...record.retryMetadata,
+                  attemptCount: attemptNo,
+                  lastAttemptAt: attemptAt,
+                  nextRetryAt: null,
+                  lastTimeoutUncertain: false,
+                };
+                await transitionTransaction(record.localId, 'SERVER_REJECTED', {
+                  serverReviewStatus: 'REJECTED',
+                  lastError: `Owner Rejected: ${reason}`,
+                  lastErrorKind: 'rejected',
+                  requiresAuth: false,
+                  retryMetadata: rejectedRetryMeta,
+                });
+                await transitionTransaction(record.localId, 'MANUAL_REVIEW', {
+                  serverReviewStatus: 'REJECTED',
+                  lastError: `Owner Rejected: ${reason}`,
+                  lastErrorKind: 'rejected',
+                  requiresAuth: false,
+                  retryMetadata: rejectedRetryMeta,
+                });
+                manualReviewCount += 1;
+                results.push({
+                  localId: record.localId,
+                  idempotencyKey: record.idempotencyKey,
+                  outcome: 'MANUAL_REVIEW',
+                  error: reason,
+                });
+                continue;
+              }
+
+              const recvAt =
                 typeof data.server_received_at === 'string'
                   ? data.server_received_at
-                  : attemptAt,
-              serverBusinessDate:
-                typeof data.business_date === 'string'
-                  ? data.business_date
-                  : record.businessDate,
-              lastError:
-                'Awaiting Owner Review: Offline order queued for explicit Owner confirmation.',
-              lastErrorKind: 'delayed_review',
+                  : attemptAt;
+              await transitionTransaction(record.localId, 'PENDING_OWNER_REVIEW', {
+                serverReviewStatus: 'PENDING_REVIEW',
+                serverReceivedAt: recvAt,
+                serverBusinessDate:
+                  typeof data.business_date === 'string'
+                    ? data.business_date
+                    : record.businessDate,
+                lastError:
+                  'Awaiting Owner Review: Offline order queued for explicit Owner confirmation.',
+                lastErrorKind: 'delayed_review',
+                requiresAuth: false,
+                retryMetadata: {
+                  ...record.retryMetadata,
+                  attemptCount: attemptNo,
+                  lastAttemptAt: attemptAt,
+                  nextRetryAt: null,
+                  lastTimeoutUncertain: false,
+                },
+              });
+              lastSuccessfulSyncAt = recvAt;
+              await recordLastSyncAt(recvAt);
+              pendingOwnerReviewCount += 1;
+              emitBroadcast({
+                type: 'SYNC_STATE_UPDATED',
+                orderId: record.localId,
+                state: 'PENDING_OWNER_REVIEW',
+                tabId: currentTabId,
+                timestamp: recvAt,
+              });
+              results.push({
+                localId: record.localId,
+                idempotencyKey: record.idempotencyKey,
+                outcome: 'PENDING_OWNER_REVIEW',
+                serverOrderId: record.idempotencyKey,
+              });
+              continue;
+            }
+
+            // Found on server with an unrecognized location: never fall through to catalog/submission
+            const unknownFoundMsg =
+              'Server confirmed an existing order with an unrecognized location/status; requires manual review.';
+            await transitionTransaction(record.localId, 'MANUAL_REVIEW', {
+              lastError: unknownFoundMsg,
+              lastErrorKind: 'unknown',
               requiresAuth: false,
               retryMetadata: {
                 ...record.retryMetadata,
                 attemptCount: attemptNo,
                 lastAttemptAt: attemptAt,
                 nextRetryAt: null,
-                lastTimeoutUncertain: false,
+                lastTimeoutUncertain: true,
               },
             });
-            lastSuccessfulSyncAt = attemptAt;
-            await recordLastSyncAt(attemptAt);
-            pendingOwnerReviewCount += 1;
+            manualReviewCount += 1;
             results.push({
               localId: record.localId,
               idempotencyKey: record.idempotencyKey,
-              outcome: 'PENDING_OWNER_REVIEW',
+              outcome: 'MANUAL_REVIEW',
+              error: unknownFoundMsg,
               serverOrderId: record.idempotencyKey,
             });
             continue;
           }
-        }
-      }
 
-      // Step B: Catalog pre-check if live catalog is loaded
-      let preparedOrder = offlineRecordToPosOrder(record);
-      if (catalogIsAuthoritative && catalogItems.length > 0) {
-        const analysis = analyzeCartCatalogReconciliation(preparedOrder, catalogItems);
-        if (analysis.unresolvedItems.length > 0) {
-          const msg = analysis.unresolvedItems.map((u) => u.reason).join(' ');
-          await transitionTransaction(record.localId, 'SERVER_REJECTED', {
-            lastError: msg,
-            lastErrorKind: 'validation',
-          });
-          await transitionTransaction(record.localId, 'MANUAL_REVIEW', {
-            lastError: msg,
-            lastErrorKind: 'validation',
-          });
-          manualReviewCount += 1;
-          results.push({
-            localId: record.localId,
-            idempotencyKey: record.idempotencyKey,
-            outcome: 'MANUAL_REVIEW',
-            error: msg,
-          });
-          continue;
+          // Lookup succeeded and confirmed no matching server order exists yet
+          lookupConfirmedNotFound = true;
         }
-        if (analysis.hasPriceChanges) {
-          const diffSummary = analysis.priceChanges
-            .map(
-              (c) =>
-                `"${c.productName}" (${formatPaise(c.previousUnitPricePaise)} → ${formatPaise(c.currentUnitPricePaise)})`
-            )
-            .join(', ');
-          const msg = `Price changed after payment for ${diffSummary}. Cannot silently alter paid order total.`;
-          await transitionTransaction(record.localId, 'SERVER_REJECTED', {
-            lastError: msg,
-            lastErrorKind: 'validation',
-          });
-          await transitionTransaction(record.localId, 'MANUAL_REVIEW', {
-            lastError: msg,
-            lastErrorKind: 'validation',
-          });
-          manualReviewCount += 1;
-          results.push({
-            localId: record.localId,
-            idempotencyKey: record.idempotencyKey,
-            outcome: 'MANUAL_REVIEW',
-            error: msg,
-          });
-          continue;
-        }
-        if (analysis.changed) {
-          const totals = recalculateOrderTotals(
-            analysis.reconciledItems,
-            preparedOrder.discount,
-            preparedOrder.taxConfig
-          );
-          preparedOrder = {
-            ...preparedOrder,
-            items: analysis.reconciledItems,
-            ...totals,
-          };
-        }
-      }
 
-      // Step C: Submit idempotent OFFLINE_SYNC request with original order ID & attributions
-      try {
+        // Step B: Catalog pre-check if live catalog is loaded (only reached when no server commit exists)
+        let preparedOrder = offlineRecordToPosOrder(record);
+        if (catalogIsAuthoritative && catalogItems.length > 0) {
+          const analysis = analyzeCartCatalogReconciliation(preparedOrder, catalogItems);
+          if (analysis.unresolvedItems.length > 0) {
+            const msg = analysis.unresolvedItems.map((u) => u.reason).join(' ');
+            const catalogRetryMeta = {
+              ...record.retryMetadata,
+              attemptCount: attemptNo,
+              lastAttemptAt: attemptAt,
+              nextRetryAt: null,
+              lastTimeoutUncertain: false,
+            };
+            await transitionTransaction(record.localId, 'SERVER_REJECTED', {
+              lastError: msg,
+              lastErrorKind: 'validation',
+              requiresAuth: false,
+              retryMetadata: catalogRetryMeta,
+            });
+            await transitionTransaction(record.localId, 'MANUAL_REVIEW', {
+              lastError: msg,
+              lastErrorKind: 'validation',
+              requiresAuth: false,
+              retryMetadata: catalogRetryMeta,
+            });
+            manualReviewCount += 1;
+            results.push({
+              localId: record.localId,
+              idempotencyKey: record.idempotencyKey,
+              outcome: 'MANUAL_REVIEW',
+              error: msg,
+            });
+            continue;
+          }
+          if (analysis.hasPriceChanges) {
+            const diffSummary = analysis.priceChanges
+              .map(
+                (c) =>
+                  `"${c.productName}" (${formatPaise(c.previousUnitPricePaise)} → ${formatPaise(c.currentUnitPricePaise)})`
+              )
+              .join(', ');
+            const msg = `Price changed after payment for ${diffSummary}. Cannot silently alter paid order total.`;
+            const catalogRetryMeta = {
+              ...record.retryMetadata,
+              attemptCount: attemptNo,
+              lastAttemptAt: attemptAt,
+              nextRetryAt: null,
+              lastTimeoutUncertain: false,
+            };
+            await transitionTransaction(record.localId, 'SERVER_REJECTED', {
+              lastError: msg,
+              lastErrorKind: 'validation',
+              requiresAuth: false,
+              retryMetadata: catalogRetryMeta,
+            });
+            await transitionTransaction(record.localId, 'MANUAL_REVIEW', {
+              lastError: msg,
+              lastErrorKind: 'validation',
+              requiresAuth: false,
+              retryMetadata: catalogRetryMeta,
+            });
+            manualReviewCount += 1;
+            results.push({
+              localId: record.localId,
+              idempotencyKey: record.idempotencyKey,
+              outcome: 'MANUAL_REVIEW',
+              error: msg,
+            });
+            continue;
+          }
+          if (analysis.changed) {
+            const totals = recalculateOrderTotals(
+              analysis.reconciledItems,
+              preparedOrder.discount,
+              preparedOrder.taxConfig
+            );
+            preparedOrder = {
+              ...preparedOrder,
+              items: analysis.reconciledItems,
+              ...totals,
+            };
+          }
+        }
+
+        // Step C: Submit idempotent OFFLINE_SYNC request with original order ID & attributions
         const splitPaymentsArg =
           record.paymentBreakdown.length > 1
             ? record.paymentBreakdown.map((p) => ({
@@ -632,12 +972,16 @@ export async function runOfflineSyncBatch(params: {
         );
 
         if (res.success) {
+          const isApprovedDelayed =
+            res.reviewStatus === 'APPROVED' ||
+            res.data?.review_status === 'APPROVED';
           const isDelayed =
-            Boolean(res.delayedReview) ||
-            res.data?.delayed_review === true ||
-            res.data?.status === 'PENDING_OWNER_REVIEW' ||
-            res.data?.review_status === 'PENDING_REVIEW' ||
-            res.data?.review_status === 'REJECTED';
+            !isApprovedDelayed &&
+            (Boolean(res.delayedReview) ||
+              res.data?.delayed_review === true ||
+              res.data?.status === 'PENDING_OWNER_REVIEW' ||
+              res.data?.review_status === 'PENDING_REVIEW' ||
+              res.data?.review_status === 'REJECTED');
 
           if (isDelayed) {
             if (
@@ -648,16 +992,26 @@ export async function runOfflineSyncBatch(params: {
                 res.rejectionReason ||
                 res.data?.rejection_reason ||
                 'Rejected by owner during delayed offline order review.';
+              const rejectedRetryMeta = {
+                ...record.retryMetadata,
+                attemptCount: attemptNo,
+                lastAttemptAt: attemptAt,
+                nextRetryAt: null,
+                lastTimeoutUncertain: false,
+              };
               await transitionTransaction(record.localId, 'SERVER_REJECTED', {
                 serverReviewStatus: 'REJECTED',
                 lastError: `Owner Rejected: ${reason}`,
                 lastErrorKind: 'rejected',
                 requiresAuth: false,
+                retryMetadata: rejectedRetryMeta,
               });
               await transitionTransaction(record.localId, 'MANUAL_REVIEW', {
                 serverReviewStatus: 'REJECTED',
                 lastError: `Owner Rejected: ${reason}`,
                 lastErrorKind: 'rejected',
+                requiresAuth: false,
+                retryMetadata: rejectedRetryMeta,
               });
               manualReviewCount += 1;
               results.push({
@@ -710,7 +1064,7 @@ export async function runOfflineSyncBatch(params: {
             continue;
           }
 
-          // Confirmed COMPLETED on server
+          // Confirmed COMPLETED on server (including already-approved delayed orders)
           const serverToken =
             res.data?.token_terminal && res.data?.token_seq
               ? `${res.data.token_terminal}-${String(res.data.token_seq).padStart(3, '0')}`
@@ -728,6 +1082,7 @@ export async function runOfflineSyncBatch(params: {
                 ? res.data.business_date
                 : record.businessDate,
             serverReceivedAt: syncedAt,
+            ...(isApprovedDelayed ? { serverReviewStatus: 'APPROVED' as const } : {}),
             lastError: null,
             lastErrorKind: null,
             requiresAuth: false,
@@ -741,6 +1096,7 @@ export async function runOfflineSyncBatch(params: {
           });
           await transitionTransaction(record.localId, 'COMPLETED', {
             serverOrderId: res.orderId || record.idempotencyKey,
+            ...(isApprovedDelayed ? { serverReviewStatus: 'APPROVED' as const } : {}),
           });
           lastSuccessfulSyncAt = syncedAt;
           await recordLastSyncAt(syncedAt);
@@ -761,134 +1117,27 @@ export async function runOfflineSyncBatch(params: {
           continue;
         }
 
-        // Handle structured server error
-        const errMsg = res.error || 'Failed to push offline order to database.';
-        const kind: OrderSyncErrorKind = classifySyncError(errMsg);
-        const uncertain = isUncertainTimeoutError(errMsg);
-
-        if (kind === 'auth_expired') {
-          authExpired = true;
-          await transitionTransaction(record.localId, 'RETRYABLE_FAILURE', {
-            lastError: errMsg,
-            lastErrorKind: 'auth_expired',
-            requiresAuth: true,
-            retryMetadata: {
-              ...record.retryMetadata,
-              attemptCount: attemptNo,
-              lastAttemptAt: attemptAt,
-              nextRetryAt: null,
-              lastTimeoutUncertain: uncertain,
-            },
-          });
-          retryableFailureCount += 1;
-          results.push({
-            localId: record.localId,
-            idempotencyKey: record.idempotencyKey,
-            outcome: 'AUTH_REQUIRED',
-            error: errMsg,
-          });
-          continue;
-        }
-
-        if (kind === 'network' || kind === 'unknown') {
-          const maxAttempts = record.retryMetadata.maxAttempts || MAX_AUTO_RETRY_ATTEMPTS;
-          if (attemptNo >= maxAttempts) {
-            await transitionTransaction(record.localId, 'MANUAL_REVIEW', {
-              lastError: `Max automatic retries (${maxAttempts}) reached: ${errMsg}`,
-              lastErrorKind: kind,
-              requiresAuth: false,
-              retryMetadata: {
-                ...record.retryMetadata,
-                attemptCount: attemptNo,
-                lastAttemptAt: attemptAt,
-                nextRetryAt: null,
-                lastTimeoutUncertain: uncertain,
-              },
-            });
-            manualReviewCount += 1;
-            results.push({
-              localId: record.localId,
-              idempotencyKey: record.idempotencyKey,
-              outcome: 'MANUAL_REVIEW',
-              error: errMsg,
-            });
-          } else {
-            const delayMs = computeBackoffDelayMs(attemptNo);
-            await transitionTransaction(record.localId, 'RETRYABLE_FAILURE', {
-              lastError: errMsg,
-              lastErrorKind: kind,
-              requiresAuth: false,
-              retryMetadata: {
-                ...record.retryMetadata,
-                attemptCount: attemptNo,
-                lastAttemptAt: attemptAt,
-                nextRetryAt: new Date(nowMs + delayMs).toISOString(),
-                lastTimeoutUncertain: uncertain,
-              },
-            });
-            retryableFailureCount += 1;
-            results.push({
-              localId: record.localId,
-              idempotencyKey: record.idempotencyKey,
-              outcome: 'RETRYABLE_FAILURE',
-              error: errMsg,
-            });
-          }
-          continue;
-        }
-
-        // Permanent validation / billing / business rejection -> SERVER_REJECTED -> MANUAL_REVIEW
-        await transitionTransaction(record.localId, 'SERVER_REJECTED', {
-          lastError: errMsg,
-          lastErrorKind: kind,
-          requiresAuth: false,
-          retryMetadata: {
-            ...record.retryMetadata,
-            attemptCount: attemptNo,
-            lastAttemptAt: attemptAt,
-            nextRetryAt: null,
-            lastTimeoutUncertain: false,
-          },
-        });
-        await transitionTransaction(record.localId, 'MANUAL_REVIEW', {
-          lastError: errMsg,
-          lastErrorKind: kind,
-        });
-        manualReviewCount += 1;
-        results.push({
-          localId: record.localId,
-          idempotencyKey: record.idempotencyKey,
-          outcome: 'MANUAL_REVIEW',
-          error: errMsg,
+        // Handle structured server error via unified retry/rejection policy
+        await handleRecordFailure({
+          record,
+          attemptNo,
+          attemptAt,
+          errMsg: res.error || 'Failed to push offline order to database.',
+          isThrown: false,
+          preservePriorUncertainty: false,
         });
       } catch (err: unknown) {
         const errMsg =
           err instanceof Error ? err.message : 'Unexpected sync transport error.';
-        const kind = classifySyncError(errMsg);
-        const uncertain = isUncertainTimeoutError(errMsg) || kind === 'network';
-        const delayMs = computeBackoffDelayMs(attemptNo);
-
-        await transitionTransaction(record.localId, 'RETRYABLE_FAILURE', {
-          lastError: errMsg,
-          lastErrorKind: kind === 'unknown' ? 'network' : kind,
-          requiresAuth: kind === 'auth_expired',
-          retryMetadata: {
-            ...record.retryMetadata,
-            attemptCount: attemptNo,
-            lastAttemptAt: attemptAt,
-            nextRetryAt: new Date(nowMs + delayMs).toISOString(),
-            lastTimeoutUncertain: uncertain,
-          },
-        });
-        if (kind === 'auth_expired') {
-          authExpired = true;
-        }
-        retryableFailureCount += 1;
-        results.push({
-          localId: record.localId,
-          idempotencyKey: record.idempotencyKey,
-          outcome: kind === 'auth_expired' ? 'AUTH_REQUIRED' : 'RETRYABLE_FAILURE',
-          error: errMsg,
+        await handleRecordFailure({
+          record,
+          attemptNo,
+          attemptAt,
+          errMsg,
+          isThrown: true,
+          preservePriorUncertainty:
+            Boolean(record.retryMetadata.lastTimeoutUncertain) &&
+            !lookupConfirmedNotFound,
         });
       }
     }

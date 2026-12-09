@@ -45,6 +45,7 @@ vi.mock('@/lib/supabase/orders', async () => {
     })),
     pushOrderToDatabase: (...args: any[]) => mockPushOrderToDatabase(...args),
     syncOfflineOrderToDatabase: (...args: unknown[]) => mockPushOrderToDatabase(...args),
+    lookupOrderSyncStatus: vi.fn(async () => ({ success: true, found: false })),
     fetchOrdersFromDatabaseWithStatus: (...args: any[]) => mockFetchOrdersFromDatabaseWithStatus(...args),
     fetchOrdersFromDatabase: async () => {
       const res = await mockFetchOrdersFromDatabaseWithStatus();

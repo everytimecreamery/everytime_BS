@@ -779,4 +779,668 @@ describe('Phase 3 — Offline-First POS Architecture Verification', () => {
       expect(asOrder.lifecycleState).toBe('PENDING_OWNER_REVIEW');
     });
   });
+
+  describe('5. Phase 3.2.2 — A1 Retry Cap & A5 Uncertain-Commit Protection', () => {
+    const STORE_ID = '00000000-0000-0000-0000-000000000001';
+    const ACTOR = {
+      storeId: STORE_ID,
+      authType: 'staff_pin' as const,
+      staffMemberId: '44444444-4444-4444-8444-444444444444',
+      role: 'staff' as const,
+    };
+
+    function createStoreHarness(
+      initialRecords: ReturnType<typeof buildOfflineTransactionRecord>[]
+    ) {
+      const store = new Map(initialRecords.map((r) => [r.localId, r]));
+      const transitions: Array<{ id: string; from: string; to: string }> = [];
+
+      const deps = {
+        loadTransactions: async () => Array.from(store.values()),
+        transitionTransaction: async (
+          id: string,
+          nextState: ReturnType<typeof buildOfflineTransactionRecord>['state'],
+          patch?: Partial<
+            Omit<
+              ReturnType<typeof buildOfflineTransactionRecord>,
+              'localId' | 'idempotencyKey' | 'schemaVersion' | 'state'
+            >
+          >
+        ) => {
+          const cur = store.get(id)!;
+          assertValidTransactionTransition(cur.state, nextState, id);
+          transitions.push({ id, from: cur.state, to: nextState });
+          const updated = {
+            ...cur,
+            ...patch,
+            localId: cur.localId,
+            idempotencyKey: cur.idempotencyKey,
+            state: nextState,
+          };
+          store.set(id, updated);
+          return updated;
+        },
+        recordLastSyncAt: async () => {},
+        broadcastUpdate: () => {},
+      };
+
+      return { store, transitions, deps };
+    }
+
+    it('A1.1: thrown network error below retry limit transitions to RETRYABLE_FAILURE with backoff and preserves uncertainty', async () => {
+      const orderId = '11111111-1111-4111-8111-000000000001';
+      const rec = buildOfflineTransactionRecord({
+        order: makeOrder({ id: orderId }),
+        state: 'PENDING_SYNC',
+        storeId: STORE_ID,
+        authType: 'staff_pin',
+        maxAttempts: 3,
+      });
+      const { store, deps } = createStoreHarness([rec]);
+      const nowMs = Date.parse('2026-12-09T10:00:00.000Z');
+      const submitMock = vi.fn().mockRejectedValueOnce(new TypeError('Failed to fetch'));
+
+      const batch = await runOfflineSyncBatch({
+        actor: ACTOR,
+        force: true,
+        nowMs,
+        deps: { ...deps, submitOfflineOrder: submitMock, lookupOrderStatus: vi.fn() },
+      });
+
+      expect(batch.retryableFailureCount).toBe(1);
+      expect(batch.manualReviewCount).toBe(0);
+      expect(batch.results[0].outcome).toBe('RETRYABLE_FAILURE');
+
+      const updated = store.get(orderId)!;
+      expect(updated.state).toBe('RETRYABLE_FAILURE');
+      expect(updated.retryMetadata.attemptCount).toBe(1);
+      expect(updated.retryMetadata.nextRetryAt).not.toBeNull();
+      expect(Date.parse(updated.retryMetadata.nextRetryAt!)).toBeGreaterThan(nowMs);
+      expect(updated.retryMetadata.lastTimeoutUncertain).toBe(true);
+      expect(updated.requiresAuth).toBe(false);
+      expect(updated.idempotencyKey).toBe(orderId);
+    });
+
+    it('A1.2: thrown network error at retry limit transitions to MANUAL_REVIEW with nextRetryAt=null and is not auto-retried', async () => {
+      const orderId = '11111111-1111-4111-8111-000000000002';
+      const rec = buildOfflineTransactionRecord({
+        order: makeOrder({ id: orderId }),
+        state: 'RETRYABLE_FAILURE',
+        storeId: STORE_ID,
+        authType: 'staff_pin',
+        maxAttempts: 3,
+      });
+      rec.retryMetadata.attemptCount = 2; // next attempt is #3 == maxAttempts
+      const { store, deps } = createStoreHarness([rec]);
+      const submitMock = vi.fn().mockRejectedValueOnce(new Error('Network socket hang up'));
+
+      const batch = await runOfflineSyncBatch({
+        actor: ACTOR,
+        force: true,
+        deps: { ...deps, submitOfflineOrder: submitMock, lookupOrderStatus: vi.fn() },
+      });
+
+      expect(batch.manualReviewCount).toBe(1);
+      expect(batch.retryableFailureCount).toBe(0);
+      expect(batch.results[0].outcome).toBe('MANUAL_REVIEW');
+
+      const updated = store.get(orderId)!;
+      expect(updated.state).toBe('MANUAL_REVIEW');
+      expect(updated.retryMetadata.attemptCount).toBe(3);
+      expect(updated.retryMetadata.nextRetryAt).toBeNull();
+      expect(updated.retryMetadata.lastTimeoutUncertain).toBe(true);
+      expect(updated.lastError).toMatch(/Max automatic retries \(3\) reached/i);
+      expect(updated.lastError).toMatch(/Network socket hang up/i);
+
+      // Subsequent automatic batch MUST NOT retry MANUAL_REVIEW records
+      const secondBatch = await runOfflineSyncBatch({
+        actor: ACTOR,
+        force: true,
+        deps: { ...deps, submitOfflineOrder: submitMock, lookupOrderStatus: vi.fn() },
+      });
+      expect(secondBatch.totalEligible).toBe(0);
+      expect(submitMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('A1.3: thrown timeout at retry limit transitions to MANUAL_REVIEW with nextRetryAt=null and preserves uncertainty', async () => {
+      const orderId = '11111111-1111-4111-8111-000000000003';
+      const rec = buildOfflineTransactionRecord({
+        order: makeOrder({ id: orderId }),
+        state: 'RETRYABLE_FAILURE',
+        storeId: STORE_ID,
+        authType: 'staff_pin',
+        maxAttempts: 2,
+      });
+      rec.retryMetadata.attemptCount = 1; // next attempt is #2 == maxAttempts
+      const { store, deps } = createStoreHarness([rec]);
+      const submitMock = vi.fn().mockRejectedValueOnce(new Error('ETIMEDOUT waiting for database'));
+
+      const batch = await runOfflineSyncBatch({
+        actor: ACTOR,
+        force: true,
+        deps: { ...deps, submitOfflineOrder: submitMock, lookupOrderStatus: vi.fn() },
+      });
+
+      expect(batch.manualReviewCount).toBe(1);
+      const updated = store.get(orderId)!;
+      expect(updated.state).toBe('MANUAL_REVIEW');
+      expect(updated.retryMetadata.attemptCount).toBe(2);
+      expect(updated.retryMetadata.nextRetryAt).toBeNull();
+      expect(updated.retryMetadata.lastTimeoutUncertain).toBe(true);
+      expect(updated.lastError).toMatch(/Max automatic retries \(2\) reached.*ETIMEDOUT/i);
+    });
+
+    it('A1.4: thrown authentication error sets requiresAuth=true, nextRetryAt=null, and halts remaining batch retries', async () => {
+      const id1 = '11111111-1111-4111-8111-000000000004';
+      const id2 = '11111111-1111-4111-8111-000000000005';
+      const rec1 = buildOfflineTransactionRecord({
+        order: makeOrder({ id: id1, createdAt: '2026-12-09T09:00:00.000Z' }),
+        state: 'PENDING_SYNC',
+        storeId: STORE_ID,
+        authType: 'staff_pin',
+      });
+      const rec2 = buildOfflineTransactionRecord({
+        order: makeOrder({ id: id2, createdAt: '2026-12-09T09:01:00.000Z' }),
+        state: 'PENDING_SYNC',
+        storeId: STORE_ID,
+        authType: 'staff_pin',
+      });
+      const { store, deps } = createStoreHarness([rec1, rec2]);
+      const submitMock = vi
+        .fn()
+        .mockRejectedValueOnce(new Error('Authentication required: session expired'));
+
+      const batch = await runOfflineSyncBatch({
+        actor: ACTOR,
+        force: true,
+        deps: { ...deps, submitOfflineOrder: submitMock, lookupOrderStatus: vi.fn() },
+      });
+
+      expect(batch.authExpired).toBe(true);
+      expect(batch.retryableFailureCount).toBe(1);
+      expect(batch.results).toHaveLength(1);
+      expect(batch.results[0].outcome).toBe('AUTH_REQUIRED');
+      expect(submitMock).toHaveBeenCalledTimes(1);
+
+      const updated1 = store.get(id1)!;
+      expect(updated1.state).toBe('RETRYABLE_FAILURE');
+      expect(updated1.requiresAuth).toBe(true);
+      expect(updated1.lastErrorKind).toBe('auth_expired');
+      expect(updated1.retryMetadata.nextRetryAt).toBeNull();
+      expect(store.get(id2)!.state).toBe('PENDING_SYNC');
+    });
+
+    it('A1.5: thrown validation and rejection errors transition through SERVER_REJECTED to MANUAL_REVIEW with nextRetryAt=null', async () => {
+      const valId = '11111111-1111-4111-8111-000000000006';
+      const rejId = '11111111-1111-4111-8111-000000000007';
+      const recVal = buildOfflineTransactionRecord({
+        order: makeOrder({ id: valId, createdAt: '2026-12-09T09:00:00.000Z' }),
+        state: 'PENDING_SYNC',
+        storeId: STORE_ID,
+        authType: 'staff_pin',
+      });
+      const recRej = buildOfflineTransactionRecord({
+        order: makeOrder({ id: rejId, createdAt: '2026-12-09T09:01:00.000Z' }),
+        state: 'PENDING_SYNC',
+        storeId: STORE_ID,
+        authType: 'staff_pin',
+      });
+      const { store, transitions, deps } = createStoreHarness([recVal, recRej]);
+      const submitMock = vi
+        .fn()
+        .mockRejectedValueOnce(new Error('Price mismatch: menu item price updated'))
+        .mockRejectedValueOnce(new Error('Owner Rejected: duplicate counter receipt'));
+
+      const batch = await runOfflineSyncBatch({
+        actor: ACTOR,
+        force: true,
+        deps: { ...deps, submitOfflineOrder: submitMock, lookupOrderStatus: vi.fn() },
+      });
+
+      expect(batch.manualReviewCount).toBe(2);
+      expect(batch.retryableFailureCount).toBe(0);
+
+      expect(store.get(valId)!.state).toBe('MANUAL_REVIEW');
+      expect(store.get(valId)!.lastErrorKind).toBe('validation');
+      expect(store.get(valId)!.retryMetadata.nextRetryAt).toBeNull();
+      expect(store.get(valId)!.retryMetadata.lastTimeoutUncertain).toBe(false);
+      expect(
+        transitions.filter((t) => t.id === valId).map((t) => t.to)
+      ).toEqual(['SYNCING', 'SERVER_REJECTED', 'MANUAL_REVIEW']);
+
+      expect(store.get(rejId)!.state).toBe('MANUAL_REVIEW');
+      expect(store.get(rejId)!.lastErrorKind).toBe('rejected');
+      expect(store.get(rejId)!.serverReviewStatus).toBe('REJECTED');
+      expect(store.get(rejId)!.retryMetadata.nextRetryAt).toBeNull();
+      expect(
+        transitions.filter((t) => t.id === rejId).map((t) => t.to)
+      ).toEqual(['SYNCING', 'SERVER_REJECTED', 'MANUAL_REVIEW']);
+
+      // Neither MANUAL_REVIEW record is auto-retried on next batch
+      const nextBatch = await runOfflineSyncBatch({
+        actor: ACTOR,
+        force: true,
+        deps: { ...deps, submitOfflineOrder: submitMock, lookupOrderStatus: vi.fn() },
+      });
+      expect(nextBatch.totalEligible).toBe(0);
+    });
+
+    it('A5.6: when lookupOrderStatus() throws, record is NOT stuck in SYNCING, preserves uncertainty, skips catalog/submission, and respects maxAttempts', async () => {
+      const orderId = '11111111-1111-4111-8111-000000000008';
+      const rec = buildOfflineTransactionRecord({
+        order: makeOrder({ id: orderId }),
+        state: 'RETRYABLE_FAILURE',
+        storeId: STORE_ID,
+        authType: 'staff_pin',
+        maxAttempts: 2,
+      });
+      rec.retryMetadata.lastTimeoutUncertain = true;
+      const { store, deps } = createStoreHarness([rec]);
+
+      // Authoritative catalog with a CHANGED price — must NOT cause rejection when lookup fails
+      const changedPriceCatalog: MenuItem[] = [
+        {
+          id: '22222222-2222-4222-8222-222222222222',
+          name: 'Belgian Dark Scoop',
+          categoryId: 'gelato',
+          basePricePaise: 19900, // Changed from 15000 -> 19900
+          interactionType: 'direct',
+          variants: [],
+        },
+      ];
+
+      const lookupMock = vi
+        .fn()
+        .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+        .mockRejectedValueOnce(new Error('HTTP 503 Service Unavailable'));
+      const submitMock = vi.fn();
+
+      // Attempt 1 (below cap): RETRYABLE_FAILURE, NOT stuck in SYNCING, uncertainty preserved
+      const batch1 = await runOfflineSyncBatch({
+        actor: ACTOR,
+        catalogItems: changedPriceCatalog,
+        catalogIsAuthoritative: true,
+        force: true,
+        deps: { ...deps, submitOfflineOrder: submitMock, lookupOrderStatus: lookupMock },
+      });
+
+      expect(batch1.retryableFailureCount).toBe(1);
+      expect(submitMock).not.toHaveBeenCalled();
+      expect(store.get(orderId)!.state).toBe('RETRYABLE_FAILURE');
+      expect(store.get(orderId)!.retryMetadata.attemptCount).toBe(1);
+      expect(store.get(orderId)!.retryMetadata.lastTimeoutUncertain).toBe(true);
+
+      // Attempt 2 (at maxAttempts=2): transitions to MANUAL_REVIEW, uncertainty still preserved
+      const batch2 = await runOfflineSyncBatch({
+        actor: ACTOR,
+        catalogItems: changedPriceCatalog,
+        catalogIsAuthoritative: true,
+        force: true,
+        deps: { ...deps, submitOfflineOrder: submitMock, lookupOrderStatus: lookupMock },
+      });
+
+      expect(batch2.manualReviewCount).toBe(1);
+      expect(submitMock).not.toHaveBeenCalled();
+      expect(store.get(orderId)!.state).toBe('MANUAL_REVIEW');
+      expect(store.get(orderId)!.retryMetadata.attemptCount).toBe(2);
+      expect(store.get(orderId)!.retryMetadata.nextRetryAt).toBeNull();
+      expect(store.get(orderId)!.retryMetadata.lastTimeoutUncertain).toBe(true);
+      expect(store.get(orderId)!.lastError).toMatch(/Max automatic retries \(2\) reached/i);
+    });
+
+    it('A5.7 & A5.8: when lookupOrderStatus() returns success: false, does NOT invoke catalog pre-check or submission, preserves uncertainty, and classifies auth/retry cap', async () => {
+      const orderId = '11111111-1111-4111-8111-000000000009';
+      const rec = buildOfflineTransactionRecord({
+        order: makeOrder({ id: orderId }),
+        state: 'RETRYABLE_FAILURE',
+        storeId: STORE_ID,
+        authType: 'staff_pin',
+        maxAttempts: 2,
+      });
+      rec.retryMetadata.lastTimeoutUncertain = true;
+      const { store, deps } = createStoreHarness([rec]);
+
+      // Price-changed catalog that WOULD trigger validation rejection if lookup fell through
+      const changedPriceCatalog: MenuItem[] = [
+        {
+          id: '22222222-2222-4222-8222-222222222222',
+          name: 'Belgian Dark Scoop',
+          categoryId: 'gelato',
+          basePricePaise: 25000, // Changed from 15000
+          interactionType: 'direct',
+          variants: [],
+        },
+      ];
+
+      const submitMock = vi.fn();
+      const lookupMock = vi
+        .fn()
+        // 1st call: auth_expired failure
+        .mockResolvedValueOnce({
+          success: false,
+          found: false,
+          error: 'Authentication required. Session expired.',
+        })
+        // 2nd call: network failure at retry cap (attempt 2 == maxAttempts)
+        .mockResolvedValueOnce({
+          success: false,
+          found: false,
+          error: 'HTTP 502 Bad Gateway',
+        });
+
+      const batch1 = await runOfflineSyncBatch({
+        actor: ACTOR,
+        catalogItems: changedPriceCatalog,
+        catalogIsAuthoritative: true,
+        force: true,
+        deps: { ...deps, submitOfflineOrder: submitMock, lookupOrderStatus: lookupMock },
+      });
+
+      expect(batch1.authExpired).toBe(true);
+      expect(batch1.results[0].outcome).toBe('AUTH_REQUIRED');
+      expect(submitMock).not.toHaveBeenCalled();
+      expect(store.get(orderId)!.state).toBe('RETRYABLE_FAILURE');
+      expect(store.get(orderId)!.requiresAuth).toBe(true);
+      expect(store.get(orderId)!.retryMetadata.nextRetryAt).toBeNull();
+      expect(store.get(orderId)!.retryMetadata.lastTimeoutUncertain).toBe(true);
+
+      const batch2 = await runOfflineSyncBatch({
+        actor: ACTOR,
+        catalogItems: changedPriceCatalog,
+        catalogIsAuthoritative: true,
+        force: true,
+        deps: { ...deps, submitOfflineOrder: submitMock, lookupOrderStatus: lookupMock },
+      });
+
+      expect(batch2.manualReviewCount).toBe(1);
+      expect(submitMock).not.toHaveBeenCalled();
+      expect(store.get(orderId)!.state).toBe('MANUAL_REVIEW');
+      expect(store.get(orderId)!.retryMetadata.nextRetryAt).toBeNull();
+      expect(store.get(orderId)!.retryMetadata.lastTimeoutUncertain).toBe(true);
+      // Confirm it was NOT rejected due to catalog price change
+      expect(store.get(orderId)!.lastError).not.toMatch(/Price changed/i);
+    });
+
+    it('A5.9 & A5.10: Failed to fetch, fetch failed, and HTTP 502/503/504 preserve uncertainty without misclassifying validation errors', async () => {
+      // Direct helper classification checks
+      expect(isUncertainTimeoutError('Failed to fetch')).toBe(true);
+      expect(isUncertainTimeoutError('fetch failed')).toBe(true);
+      expect(isUncertainTimeoutError('NetworkError when attempting to fetch resource')).toBe(true);
+      expect(isUncertainTimeoutError('HTTP 502')).toBe(true);
+      expect(isUncertainTimeoutError('HTTP 503')).toBe(true);
+      expect(isUncertainTimeoutError('HTTP 504')).toBe(true);
+      expect(isUncertainTimeoutError('502 Bad Gateway')).toBe(true);
+      expect(isUncertainTimeoutError('503 Service Unavailable')).toBe(true);
+      expect(isUncertainTimeoutError('504 Gateway Timeout')).toBe(true);
+
+      // Validation / auth / rejection errors MUST NOT be marked uncertain
+      expect(isUncertainTimeoutError('Invalid payment total')).toBe(false);
+      expect(isUncertainTimeoutError('Price mismatch for item 502')).toBe(false);
+      expect(isUncertainTimeoutError('Validation error: lost item reference')).toBe(false);
+      expect(isUncertainTimeoutError('Order #502 is invalid')).toBe(false);
+      expect(isUncertainTimeoutError('Authentication required')).toBe(false);
+
+      const transportMessages = [
+        'Failed to fetch',
+        'fetch failed',
+        'HTTP 502',
+        'HTTP 503',
+        'HTTP 504',
+      ];
+
+      for (let i = 0; i < transportMessages.length; i++) {
+        const orderId = `11111111-1111-4111-8111-00000000010${i}`;
+        const rec = buildOfflineTransactionRecord({
+          order: makeOrder({ id: orderId }),
+          state: 'PENDING_SYNC',
+          storeId: STORE_ID,
+          authType: 'staff_pin',
+        });
+        const { store, deps } = createStoreHarness([rec]);
+        const submitMock = vi.fn().mockResolvedValueOnce({
+          success: false,
+          error: transportMessages[i],
+        });
+
+        const batch = await runOfflineSyncBatch({
+          actor: ACTOR,
+          force: true,
+          deps: { ...deps, submitOfflineOrder: submitMock, lookupOrderStatus: vi.fn() },
+        });
+
+        expect(batch.retryableFailureCount).toBe(1);
+        const updated = store.get(orderId)!;
+        expect(updated.state).toBe('RETRYABLE_FAILURE');
+        expect(updated.lastErrorKind).toBe('network');
+        expect(updated.retryMetadata.lastTimeoutUncertain).toBe(true);
+      }
+    });
+
+    it('A5.12: existing approved delayed offline order transitions to COMPLETED and is NEVER moved back to PENDING_OWNER_REVIEW', async () => {
+      const orderId = '11111111-1111-4111-8111-000000000012';
+      const rec = buildOfflineTransactionRecord({
+        order: makeOrder({ id: orderId }),
+        state: 'RETRYABLE_FAILURE',
+        storeId: STORE_ID,
+        authType: 'staff_pin',
+      });
+      rec.retryMetadata.lastTimeoutUncertain = true;
+      const { store, transitions, deps } = createStoreHarness([rec]);
+
+      const submitMock = vi.fn();
+      const lookupMock = vi.fn().mockResolvedValueOnce({
+        success: true,
+        found: true,
+        location: 'delayed_offline_orders',
+        // Even if a legacy status field reports PENDING_OWNER_REVIEW, reviewStatus=APPROVED is authoritative
+        status: 'PENDING_OWNER_REVIEW',
+        reviewStatus: 'APPROVED',
+        data: {
+          order_id: orderId,
+          token_terminal: 'T1',
+          token_seq: 88,
+          business_date: '2026-12-09',
+          review_status: 'APPROVED',
+          reviewed_at: '2026-12-09T10:15:00.000Z',
+          server_received_at: '2026-12-09T10:05:00.000Z',
+        },
+      });
+
+      // Even if catalog prices changed in the meantime, approved server order must NOT be rejected
+      const changedCatalog: MenuItem[] = [
+        {
+          id: '22222222-2222-4222-8222-222222222222',
+          name: 'Belgian Dark Scoop',
+          categoryId: 'gelato',
+          basePricePaise: 29900,
+          interactionType: 'direct',
+          variants: [],
+        },
+      ];
+
+      const batch = await runOfflineSyncBatch({
+        actor: ACTOR,
+        catalogItems: changedCatalog,
+        catalogIsAuthoritative: true,
+        force: true,
+        deps: { ...deps, submitOfflineOrder: submitMock, lookupOrderStatus: lookupMock },
+      });
+
+      expect(lookupMock).toHaveBeenCalledWith(orderId);
+      expect(submitMock).not.toHaveBeenCalled();
+      expect(batch.syncedCount).toBe(1);
+      expect(batch.pendingOwnerReviewCount).toBe(0);
+      expect(batch.results[0].outcome).toBe('COMPLETED');
+
+      const updated = store.get(orderId)!;
+      expect(updated.state).toBe('COMPLETED');
+      expect(updated.serverReviewStatus).toBe('APPROVED');
+      expect(updated.serverToken).toBe('T1-088');
+      expect(updated.retryMetadata.lastTimeoutUncertain).toBe(false);
+      expect(updated.retryMetadata.nextRetryAt).toBeNull();
+      expect(transitions.map((t) => t.to)).toEqual([
+        'SYNCING',
+        'SERVER_CONFIRMED',
+        'COMPLETED',
+      ]);
+      expect(transitions.map((t) => t.to)).not.toContain('PENDING_OWNER_REVIEW');
+    });
+
+    it('A5.12b: handles existing pending and rejected delayed offline orders during pre-flight lookup without submitting duplicates', async () => {
+      const pendingId = '11111111-1111-4111-8111-000000000121';
+      const rejectedId = '11111111-1111-4111-8111-000000000122';
+
+      const recPending = buildOfflineTransactionRecord({
+        order: makeOrder({ id: pendingId, createdAt: '2026-12-09T09:00:00.000Z' }),
+        state: 'RETRYABLE_FAILURE',
+        storeId: STORE_ID,
+        authType: 'staff_pin',
+        lastTimeoutUncertain: true,
+      });
+      const recRejected = buildOfflineTransactionRecord({
+        order: makeOrder({ id: rejectedId, createdAt: '2026-12-09T09:01:00.000Z' }),
+        state: 'RETRYABLE_FAILURE',
+        storeId: STORE_ID,
+        authType: 'staff_pin',
+        lastTimeoutUncertain: true,
+      });
+
+      expect(recPending.retryMetadata.lastTimeoutUncertain).toBe(true);
+      expect(recRejected.retryMetadata.lastTimeoutUncertain).toBe(true);
+
+      const { store, transitions, deps } = createStoreHarness([recPending, recRejected]);
+      const submitMock = vi.fn();
+      const lookupMock = vi
+        .fn()
+        .mockResolvedValueOnce({
+          success: true,
+          found: true,
+          location: 'delayed_offline_orders',
+          status: 'PENDING_OWNER_REVIEW',
+          reviewStatus: 'PENDING_REVIEW',
+          data: {
+            order_id: pendingId,
+            business_date: '2026-12-09',
+            server_received_at: '2026-12-09T09:05:00.000Z',
+          },
+        })
+        .mockResolvedValueOnce({
+          success: true,
+          found: true,
+          location: 'delayed_offline_orders',
+          status: 'REJECTED',
+          reviewStatus: 'REJECTED',
+          rejectionReason: 'Cash count mismatch',
+          data: {
+            order_id: rejectedId,
+            rejection_reason: 'Cash count mismatch',
+          },
+        });
+
+      const batch = await runOfflineSyncBatch({
+        actor: ACTOR,
+        force: true,
+        deps: { ...deps, submitOfflineOrder: submitMock, lookupOrderStatus: lookupMock },
+      });
+
+      expect(submitMock).not.toHaveBeenCalled();
+      expect(batch.pendingOwnerReviewCount).toBe(1);
+      expect(batch.manualReviewCount).toBe(1);
+
+      expect(store.get(pendingId)!.state).toBe('PENDING_OWNER_REVIEW');
+      expect(store.get(pendingId)!.serverReviewStatus).toBe('PENDING_REVIEW');
+      expect(store.get(pendingId)!.retryMetadata.lastTimeoutUncertain).toBe(false);
+
+      expect(store.get(rejectedId)!.state).toBe('MANUAL_REVIEW');
+      expect(store.get(rejectedId)!.serverReviewStatus).toBe('REJECTED');
+      expect(store.get(rejectedId)!.lastError).toMatch(/Cash count mismatch/i);
+      expect(store.get(rejectedId)!.retryMetadata.lastTimeoutUncertain).toBe(false);
+      expect(
+        transitions.filter((t) => t.id === rejectedId).map((t) => t.to)
+      ).toEqual(['SYNCING', 'SERVER_REJECTED', 'MANUAL_REVIEW']);
+    });
+
+    it('A5.13: preserves the exact original client-generated UUID across lookup failures, thrown retries, and eventual submission', async () => {
+      const stableUuid = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+      const rec = buildOfflineTransactionRecord({
+        order: makeOrder({ id: stableUuid }),
+        state: 'PENDING_SYNC',
+        storeId: STORE_ID,
+        authType: 'staff_pin',
+        maxAttempts: 5,
+      });
+      const { store, deps } = createStoreHarness([rec]);
+
+      const lookupMock = vi
+        .fn()
+        // Retry 2: lookup fails with 503
+        .mockResolvedValueOnce({
+          success: false,
+          found: false,
+          error: 'HTTP 503',
+        })
+        // Retry 3: lookup confirms order is NOT on server yet
+        .mockResolvedValueOnce({
+          success: true,
+          found: false,
+        });
+
+      const submitMock = vi
+        .fn()
+        // Attempt 1: throws Failed to fetch -> marks lastTimeoutUncertain=true
+        .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+        // Attempt 3 (after lookup found: false): succeeds into delayed owner review
+        .mockResolvedValueOnce({
+          success: true,
+          orderId: stableUuid,
+          delayedReview: true,
+          reviewStatus: 'PENDING_REVIEW',
+          data: {
+            order_id: stableUuid,
+            status: 'PENDING_OWNER_REVIEW',
+            review_status: 'PENDING_REVIEW',
+            business_date: '2026-12-09',
+            server_received_at: '2026-12-09T10:20:00.000Z',
+          },
+        });
+
+      // Attempt 1: submission throws -> RETRYABLE_FAILURE with lastTimeoutUncertain=true
+      await runOfflineSyncBatch({
+        actor: ACTOR,
+        force: true,
+        deps: { ...deps, submitOfflineOrder: submitMock, lookupOrderStatus: lookupMock },
+      });
+      expect(store.get(stableUuid)!.localId).toBe(stableUuid);
+      expect(store.get(stableUuid)!.idempotencyKey).toBe(stableUuid);
+      expect(store.get(stableUuid)!.retryMetadata.lastTimeoutUncertain).toBe(true);
+
+      // Attempt 2: lookup returns 503 -> does NOT submit, preserves UUID & uncertainty
+      await runOfflineSyncBatch({
+        actor: ACTOR,
+        force: true,
+        deps: { ...deps, submitOfflineOrder: submitMock, lookupOrderStatus: lookupMock },
+      });
+      expect(lookupMock).toHaveBeenNthCalledWith(1, stableUuid);
+      expect(submitMock).toHaveBeenCalledTimes(1);
+      expect(store.get(stableUuid)!.idempotencyKey).toBe(stableUuid);
+      expect(store.get(stableUuid)!.retryMetadata.lastTimeoutUncertain).toBe(true);
+
+      // Attempt 3: lookup returns found=false -> submits with exact same UUID -> PENDING_OWNER_REVIEW
+      const batch3 = await runOfflineSyncBatch({
+        actor: ACTOR,
+        force: true,
+        deps: { ...deps, submitOfflineOrder: submitMock, lookupOrderStatus: lookupMock },
+      });
+      expect(lookupMock).toHaveBeenNthCalledWith(2, stableUuid);
+      expect(submitMock).toHaveBeenCalledTimes(2);
+      expect(submitMock.mock.calls[0][0].id).toBe(stableUuid);
+      expect(submitMock.mock.calls[1][0].id).toBe(stableUuid);
+      expect(batch3.pendingOwnerReviewCount).toBe(1);
+      expect(batch3.results[0].idempotencyKey).toBe(stableUuid);
+      expect(store.get(stableUuid)!.state).toBe('PENDING_OWNER_REVIEW');
+      expect(store.get(stableUuid)!.localId).toBe(stableUuid);
+      expect(store.get(stableUuid)!.idempotencyKey).toBe(stableUuid);
+      expect(store.get(stableUuid)!.retryMetadata.lastTimeoutUncertain).toBe(false);
+    });
+  });
 });

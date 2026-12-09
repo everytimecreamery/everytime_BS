@@ -639,6 +639,7 @@ export async function lookupOrderSyncStatusAction(
 
     if (delayedRow) {
       const isRejected = delayedRow.review_status === 'REJECTED';
+      const isApproved = delayedRow.review_status === 'APPROVED';
       return {
         success: true,
         data: {
@@ -656,9 +657,13 @@ export async function lookupOrderSyncStatusAction(
           server_received_date: delayedRow.server_received_date,
           claimed_business_date: delayedRow.claimed_business_date,
           claimed_business_date_valid: delayedRow.claimed_business_date_valid,
-          status: isRejected ? 'REJECTED' : 'PENDING_OWNER_REVIEW',
+          status: isApproved
+            ? 'COMPLETED'
+            : isRejected
+              ? 'REJECTED'
+              : 'PENDING_OWNER_REVIEW',
           review_status: delayedRow.review_status,
-          delayed_review: true,
+          delayed_review: !isApproved,
           rejection_reason: delayedRow.rejection_reason,
           reviewed_at: delayedRow.reviewed_at,
           server_received_at: delayedRow.server_received_at,
