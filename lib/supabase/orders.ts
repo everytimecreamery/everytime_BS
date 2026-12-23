@@ -19,6 +19,7 @@ import {
   correctPaymentMethodAction,
   updateOrderAction,
   type ActionErrorCode,
+  type StaffOrdersQueryOptions,
   type LiveCheckoutSubmissionMode,
   type ManualReviewRecoveryContextInput,
   type SplitPaymentTenderInput,
@@ -543,22 +544,33 @@ export async function lookupOrderSyncStatus(
 }
 
 /**
- * Fetches all completed orders directly from Supabase along with status metadata.
+ * Fetches completed orders from Supabase with optional server-side filtering.
+ * Filtering is applied by the authenticated server action (store-scoped).
  */
-export async function fetchOrdersFromDatabaseWithStatus(): Promise<{
+export async function fetchOrdersFromDatabaseWithStatus(
+  options?: StaffOrdersQueryOptions
+): Promise<{
   orders: PosOrder[];
   error?: string;
   authExpired?: boolean;
+  hasMore?: boolean;
+  nextOffset?: number | null;
+  searchTruncated?: boolean;
 }> {
   try {
     let data: any[] | null = null;
     let queryError: { message: string } | null = null;
+    let meta: { has_more: boolean; next_offset: number | null; search_truncated: boolean } | null =
+      null;
 
     if (typeof getStaffOrdersAction === 'function') {
       try {
-        const actionRes = await getStaffOrdersAction();
+        const actionRes = options
+          ? await getStaffOrdersAction(options)
+          : await getStaffOrdersAction();
         if (actionRes?.success && Array.isArray(actionRes.data)) {
           data = actionRes.data;
+          meta = actionRes.meta ?? null;
         } else if (actionRes && !actionRes.success && actionRes.error) {
           queryError = { message: actionRes.error };
         }
@@ -568,7 +580,7 @@ export async function fetchOrdersFromDatabaseWithStatus(): Promise<{
     }
 
     if (!data && !queryError) {
-      const res = await supabase
+      let fallbackQuery = supabase
         .from('orders')
         .select(
           `
@@ -577,9 +589,27 @@ export async function fetchOrdersFromDatabaseWithStatus(): Promise<{
         payments (*)
       `
         )
-        .eq('status', 'COMPLETED')
-        .order('client_completed_at', { ascending: false });
-      data = res.data;
+        .eq('status', 'COMPLETED');
+      if (options?.startDate) {
+        fallbackQuery = fallbackQuery.gte('business_date', options.startDate);
+      }
+      if (options?.endDate) {
+        fallbackQuery = fallbackQuery.lte('business_date', options.endDate);
+      }
+      const orderedFallback = fallbackQuery
+        .order('client_completed_at', { ascending: false })
+        .order('id', { ascending: false });
+      const limit = typeof options?.limit === 'number' ? options.limit : 200;
+      const offset = typeof options?.offset === 'number' ? options.offset : 0;
+      const res = await orderedFallback.range(offset, offset + limit);
+      const rows = res.data || [];
+      const hasMore = rows.length > limit;
+      data = hasMore ? rows.slice(0, limit) : rows;
+      meta = {
+        has_more: hasMore,
+        next_offset: hasMore ? offset + limit : null,
+        search_truncated: false,
+      };
       queryError = res.error;
     }
 
@@ -594,7 +624,12 @@ export async function fetchOrdersFromDatabaseWithStatus(): Promise<{
     }
 
     if (!data) {
-      return { orders: [] };
+      return {
+        orders: [],
+        hasMore: false,
+        nextOffset: null,
+        searchTruncated: false,
+      };
     }
 
     const orders: PosOrder[] = data.map((rec: any) => {
@@ -686,7 +721,12 @@ export async function fetchOrdersFromDatabaseWithStatus(): Promise<{
       };
     });
 
-    return { orders };
+    return {
+      orders,
+      hasMore: Boolean(meta?.has_more),
+      nextOffset: meta?.next_offset ?? null,
+      searchTruncated: Boolean(meta?.search_truncated),
+    };
   } catch (err: any) {
     console.warn('[fetchOrdersFromDatabase] Exception:', err);
     return {

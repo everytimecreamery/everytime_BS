@@ -24,6 +24,13 @@ import {
   type StaleAuthClearActor,
 } from '@/lib/offline/stateMachine';
 import { mergeManualReviewAuditEntries } from '@/lib/offline/indexedDb';
+import {
+  buildOfflineTransactionRecord,
+  isIndexedDBAvailable,
+  saveOfflineTransactionRecord,
+  transitionOfflineTransactionRecord,
+} from '@/lib/offline/indexedDb';
+import { type TransactionLifecycleState } from '@/lib/offline/stateMachine';
 
 export type { OriginalPaymentInfo };
 
@@ -34,6 +41,7 @@ export type DateFilterOption =
   | 'today'
   | 'yesterday'
   | 'week'
+  | 'last30'
   | 'month'
   | 'custom';
 
@@ -57,28 +65,44 @@ export interface OrderHistoryFilter {
 let memoryHistoryStore: PosOrder[] = [];
 
 /**
+ * Cached raw localStorage payload + parsed array so repeated loadOrderHistory()
+ * calls within one refresh/render cycle do not re-parse the same JSON.
+ */
+let cachedHistoryRaw: string | null = null;
+let cachedHistoryParsed: PosOrder[] = memoryHistoryStore;
+
+/**
  * Loads the permanent order history from browser localStorage (or in-memory fallback).
+ * Reuses a cached parsed snapshot when the underlying localStorage payload is unchanged,
+ * returning a defensive shallow copy so callers cannot mutate the shared cached array.
  */
 export function loadOrderHistory(): PosOrder[] {
   if (typeof window === 'undefined') {
-    return memoryHistoryStore;
+    return memoryHistoryStore.slice();
   }
 
   try {
     const raw = window.localStorage.getItem(ORDER_HISTORY_STORAGE_KEY);
+    if (raw !== null && raw === cachedHistoryRaw) {
+      return cachedHistoryParsed.slice();
+    }
     if (!raw) {
-      return memoryHistoryStore;
+      cachedHistoryRaw = null;
+      cachedHistoryParsed = memoryHistoryStore;
+      return memoryHistoryStore.slice();
     }
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed)) {
+      cachedHistoryRaw = raw;
       memoryHistoryStore = parsed;
-      return parsed;
+      cachedHistoryParsed = parsed;
+      return parsed.slice();
     }
   } catch (err) {
     console.warn('Failed to parse order history from localStorage:', err);
   }
 
-  return memoryHistoryStore;
+  return memoryHistoryStore.slice();
 }
 
 /**
@@ -90,18 +114,27 @@ export function saveOrderHistoryWithStatus(orders: PosOrder[]): {
   error?: string;
   quotaExceeded?: boolean;
 } {
+  const snapshot = orders.slice();
   const previous = memoryHistoryStore;
-  memoryHistoryStore = orders;
+  const previousRaw = cachedHistoryRaw;
+  const previousParsed = cachedHistoryParsed;
+  memoryHistoryStore = snapshot;
 
   if (typeof window === 'undefined') {
+    cachedHistoryParsed = snapshot;
     return { ok: true };
   }
 
   try {
-    window.localStorage.setItem(ORDER_HISTORY_STORAGE_KEY, JSON.stringify(orders));
+    const serialized = JSON.stringify(snapshot);
+    window.localStorage.setItem(ORDER_HISTORY_STORAGE_KEY, serialized);
+    cachedHistoryRaw = serialized;
+    cachedHistoryParsed = snapshot;
     return { ok: true };
   } catch (err) {
     memoryHistoryStore = previous;
+    cachedHistoryRaw = previousRaw;
+    cachedHistoryParsed = previousParsed;
     const name =
       err && typeof err === 'object' && 'name' in err
         ? String((err as { name: unknown }).name)
@@ -223,6 +256,26 @@ export function isActionableUnsyncedOrder(order: PosOrder): boolean {
     status === 'PENDING_SYNC' ||
     status === 'SYNC_FAILED' ||
     status === 'LOCAL_ONLY'
+  );
+}
+
+/**
+ * Returns true if any completed UUID-bearing order in `history` is still
+ * actionable/unsynced and has not been verified present in IndexedDB.
+ * When `verifiedIdbIds` is null (IndexedDB unavailable or unreadable), every
+ * actionable completed UUID order is treated fail-closed as unrecovered.
+ */
+export function hasUnrecoveredLocalStorageOrders(
+  history: readonly PosOrder[],
+  verifiedIdbIds: ReadonlySet<string> | null
+): boolean {
+  return history.some(
+    (h) =>
+      Boolean(h) &&
+      !isLegacyLocalOnlyOrder(h) &&
+      h.status === 'COMPLETED' &&
+      isActionableUnsyncedOrder(h) &&
+      (verifiedIdbIds === null || !verifiedIdbIds.has(h.id))
   );
 }
 
@@ -656,6 +709,165 @@ export function shouldSyncIndexedDbOrderToHistoryMirror(
 }
 
 /**
+ * Batched, single-write mirroring of durable IndexedDB records into the localStorage
+ * order-history mirror.
+ */
+export interface SyncIndexedDbRecordsToHistoryMirrorResult {
+  ok: boolean;
+  error?: string;
+  quotaExceeded?: boolean;
+  written: boolean;
+  mergedCount: number;
+  skippedCount: number;
+  records: PosOrder[];
+}
+
+const PROTECTED_MIRROR_LIFECYCLE_STATES = new Set<string>([
+  'MANUAL_REVIEW',
+  'PENDING_OWNER_REVIEW',
+  'SERVER_REJECTED',
+  'SERVER_CONFIRMED',
+  'COMPLETED',
+]);
+
+/**
+ * True when the record carries an Owner rejection decision for a delayed offline
+ * order. The durable record keeps `state = 'MANUAL_REVIEW'` for a rejection, so
+ * the decision must be read from the review fields, never inferred from the
+ * lifecycle label alone.
+ */
+function isRejectedMirrorOrder(order: PosOrder): boolean {
+  return (
+    order.syncStatus === 'REJECTED' ||
+    order.delayedReviewStatus === 'REJECTED' ||
+    order.lifecycleState === 'SERVER_REJECTED'
+  );
+}
+
+function isFinalizedMirrorOrder(order: PosOrder): boolean {
+  return order.lifecycleState === 'COMPLETED' || order.lifecycleState === 'SERVER_CONFIRMED';
+}
+
+/**
+ * Lifecycle precedence used to stop a stale snapshot from overwriting a newer
+ * one. `MANUAL_REVIEW` on its own is an attention/outbox state (for example a
+ * required cashier switch) and ranks below an order awaiting Owner review. An
+ * Owner rejection is final for review purposes, so it ranks above
+ * `PENDING_OWNER_REVIEW`; that is why rejection is detected from the review
+ * fields rather than from the `MANUAL_REVIEW` label.
+ */
+function mirrorLifecycleRank(order: PosOrder): number {
+  if (order.lifecycleState === 'COMPLETED') return 6;
+  if (order.lifecycleState === 'SERVER_CONFIRMED') return 5;
+  if (isRejectedMirrorOrder(order)) return 4;
+  if (order.lifecycleState === 'PENDING_OWNER_REVIEW') return 3;
+  if (order.lifecycleState === 'MANUAL_REVIEW') return 2;
+  return 1;
+}
+
+export function syncIndexedDbRecordsToHistoryMirror(
+  records: readonly PosOrder[]
+): SyncIndexedDbRecordsToHistoryMirrorResult {
+  const current = loadOrderHistory();
+  const next: PosOrder[] = [...current];
+  let changed = false;
+  let mergedCount = 0;
+  let skippedCount = 0;
+
+  for (const idbOrder of records || []) {
+    if (!idbOrder || typeof idbOrder.id !== 'string') {
+      skippedCount += 1;
+      continue;
+    }
+    const existingIdx = next.findIndex((o) => o.id === idbOrder.id);
+    const existing = existingIdx >= 0 ? next[existingIdx] : undefined;
+
+    const existingProtected =
+      !!existing &&
+      PROTECTED_MIRROR_LIFECYCLE_STATES.has(String(existing.lifecycleState));
+    const idbProtected = PROTECTED_MIRROR_LIFECYCLE_STATES.has(
+      String(idbOrder.lifecycleState)
+    );
+    if (existingProtected && !idbProtected) {
+      skippedCount += 1;
+      continue;
+    }
+    if (existingProtected && idbProtected) {
+      const existingRejected = isRejectedMirrorOrder(existing!);
+      const incomingRejected = isRejectedMirrorOrder(idbOrder);
+
+      // A rejected order must never be promoted to a successful or finalized
+      // sale by an outbox snapshot, and finalized history must never regress to
+      // a rejection or review state.
+      if (existingRejected && !incomingRejected) {
+        skippedCount += 1;
+        continue;
+      }
+      if (isFinalizedMirrorOrder(existing!) && incomingRejected) {
+        skippedCount += 1;
+        continue;
+      }
+
+      if (mirrorLifecycleRank(idbOrder) < mirrorLifecycleRank(existing!)) {
+        skippedCount += 1;
+        continue;
+      }
+    }
+
+    if (!shouldSyncIndexedDbOrderToHistoryMirror(existing, idbOrder)) {
+      skippedCount += 1;
+      continue;
+    }
+
+    const mergedAudit = mergeManualReviewAuditEntries(
+      existing?.manualReviewAudit,
+      idbOrder.manualReviewAudit
+    );
+    const mergedOrder: PosOrder = mergedAudit
+      ? { ...idbOrder, manualReviewAudit: mergedAudit }
+      : { ...idbOrder };
+
+    if (existingIdx >= 0) {
+      next[existingIdx] = mergedOrder;
+    } else {
+      next.push(mergedOrder);
+    }
+    changed = true;
+    mergedCount += 1;
+  }
+
+  if (!changed) {
+    return {
+      ok: true,
+      written: false,
+      mergedCount: 0,
+      skippedCount,
+      records: current,
+    };
+  }
+
+  const writeRes = saveOrderHistoryWithStatus(next);
+  if (!writeRes.ok) {
+    return {
+      ok: false,
+      error: writeRes.error,
+      quotaExceeded: writeRes.quotaExceeded,
+      written: false,
+      mergedCount: 0,
+      skippedCount,
+      records: current,
+    };
+  }
+  return {
+    ok: true,
+    written: true,
+    mergedCount,
+    skippedCount,
+    records: next,
+  };
+}
+
+/**
  * Merges database-confirmed orders with locally stored orders across all 6 sync states:
  * 1. SYNCED (DB-confirmed)
  * 2. PENDING_SYNC (valid UUID awaiting sync)
@@ -810,6 +1022,8 @@ export function reconcileConfirmedDatabaseOrdersInHistory(
  */
 export function clearOrderHistory(): void {
   memoryHistoryStore = [];
+  cachedHistoryRaw = null;
+  cachedHistoryParsed = [];
   if (typeof window !== 'undefined') {
     try {
       window.localStorage.removeItem(ORDER_HISTORY_STORAGE_KEY);
@@ -848,13 +1062,93 @@ export function calculatePaymentDifference(order: PosOrder): {
   };
 }
 
-function shiftIsoCalendarDate(isoDate: string, deltaDays: number): string {
+export function shiftIsoCalendarDate(isoDate: string, deltaDays: number): string {
   const [y, m, d] = isoDate.split('-').map(Number);
   const utc = new Date(Date.UTC(y, m - 1, d + deltaDays));
   const yy = utc.getUTCFullYear();
   const mm = String(utc.getUTCMonth() + 1).padStart(2, '0');
   const dd = String(utc.getUTCDate()).padStart(2, '0');
   return `${yy}-${mm}-${dd}`;
+}
+
+/**
+ * Validates a user-supplied custom business-date range (`YYYY-MM-DD`).
+ * Empty bounds are allowed and mean "open-ended" on that side.
+ */
+export function validateCustomDateRange(
+  customStart?: string | null,
+  customEnd?: string | null
+): { valid: boolean; error?: string } {
+  const start = (customStart || '').trim();
+  const end = (customEnd || '').trim();
+  const isValidIso = (value: string) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+    const [y, m, d] = value.split('-').map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    return (
+      dt.getUTCFullYear() === y &&
+      dt.getUTCMonth() === m - 1 &&
+      dt.getUTCDate() === d
+    );
+  };
+  if (start && !isValidIso(start)) {
+    return { valid: false, error: 'Start date must be a valid date in YYYY-MM-DD format.' };
+  }
+  if (end && !isValidIso(end)) {
+    return { valid: false, error: 'End date must be a valid date in YYYY-MM-DD format.' };
+  }
+  if (start && end && end < start) {
+    return { valid: false, error: 'End date cannot be earlier than start date.' };
+  }
+  return { valid: true };
+}
+
+/**
+ * Resolves a date filter into inclusive IST business-date bounds for server queries.
+ */
+export function getBusinessDateRangeForFilter(
+  filter: DateFilterOption,
+  customStart?: string | null,
+  customEnd?: string | null,
+  refDate: Date = new Date()
+): { startDate: string | null; endDate: string | null; error?: string } {
+  if (filter === 'all') {
+    return { startDate: null, endDate: null };
+  }
+  const todayBizDate = resolveBusinessDate(refDate);
+  if (filter === 'today') {
+    return { startDate: todayBizDate, endDate: todayBizDate };
+  }
+  if (filter === 'yesterday') {
+    const yesterday = shiftIsoCalendarDate(todayBizDate, -1);
+    return { startDate: yesterday, endDate: yesterday };
+  }
+  if (filter === 'week') {
+    return { startDate: shiftIsoCalendarDate(todayBizDate, -6), endDate: todayBizDate };
+  }
+  if (filter === 'last30') {
+    return { startDate: shiftIsoCalendarDate(todayBizDate, -29), endDate: todayBizDate };
+  }
+  if (filter === 'month') {
+    const [year, month] = todayBizDate.split('-').map(Number);
+    const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+    const monthPrefix = todayBizDate.slice(0, 7);
+    return {
+      startDate: `${monthPrefix}-01`,
+      endDate: `${monthPrefix}-${String(lastDay).padStart(2, '0')}`,
+    };
+  }
+  if (filter === 'custom') {
+    const validation = validateCustomDateRange(customStart, customEnd);
+    if (!validation.valid) {
+      return { startDate: null, endDate: null, error: validation.error };
+    }
+    return {
+      startDate: customStart?.trim() || null,
+      endDate: customEnd?.trim() || null,
+    };
+  }
+  return { startDate: null, endDate: null };
 }
 
 /**
@@ -902,6 +1196,12 @@ export function isOrderInDateRange(
     // Last 7 IST business dates inclusive
     const weekStartBizDate = shiftIsoCalendarDate(todayBizDate, -6);
     return orderBizDate >= weekStartBizDate && orderBizDate <= todayBizDate;
+  }
+
+  if (filter === 'last30') {
+    // Last 30 IST business dates inclusive
+    const startBizDate = shiftIsoCalendarDate(todayBizDate, -29);
+    return orderBizDate >= startBizDate && orderBizDate <= todayBizDate;
   }
 
   if (filter === 'month') {
@@ -1002,3 +1302,317 @@ export function calculateHistoryRevenuePaise(orders: PosOrder[]): number {
     .reduce((sum, order) => sum + order.totalPaise, 0);
 }
 
+
+export const DEGRADED_LOCALSTORAGE_CHECKOUT_WARNING =
+  'Order saved locally only (IndexedDB unavailable). Automatic synchronization is not confirmed until local storage recovery succeeds.';
+
+export const DEGRADED_LOCALSTORAGE_HISTORY_ONLY_WARNING =
+  'IndexedDB is unavailable. Local order history was saved to browser storage only (degraded durability until IndexedDB recovers).';
+
+export type PersistOrderOutcome =
+  | {
+      kind: 'durable';
+      backend: 'indexeddb';
+      mirror: 'ok' | 'degraded';
+      warning?: string;
+    }
+  | {
+      kind: 'fallback';
+      backend: 'localstorage';
+      warning?: string;
+    }
+  | {
+      kind: 'failed';
+      stage: 'indexeddb' | 'localstorage';
+      errorCode: 'QUOTA' | 'IDB_UNAVAILABLE' | 'WRITE_FAILED' | 'INVALID_TRANSITION';
+      error: string;
+    }
+  | {
+      kind: 'uncertain';
+      stage: 'indexeddb';
+      error: string;
+    };
+
+function mapPersistenceErrorCode(
+  code: string | undefined
+): 'QUOTA' | 'IDB_UNAVAILABLE' | 'WRITE_FAILED' | 'INVALID_TRANSITION' {
+  if (code === 'QUOTA_EXCEEDED') return 'QUOTA';
+  if (code === 'IDB_UNAVAILABLE') return 'IDB_UNAVAILABLE';
+  if (code === 'INVALID_TRANSITION') return 'INVALID_TRANSITION';
+  return 'WRITE_FAILED';
+}
+
+export async function persistOrderDurably(input: {
+  order: PosOrder;
+  targetState: TransactionLifecycleState;
+  storeId?: string | null;
+  cashierId?: string | null;
+  authType?: 'supabase' | 'staff_pin' | null;
+  lastTimeoutUncertain?: boolean;
+  extra?: {
+    serverToken?: string | null;
+    serverBusinessDate?: string | null;
+    serverReceivedAt?: string | null;
+    serverReviewStatus?: 'PENDING_REVIEW' | 'APPROVED' | 'REJECTED' | null;
+    lastTimeoutUncertain?: boolean;
+  };
+}): Promise<PersistOrderOutcome> {
+  const { order, targetState } = input;
+  const storeId = input.storeId ?? order.storeId ?? null;
+  const cashierId = input.cashierId ?? order.cashierId ?? null;
+  const authType = input.authType ?? order.cashierAuthType ?? null;
+  const lastTimeoutUncertain = Boolean(
+    input.lastTimeoutUncertain ?? input.extra?.lastTimeoutUncertain ?? order.lastTimeoutUncertain
+  );
+
+  if (isIndexedDBAvailable()) {
+    let firstWrite;
+    try {
+      const initialRecord = buildOfflineTransactionRecord({
+        order,
+        state: 'LOCAL_PERSISTED',
+        storeId,
+        cashierId,
+        authType,
+        lastTimeoutUncertain,
+      });
+      firstWrite = await saveOfflineTransactionRecord(initialRecord);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'IndexedDB write failed.';
+      return { kind: 'uncertain', stage: 'indexeddb', error: msg };
+    }
+    if (!firstWrite.ok) {
+      return {
+        kind: 'failed',
+        stage: 'indexeddb',
+        errorCode: mapPersistenceErrorCode(firstWrite.errorCode),
+        error: firstWrite.error || 'Local IndexedDB storage failed. Order was NOT saved locally.',
+      };
+    }
+
+    if (targetState !== 'LOCAL_PERSISTED') {
+      if (targetState === 'COMPLETED') {
+        try {
+          const t1 = await transitionOfflineTransactionRecord(order.id, 'SERVER_CONFIRMED', {
+            serverOrderId: order.id,
+            serverToken: input.extra?.serverToken || order.token,
+            serverBusinessDate: input.extra?.serverBusinessDate || order.businessDate || null,
+            serverReceivedAt: input.extra?.serverReceivedAt || new Date().toISOString(),
+            lastError: null,
+            lastErrorKind: null,
+          });
+          if (!t1.ok) {
+            return {
+              kind: 'failed',
+              stage: 'indexeddb',
+              errorCode: mapPersistenceErrorCode(t1.errorCode),
+              error: t1.error || 'Failed to update transaction state in IndexedDB.',
+            };
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'IndexedDB transition failed.';
+          return { kind: 'uncertain', stage: 'indexeddb', error: msg };
+        }
+      } else if (targetState === 'RETRYABLE_FAILURE') {
+        try {
+          const t0 = await transitionOfflineTransactionRecord(order.id, 'PENDING_SYNC');
+          if (!t0.ok) {
+            return {
+              kind: 'failed',
+              stage: 'indexeddb',
+              errorCode: mapPersistenceErrorCode(t0.errorCode),
+              error: t0.error || 'Failed to update transaction state in IndexedDB.',
+            };
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'IndexedDB transition failed.';
+          return { kind: 'uncertain', stage: 'indexeddb', error: msg };
+        }
+      } else if (targetState === 'PENDING_OWNER_REVIEW') {
+        // State machine requires LOCAL_PERSISTED -> SYNCING -> PENDING_OWNER_REVIEW
+        // (never bypasses ALLOWED_TRANSITIONS and never marks order auto-syncable or finalized).
+        try {
+          const t0 = await transitionOfflineTransactionRecord(order.id, 'SYNCING');
+          if (!t0.ok) {
+            return {
+              kind: 'failed',
+              stage: 'indexeddb',
+              errorCode: mapPersistenceErrorCode(t0.errorCode),
+              error: t0.error || 'Failed to update transaction state in IndexedDB.',
+            };
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'IndexedDB transition failed.';
+          return { kind: 'uncertain', stage: 'indexeddb', error: msg };
+        }
+      }
+      try {
+        const transRes = await transitionOfflineTransactionRecord(order.id, targetState, {
+          ...(input.extra?.serverToken ? { serverToken: input.extra.serverToken } : {}),
+          ...(input.extra?.serverBusinessDate
+            ? { serverBusinessDate: input.extra.serverBusinessDate }
+            : {}),
+          ...(input.extra?.serverReceivedAt
+            ? { serverReceivedAt: input.extra.serverReceivedAt }
+            : {}),
+          ...(input.extra?.serverReviewStatus
+            ? { serverReviewStatus: input.extra.serverReviewStatus }
+            : {}),
+        });
+        if (!transRes.ok) {
+          return {
+            kind: 'failed',
+            stage: 'indexeddb',
+            errorCode: mapPersistenceErrorCode(transRes.errorCode),
+            error: transRes.error || 'Failed to update transaction state in IndexedDB.',
+          };
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'IndexedDB transition failed.';
+        return { kind: 'uncertain', stage: 'indexeddb', error: msg };
+      }
+    }
+
+    const mirrorRes = addOrderToHistoryWithStatus({
+      ...order,
+      storeId,
+      cashierId,
+      ...(authType !== null ? { cashierAuthType: authType } : {}),
+      lifecycleState: targetState,
+      lastTimeoutUncertain,
+    });
+    if (!mirrorRes.ok) {
+      if (mirrorRes.quotaExceeded) {
+        return {
+          kind: 'durable',
+          backend: 'indexeddb',
+          mirror: 'degraded',
+          warning:
+            'Warning: localStorage mirror quota full (durable IndexedDB copy is preserved).',
+        };
+      }
+      // Non-quota mirror write failure: report degraded but IDB is durable.
+      return {
+        kind: 'durable',
+        backend: 'indexeddb',
+        mirror: 'degraded',
+        warning: mirrorRes.error || 'localStorage mirror write failed (durable IndexedDB copy is preserved).',
+      };
+    }
+    return { kind: 'durable', backend: 'indexeddb', mirror: 'ok' };
+  }
+
+  // Degraded fallback when IndexedDB is unavailable:
+  // Preserves original UUID, financial totals, and attribution without claiming server sync.
+  const fallbackWrite = addOrderToHistoryWithStatus({
+    ...order,
+    storeId,
+    cashierId,
+    ...(authType !== null ? { cashierAuthType: authType } : {}),
+    lifecycleState: targetState,
+    lastTimeoutUncertain,
+  });
+  if (!fallbackWrite.ok) {
+    const errMsg = fallbackWrite.quotaExceeded
+      ? 'Browser local storage quota exceeded. Order was NOT saved — free storage or retry online.'
+      : fallbackWrite.error || 'Local storage write failed. Order was NOT saved.';
+    return {
+      kind: 'failed',
+      stage: 'localstorage',
+      errorCode: fallbackWrite.quotaExceeded ? 'QUOTA' : mapPersistenceErrorCode(undefined),
+      error: errMsg,
+    };
+  }
+  const isServerAlreadyConfirmed =
+    targetState === 'COMPLETED' || targetState === 'SERVER_CONFIRMED';
+  return {
+    kind: 'fallback',
+    backend: 'localstorage',
+    warning: isServerAlreadyConfirmed
+      ? DEGRADED_LOCALSTORAGE_HISTORY_ONLY_WARNING
+      : DEGRADED_LOCALSTORAGE_CHECKOUT_WARNING,
+  };
+}
+
+export interface LocalStorageRecoveryFailure {
+  orderId: string;
+  token: string;
+  error: string;
+}
+
+export interface RecoverLocalStorageOrdersResult {
+  importedIds: string[];
+  skippedDuplicateIds: string[];
+  failed: LocalStorageRecoveryFailure[];
+}
+
+/**
+ * Recovers completed UUID orders present only in browser localStorage into IndexedDB
+ * when IndexedDB becomes available again.
+ *
+ * Invariants:
+ * - Preserves original order UUID (`localId`) and `idempotencyKey` verbatim.
+ * - Prevents duplicate imports (both against existing IndexedDB records and repeated list entries).
+ * - Never auto-finalizes orders (preserves lifecycle state via `mapOrderToLifecycleState`).
+ * - Never invents missing store/cashier/auth attribution from another actor.
+ * - Reports any write failure explicitly without discarding the localStorage record.
+ */
+export async function recoverLocalStorageOrdersToIndexedDB(
+  history: readonly PosOrder[],
+  existingIdbIds: ReadonlySet<string>
+): Promise<RecoverLocalStorageOrdersResult> {
+  const importedIds: string[] = [];
+  const skippedDuplicateIds: string[] = [];
+  const failed: LocalStorageRecoveryFailure[] = [];
+  const seenIds = new Set<string>(existingIdbIds);
+
+  for (const h of history) {
+    if (!h || isLegacyLocalOnlyOrder(h) || h.status !== 'COMPLETED') {
+      continue;
+    }
+    if (seenIds.has(h.id)) {
+      skippedDuplicateIds.push(h.id);
+      continue;
+    }
+
+    const targetState = mapOrderToLifecycleState(h);
+    const recordedAuthType =
+      h.cashierAuthType !== undefined
+        ? h.cashierAuthType
+        : h.cashierId
+          ? 'supabase'
+          : h.staffMemberId
+            ? 'staff_pin'
+            : null;
+
+    const rec = buildOfflineTransactionRecord({
+      order: h,
+      state: targetState,
+      storeId: h.storeId ?? null,
+      cashierId: h.cashierId ?? null,
+      authType: recordedAuthType,
+    });
+
+    try {
+      const saveRes = await saveOfflineTransactionRecord(rec);
+      if (saveRes.ok) {
+        seenIds.add(h.id);
+        importedIds.push(h.id);
+      } else {
+        failed.push({
+          orderId: h.id,
+          token: h.token,
+          error: saveRes.error || 'IndexedDB recovery write failed.',
+        });
+      }
+    } catch (err) {
+      failed.push({
+        orderId: h.id,
+        token: h.token,
+        error: err instanceof Error ? err.message : 'IndexedDB recovery write failed.',
+      });
+    }
+  }
+
+  return { importedIds, skippedDuplicateIds, failed };
+}

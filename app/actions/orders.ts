@@ -22,6 +22,13 @@ import {
   normalizeAndValidatePayments,
   type PaymentTenderInput,
 } from '@/lib/pos/payments';
+import {
+  normalizeStaffOrdersQuery,
+  MAX_ITEM_SEARCH_ORDER_IDS,
+  type NormalizedStaffOrdersQuery,
+  type StaffOrdersQueryOptions,
+} from '@/lib/pos/orderQuery';
+export type { StaffOrdersQueryOptions };
 
 export type ActionErrorCode =
   | 'AUTH_REQUIRED'
@@ -37,6 +44,11 @@ export interface ActionResponse {
   error?: string;
   errorCode?: ActionErrorCode;
   data?: any;
+  meta?: {
+    has_more: boolean;
+    next_offset: number | null;
+    search_truncated: boolean;
+  };
 }
 
 const UNIFORM_MANUAL_REVIEW_ACCESS_DENIED_ERROR =
@@ -1378,45 +1390,143 @@ export async function lookupOrderSyncStatusAction(
 /**
  * Staff or Owner order history read action with strict store isolation.
  */
-export async function getStaffOrdersAction(): Promise<ActionResponse> {
+type StaffOrdersClient = ReturnType<typeof createServerAdminClient>;
+
+interface StaffOrdersPageResult {
+  data: unknown[];
+  error: string | null;
+  meta: { has_more: boolean; next_offset: number | null; search_truncated: boolean };
+}
+
+/**
+ * Store-scoped, validated order-history page query shared by Staff PIN and
+ * Supabase-authenticated Staff paths. Order-item text search runs as a bounded
+ * inner-join lookup first so product/variant/add-on terms match across the full
+ * history instead of only the current page.
+ */
+async function fetchStaffOrdersPage(
+  client: StaffOrdersClient,
+  storeId: string | null,
+  queryOptions: NormalizedStaffOrdersQuery
+): Promise<StaffOrdersPageResult> {
+  let searchTerms = [...queryOptions.searchTerms];
+  let searchTruncated = false;
+
+  if (queryOptions.itemSearchPattern) {
+    let itemLookup = client
+      .from('orders')
+      .select('id, order_items!inner(id)')
+      .eq('status', 'COMPLETED');
+    if (storeId) {
+      itemLookup = itemLookup.eq('store_id', storeId);
+    }
+    if (queryOptions.startDate) {
+      itemLookup = itemLookup.gte('business_date', queryOptions.startDate);
+    }
+    if (queryOptions.endDate) {
+      itemLookup = itemLookup.lte('business_date', queryOptions.endDate);
+    }
+    const pattern = queryOptions.itemSearchPattern;
+    const itemRes = await itemLookup
+      .or(
+        `product_name.ilike.${pattern},variant_label.ilike.${pattern},addon_label.ilike.${pattern}`,
+        { foreignTable: 'order_items' }
+      )
+      .order('client_completed_at', { ascending: false })
+      .order('id', { ascending: false })
+      .limit(MAX_ITEM_SEARCH_ORDER_IDS + 1);
+
+    if (itemRes.error) {
+      return {
+        data: [],
+        error: itemRes.error.message,
+        meta: { has_more: false, next_offset: null, search_truncated: false },
+      };
+    }
+    const matchedRows = (itemRes.data || []) as Array<{ id: string }>;
+    searchTruncated = matchedRows.length > MAX_ITEM_SEARCH_ORDER_IDS;
+    const matchedIds = matchedRows
+      .slice(0, MAX_ITEM_SEARCH_ORDER_IDS)
+      .map((row) => row.id)
+      .filter((id): id is string => typeof id === 'string' && isValidUUID(id));
+    searchTerms = [...searchTerms, ...matchedIds.map((id) => `id.eq.${id}`)];
+  }
+
+  let query = client
+    .from('orders')
+    .select('*, order_items (*), payments (*)')
+    .eq('status', 'COMPLETED');
+  if (storeId) {
+    query = query.eq('store_id', storeId);
+  }
+  if (queryOptions.startDate) {
+    query = query.gte('business_date', queryOptions.startDate);
+  }
+  if (queryOptions.endDate) {
+    query = query.lte('business_date', queryOptions.endDate);
+  }
+  if (searchTerms.length > 0) {
+    query = query.or(searchTerms.join(','));
+  }
+
+  // Request one extra row to detect whether another page exists.
+  const { data, error } = await query
+    .order('client_completed_at', { ascending: false })
+    .order('id', { ascending: false })
+    .range(queryOptions.offset, queryOptions.offset + queryOptions.limit);
+
+  if (error) {
+    return {
+      data: [],
+      error: error.message,
+      meta: { has_more: false, next_offset: null, search_truncated: searchTruncated },
+    };
+  }
+  const rows = data || [];
+  const hasMore = rows.length > queryOptions.limit;
+  const pageRows = hasMore ? rows.slice(0, queryOptions.limit) : rows;
+  return {
+    data: pageRows,
+    error: null,
+    meta: {
+      has_more: hasMore,
+      next_offset: hasMore ? queryOptions.offset + queryOptions.limit : null,
+      search_truncated: searchTruncated,
+    },
+  };
+}
+
+export async function getStaffOrdersAction(
+  options?: StaffOrdersQueryOptions
+): Promise<ActionResponse> {
   try {
     const auth = await requireStaff();
     const storeId = auth.profile.store_id;
 
+    const normalized = normalizeStaffOrdersQuery(options);
+    if (!normalized.ok) {
+      return { success: false, error: normalized.error, errorCode: 'VALIDATION_ERROR' };
+    }
+    const queryOptions = normalized.query;
+
     if (auth.authType === 'staff_pin' && auth.staffSession) {
       const admin = createServerAdminClient();
-      const { data, error } = await admin
-        .from('orders')
-        .select('*, order_items (*), payments (*)')
-        .eq('store_id', auth.staffSession.storeId)
-        .eq('status', 'COMPLETED')
-        .order('client_completed_at', { ascending: false });
-
-      if (error) {
-        return { success: false, error: error.message };
+      const page = await fetchStaffOrdersPage(admin, auth.staffSession.storeId, queryOptions);
+      if (page.error) {
+        return { success: false, error: page.error };
       }
-      return { success: true, data: data || [] };
+      return { success: true, data: page.data, meta: page.meta };
     }
 
     const cookieStore = await cookies();
     const supabase = createClient(cookieStore);
-
-    let query = supabase
-      .from('orders')
-      .select('*, order_items (*), payments (*)')
-      .eq('status', 'COMPLETED')
-      .order('client_completed_at', { ascending: false });
-
-    if (auth.profile.role === 'staff' && storeId) {
-      query = query.eq('store_id', storeId);
+    const scopedStoreId = auth.profile.role === 'staff' && storeId ? storeId : null;
+    const page = await fetchStaffOrdersPage(supabase, scopedStoreId, queryOptions);
+    if (page.error) {
+      return { success: false, error: page.error };
     }
 
-    const { data, error } = await query;
-    if (error) {
-      return { success: false, error: error.message };
-    }
-
-    return { success: true, data: data || [] };
+    return { success: true, data: page.data, meta: page.meta };
   } catch (err: any) {
     return { success: false, error: err?.message || 'Failed to fetch orders.' };
   }

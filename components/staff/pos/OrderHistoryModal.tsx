@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { PosOrder } from '@/lib/pos/order';
 import {
   DateFilterOption,
@@ -13,7 +13,10 @@ import {
   mergeDatabaseAndLocalOrders,
   normalizeLocalOrderSyncStatus,
   reconcileConfirmedDatabaseOrdersInHistory,
+  getBusinessDateRangeForFilter,
+  validateCustomDateRange,
 } from '@/lib/pos/orderHistory';
+import type { StaffOrdersQueryOptions } from '@/lib/pos/orderQuery';
 import {
   canActorRecoverManualReviewOrder,
   isAutoSyncEligibleState,
@@ -101,17 +104,58 @@ export function OrderHistoryModal({
   const [retryingOrderId, setRetryingOrderId] = useState<string | null>(null);
   const [dbError, setDbError] = useState<string | null>(null);
   const [dbAuthExpired, setDbAuthExpired] = useState(false);
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [hasMoreOrders, setHasMoreOrders] = useState(false);
+  const [nextOrderOffset, setNextOrderOffset] = useState<number | null>(null);
+  const [searchTruncated, setSearchTruncated] = useState(false);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
+  const requestSeqRef = useRef(0);
+  const dbOrdersRef = useRef<PosOrder[]>([]);
 
-  // Load orders: merge confirmed Supabase orders with locally stored/unsynced orders
+  const customRangeError =
+    dateFilter === 'custom'
+      ? validateCustomDateRange(customStart, customEnd).error || null
+      : null;
+
+  const buildServerQuery = useCallback(
+    (offset?: number): StaffOrdersQueryOptions | undefined => {
+      const range = getBusinessDateRangeForFilter(dateFilter, customStart, customEnd);
+      const queryOptions: StaffOrdersQueryOptions = {};
+      const trimmedSearch = debouncedSearch.trim();
+      if (trimmedSearch) queryOptions.search = trimmedSearch;
+      if (range.startDate) queryOptions.startDate = range.startDate;
+      if (range.endDate) queryOptions.endDate = range.endDate;
+      if (typeof offset === 'number' && offset > 0) queryOptions.offset = offset;
+      return Object.keys(queryOptions).length > 0 ? queryOptions : undefined;
+    },
+    [dateFilter, customStart, customEnd, debouncedSearch]
+  );
+
+  // Load orders: merge confirmed Supabase orders with locally stored/unsynced orders.
+  // Filters are sent to the authenticated server action so large histories are not
+  // downloaded in full; local filtering still applies to the returned page.
   const loadOrders = useCallback(async () => {
+    const requestId = ++requestSeqRef.current;
     const local = loadOrderHistory().map(normalizeLocalOrderSyncStatus);
     setHistoryOrders(local);
+
+    if (dateFilter === 'custom') {
+      const validation = validateCustomDateRange(customStart, customEnd);
+      if (!validation.valid) {
+        setIsLoading(false);
+        return;
+      }
+    }
 
     setIsLoading(true);
     setDbError(null);
     setDbAuthExpired(false);
+    setHasMoreOrders(false);
+    setNextOrderOffset(null);
+    setSearchTruncated(false);
     try {
-      const dbRes = await fetchOrdersFromDatabaseWithStatus();
+      const dbRes = await fetchOrdersFromDatabaseWithStatus(buildServerQuery());
+      if (requestSeqRef.current !== requestId) return;
       const dbFetchSucceeded = !dbRes.error;
       if (dbRes.error) {
         setDbError(dbRes.error);
@@ -120,6 +164,10 @@ export function OrderHistoryModal({
         reconcileConfirmedDatabaseOrdersInHistory(dbRes.orders);
         onHistoryReconciled?.();
       }
+      dbOrdersRef.current = dbRes.orders || [];
+      setHasMoreOrders(Boolean(dbRes.hasMore));
+      setNextOrderOffset(dbRes.nextOffset ?? null);
+      setSearchTruncated(Boolean(dbRes.searchTruncated));
       const latestLocal = loadOrderHistory();
       const merged = mergeDatabaseAndLocalOrders(dbRes.orders || [], latestLocal, {
         dbFetchSucceeded,
@@ -129,8 +177,10 @@ export function OrderHistoryModal({
         prev ? merged.find((o) => o.id === prev.id) || prev : null
       );
     } catch (err: any) {
+      if (requestSeqRef.current !== requestId) return;
       console.warn('Failed to load orders from database:', err);
       setDbError(err?.message || 'Unable to reach database');
+      dbOrdersRef.current = [];
       const fallbackLocal = loadOrderHistory();
       const fallbackMerged = mergeDatabaseAndLocalOrders([], fallbackLocal, {
         dbFetchSucceeded: false,
@@ -140,9 +190,53 @@ export function OrderHistoryModal({
         prev ? fallbackMerged.find((o) => o.id === prev.id) || prev : null
       );
     } finally {
-      setIsLoading(false);
+      if (requestSeqRef.current === requestId) {
+        setIsLoading(false);
+      }
     }
-  }, [onHistoryReconciled]);
+  }, [onHistoryReconciled, dateFilter, customStart, customEnd, buildServerQuery]);
+
+  const handleLoadMore = useCallback(async () => {
+    if (isLoadingMore || nextOrderOffset === null) return;
+    const requestId = ++requestSeqRef.current;
+    setIsLoadingMore(true);
+    try {
+      const res = await fetchOrdersFromDatabaseWithStatus(
+        buildServerQuery(nextOrderOffset)
+      );
+      if (requestSeqRef.current !== requestId) return;
+      if (res.error) {
+        setDbError(res.error);
+        setDbAuthExpired(Boolean(res.authExpired));
+        return;
+      }
+      const existingIds = new Set(dbOrdersRef.current.map((o) => o.id));
+      const appended = [
+        ...dbOrdersRef.current,
+        ...(res.orders || []).filter((o) => !existingIds.has(o.id)),
+      ];
+      dbOrdersRef.current = appended;
+      setHasMoreOrders(Boolean(res.hasMore));
+      setNextOrderOffset(res.nextOffset ?? null);
+      setSearchTruncated((prev) => prev || Boolean(res.searchTruncated));
+      const latestLocal = loadOrderHistory();
+      const merged = mergeDatabaseAndLocalOrders(appended, latestLocal, {
+        dbFetchSucceeded: true,
+      });
+      setHistoryOrders(merged);
+      setSelectedOrder((prev) =>
+        prev ? merged.find((o) => o.id === prev.id) || prev : null
+      );
+    } catch (err: unknown) {
+      if (requestSeqRef.current === requestId) {
+        setDbError(err instanceof Error ? err.message : 'Unable to load more orders.');
+      }
+    } finally {
+      if (requestSeqRef.current === requestId) {
+        setIsLoadingMore(false);
+      }
+    }
+  }, [isLoadingMore, nextOrderOffset, buildServerQuery]);
 
   const handleRetrySync = useCallback(
     async (orderId: string, e?: React.MouseEvent) => {
@@ -159,10 +253,15 @@ export function OrderHistoryModal({
     [onRetryOrderSync, loadOrders]
   );
 
+  // Debounce text search before issuing a server request
   useEffect(() => {
-    if (isOpen) {
-      loadOrders();
-    }
+    const timer = setTimeout(() => setDebouncedSearch(searchQuery), 300);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    void loadOrders();
   }, [isOpen, loadOrders]);
 
   const handleRefresh = async () => {
@@ -305,8 +404,8 @@ export function OrderHistoryModal({
     { id: 'all', label: 'All Orders' },
     { id: 'today', label: 'Today' },
     { id: 'yesterday', label: 'Yesterday' },
-    { id: 'week', label: 'This Week' },
-    { id: 'month', label: 'This Month' },
+    { id: 'week', label: 'Last 7 Days' },
+    { id: 'last30', label: 'Last 30 Days' },
     { id: 'custom', label: 'Custom Range' },
   ];
 
@@ -458,7 +557,7 @@ export function OrderHistoryModal({
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Search by token, item name, or date..."
+                    placeholder="Search by order number, transaction ID, item, or date..."
                     aria-label="Search orders"
                     className="w-full pl-9 pr-8 py-2 rounded-xl border border-border bg-elevated focus:bg-card text-xs font-medium text-foreground focus:outline-none focus:ring-2 focus:ring-ring/30 transition-all placeholder:text-muted-foreground/70"
                   />
@@ -502,6 +601,49 @@ export function OrderHistoryModal({
                     </button>
                   ))}
                 </div>
+
+                {dateFilter === 'custom' && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <label
+                      htmlFor="order-history-custom-start"
+                      className="text-[11px] font-bold text-muted-foreground"
+                    >
+                      From
+                    </label>
+                    <input
+                      id="order-history-custom-start"
+                      type="date"
+                      value={customStart}
+                      max={customEnd || undefined}
+                      onChange={(e) => setCustomStart(e.target.value)}
+                      aria-label="Custom range start date"
+                      className="h-7 px-2 rounded-lg border border-border bg-card text-xs font-semibold text-foreground"
+                    />
+                    <label
+                      htmlFor="order-history-custom-end"
+                      className="text-[11px] font-bold text-muted-foreground"
+                    >
+                      To
+                    </label>
+                    <input
+                      id="order-history-custom-end"
+                      type="date"
+                      value={customEnd}
+                      min={customStart || undefined}
+                      onChange={(e) => setCustomEnd(e.target.value)}
+                      aria-label="Custom range end date"
+                      className="h-7 px-2 rounded-lg border border-border bg-card text-xs font-semibold text-foreground"
+                    />
+                    {customRangeError && (
+                      <span
+                        role="alert"
+                        className="text-[11px] font-bold text-red-700 dark:text-red-300"
+                      >
+                        {customRangeError}
+                      </span>
+                    )}
+                  </div>
+                )}
 
                 {legacyLocalOrders.length > 0 && (
                   <div
@@ -581,6 +723,7 @@ export function OrderHistoryModal({
                   return (
                     <div
                       key={order.id}
+                      data-order-id={order.id}
                       className="w-full rounded-xl border border-border bg-card hover:bg-elevated hover:border-primary/40 transition-all flex items-center justify-between gap-2 shadow-2xs group pr-2"
                     >
                       <button
@@ -689,6 +832,34 @@ export function OrderHistoryModal({
                   );
                 })
               )}
+
+              {displayedOrders.length > 0 &&
+                (searchTruncated ||
+                  (hasMoreOrders && nextOrderOffset !== null && effectiveViewMode === 'operational')) && (
+                  <div className="pt-2 pb-1 flex flex-col items-center gap-1.5">
+                    {searchTruncated && (
+                      <p
+                        role="status"
+                        aria-label="Search result limit reached"
+                        className="text-[11px] font-semibold text-amber-800 dark:text-amber-300 text-center"
+                      >
+                        Many orders match this text search. Results are capped for safety — refine your search to narrow the list.
+                      </p>
+                    )}
+                    {hasMoreOrders &&
+                      nextOrderOffset !== null &&
+                      effectiveViewMode === 'operational' && (
+                        <button
+                          type="button"
+                          onClick={() => void handleLoadMore()}
+                          disabled={isLoadingMore}
+                          className="px-3 py-1.5 rounded-lg border border-border bg-elevated hover:bg-card text-xs font-bold text-foreground cursor-pointer disabled:opacity-50"
+                        >
+                          {isLoadingMore ? 'Loading More Orders...' : 'Load More Orders'}
+                        </button>
+                      )}
+                  </div>
+                )}
             </div>
           </>
         )}

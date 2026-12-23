@@ -81,6 +81,9 @@ export function BillingMonitoringView({
     Array<{ id: string; message: string; timestamp: string; type: 'start' | 'stop' | 'order' }>
   >([]);
   const [nowTickMs, setNowTickMs] = useState<number | null>(null);
+  const [lastSnapshotAt, setLastSnapshotAt] = useState<number | null>(null);
+  const [snapshotStale, setSnapshotStale] = useState(false);
+  const [liveStreamConnected, setLiveStreamConnected] = useState(false);
 
   // Detail inspection drawer/modal state
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(
@@ -241,12 +244,15 @@ export function BillingMonitoringView({
           } else if (!silent) {
             setError(errMsg);
           }
+          setSnapshotStale(true);
           return;
         }
         authTerminatedRef.current = false;
         detectAndEmitNotifications(res.data);
         setMonitoring(res.data);
         setNowTickMs(Date.now());
+        setLastSnapshotAt(Date.now());
+        setSnapshotStale(false);
         setError(null);
 
         if (selectedSessionIdRef.current) {
@@ -256,6 +262,7 @@ export function BillingMonitoringView({
         if (!silent) {
           setError(err?.message || 'Network error fetching billing monitoring data.');
         }
+        setSnapshotStale(true);
       } finally {
         if (!silent) {
           setLoading(false);
@@ -291,6 +298,9 @@ export function BillingMonitoringView({
             authTerminatedRef.current = false;
             detectAndEmitNotifications(payload);
             setMonitoring(payload);
+            setLiveStreamConnected(true);
+            setLastSnapshotAt(Date.now());
+            setSnapshotStale(false);
             setError(null);
             setLoading(false);
           }
@@ -307,6 +317,7 @@ export function BillingMonitoringView({
           // use default message
         }
         authTerminatedRef.current = true;
+        setLiveStreamConnected(false);
         setError(message);
         setLoading(false);
         es?.close();
@@ -318,6 +329,7 @@ export function BillingMonitoringView({
         if (disposed || authTerminatedRef.current || typeof fetch !== 'function') {
           return;
         }
+        setLiveStreamConnected(false);
         void fetch('/api/owner/billing-stream?mode=snapshot', {
           credentials: 'same-origin',
         })
@@ -569,10 +581,26 @@ export function BillingMonitoringView({
             <h2 className="text-lg font-extrabold text-foreground">
               Live Billing Session Monitor
             </h2>
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase px-2.5 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-900 dark:text-emerald-200 border border-emerald-300 dark:border-emerald-800/70">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-pulse" />
-              Live Auto-Sync
-            </span>
+            {snapshotStale ? (
+              <span
+                role="status"
+                aria-label="Monitoring connection status: stale data"
+                className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase px-2.5 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/60 text-amber-950 dark:text-amber-100 border border-amber-300 dark:border-amber-700/70"
+              >
+                <span className="w-1.5 h-1.5 rounded-full bg-amber-700" />
+                Updates Interrupted · Showing Stale Data
+              </span>
+            ) : liveStreamConnected ? (
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase px-2.5 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-900 dark:text-emerald-200 border border-emerald-300 dark:border-emerald-800/70">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-pulse" />
+                Live Auto-Sync
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase px-2.5 py-0.5 rounded-full bg-elevated text-muted-foreground border border-border">
+                <span className="w-1.5 h-1.5 rounded-full bg-muted-foreground" />
+                Auto-Refresh · Polling
+              </span>
+            )}
           </div>
           <p className="text-xs text-muted-foreground mt-1">
             Real-time counter billing ON/OFF status, employee attribution, session sales totals, and line-item order audits. Operating hours (11:00 AM – 2:00 AM) are informational; billing activates automatically on counter login or first checkout and can be stopped via Owner Daily Closure.
@@ -590,6 +618,24 @@ export function BillingMonitoringView({
           <span>Refresh</span>
         </button>
       </div>
+
+      {/* Stale Data Warning (live stream / polling interrupted) */}
+      {snapshotStale && !error && (
+        <div
+          role="status"
+          aria-label="Stale Monitoring Data Warning"
+          className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/45 border border-amber-300 dark:border-amber-700/70 text-amber-950 dark:text-amber-100 text-xs font-semibold flex flex-wrap items-center gap-2.5"
+        >
+          <AlertCircle className="w-4 h-4 text-amber-700 dark:text-amber-300 shrink-0" />
+          <span>
+            Live updates are interrupted. Showing last known data
+            {lastSnapshotAt
+              ? ` from ${formatTimestampIST(new Date(lastSnapshotAt).toISOString())}`
+              : ''}
+            . Use Refresh to retry.
+          </span>
+        </div>
+      )}
 
       {/* Error Alert */}
       {error && (
