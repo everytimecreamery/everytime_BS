@@ -128,6 +128,13 @@ function getPaymentHonestyBadge(record: OfflineTransactionRecord): {
   }
 }
 
+/**
+ * Upper bound for settling the local IndexedDB recovery read. A stalled browser
+ * storage read must surface a controlled error instead of an endless
+ * "Reading IndexedDB..." state.
+ */
+export const LOCAL_RECOVERY_TIMEOUT_MS = 12_000;
+
 export function StaffOfflineRecoveryShell({
   onRestoreLivePos,
   probeHealthImpl = probeBackendHealth,
@@ -164,11 +171,23 @@ export function StaffOfflineRecoveryShell({
   const isRestoringRef = useRef(false);
 
   // 1. Recover durable IndexedDB transactions, active cart drafts, and non-sensitive shift metadata
-  useEffect(() => {
-    let cancelled = false;
+  const recoveryRunIdRef = useRef(0);
 
-    const runRecovery = async () => {
-      try {
+  const runLocalRecovery = useCallback(async () => {
+    const runId = recoveryRunIdRef.current + 1;
+    recoveryRunIdRef.current = runId;
+
+    // Bounded watchdog: a stalled local storage read must never leave the shell
+    // stuck on "Reading IndexedDB..." or reporting a false empty outbox.
+    const watchdog = setTimeout(() => {
+      if (recoveryRunIdRef.current !== runId) return;
+      setIsRecoveringLocal(false);
+      setLocalRecoveryError(
+        'Local IndexedDB recovery did not finish in time. The pending order count is not confirmed yet — retry the local read.'
+      );
+    }, LOCAL_RECOVERY_TIMEOUT_MS);
+
+    try {
         let idbRecords: OfflineTransactionRecord[] = [];
         let drafts: PosOrder[] = [];
         let nextActiveDraftId = '';
@@ -236,32 +255,46 @@ export function StaffOfflineRecoveryShell({
           }
         }
 
-        if (cancelled) return;
+        if (recoveryRunIdRef.current !== runId) return;
         setLocalRecoveryError(idbError);
         setRecoveredTransactions(idbRecords);
         setRecoveredDrafts(drafts);
         setActiveDraftId(nextActiveDraftId);
         setCachedSessionMeta(sessionCtx);
         setLastSuccessfulSyncAt(lastSyncIso);
-      } catch (err) {
-        if (cancelled) return;
-        setLocalRecoveryError(
-          err instanceof Error
-            ? err.message
-            : 'Unable to read local IndexedDB recovery store.'
-        );
-      } finally {
-        if (!cancelled) {
-          setIsRecoveringLocal(false);
-        }
+    } catch (err) {
+      if (recoveryRunIdRef.current !== runId) return;
+      setLocalRecoveryError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to read local IndexedDB recovery store.'
+      );
+    } finally {
+      clearTimeout(watchdog);
+      if (recoveryRunIdRef.current === runId) {
+        setIsRecoveringLocal(false);
       }
-    };
-
-    void runRecovery();
-    return () => {
-      cancelled = true;
-    };
+    }
   }, []);
+
+  useEffect(() => {
+    // Deferred to a macrotask so recovery state changes never happen synchronously
+    // inside the effect body (same pattern as the connectivity check below).
+    const initialTimer = setTimeout(() => {
+      void runLocalRecovery();
+    }, 0);
+    return () => {
+      clearTimeout(initialTimer);
+      // Invalidate any in-flight recovery run on unmount / StrictMode remount.
+      recoveryRunIdRef.current += 1;
+    };
+  }, [runLocalRecovery]);
+
+  const handleRetryLocalRecovery = useCallback(() => {
+    setIsRecoveringLocal(true);
+    setLocalRecoveryError(null);
+    void runLocalRecovery();
+  }, [runLocalRecovery]);
 
   // 2. Honest connectivity & authentication verification (strictly network-only /api/pos/health)
   const verifyConnectivityAndAuth = useCallback(
@@ -456,6 +489,12 @@ export function StaffOfflineRecoveryShell({
         isSyncing={false}
         lastSuccessfulSyncAt={lastSuccessfulSyncAt}
         terminalNumber={terminalNumber}
+        isRecoveringLocal={isRecoveringLocal}
+        outboxUnverified={
+          !isRecoveringLocal &&
+          Boolean(localRecoveryError) &&
+          recoveredTransactions.length === 0
+        }
         persistenceError={localRecoveryError}
         offlineShellReady={showOfflineShellReady}
         authRequiredOffline={authRecoveryState !== 'VERIFIED_RESTORING'}
@@ -548,9 +587,21 @@ export function StaffOfflineRecoveryShell({
             <span>
               {isRecoveringLocal
                 ? 'Reading IndexedDB...'
-                : `Recovered: ${pendingTransactions.length} Pending · ${nonEmptyDrafts.length} Active Draft(s)`}
+                : localRecoveryError && recoveredTransactions.length === 0
+                  ? 'Local Queue Unverified'
+                  : `Recovered: ${pendingTransactions.length} Pending · ${nonEmptyDrafts.length} Active Draft(s)`}
             </span>
           </span>
+          {!isRecoveringLocal && localRecoveryError && (
+            <button
+              type="button"
+              onClick={handleRetryLocalRecovery}
+              className="px-2.5 py-1 rounded-lg bg-card hover:bg-muted border border-border text-foreground font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5 text-brand" />
+              <span>Retry Local Read</span>
+            </button>
+          )}
         </div>
       </section>
 
@@ -575,7 +626,11 @@ export function StaffOfflineRecoveryShell({
               </div>
             </div>
             <span className="px-2.5 py-1 rounded-lg bg-amber-100 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-700/70 text-amber-950 dark:text-amber-100 text-xs font-black tabular-nums">
-              {pendingTransactions.length} Pending Sync
+              {isRecoveringLocal
+                ? 'Reading IndexedDB...'
+                : localRecoveryError && recoveredTransactions.length === 0
+                  ? 'Unverified'
+                  : `${pendingTransactions.length} Pending Sync`}
             </span>
           </div>
 
@@ -583,6 +638,16 @@ export function StaffOfflineRecoveryShell({
             {isRecoveringLocal ? (
               <div className="py-10 text-center text-xs text-muted-foreground">
                 Recovering local transaction queue from IndexedDB...
+              </div>
+            ) : recoveredTransactions.length === 0 && localRecoveryError ? (
+              <div className="py-10 text-center space-y-1.5">
+                <p className="text-sm font-bold text-foreground">
+                  Local offline queue could not be read
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  {localRecoveryError} Stored orders are not shown until the local
+                  read succeeds — this is not an empty outbox.
+                </p>
               </div>
             ) : recoveredTransactions.length === 0 ? (
               <div className="py-10 text-center space-y-1.5">

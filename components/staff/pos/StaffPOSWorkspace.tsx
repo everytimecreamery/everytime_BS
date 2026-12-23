@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useMemo, useEffect, useCallback, useRef, useLayoutEffect } from 'react';
 import {
   CategoryId,
   MenuItem,
@@ -32,18 +32,17 @@ import {
   recalculateOrderTotals,
   sanitizeRestoredDraftOrders,
   syncSessionTokenCounterFromOrders,
+  restoreTokenSeqWatermark,
 } from '@/lib/pos/order';
 import {
   prepareLiveCheckout,
   pushOrderToDatabase,
-  syncOfflineOrderToDatabase,
   classifySyncError,
 } from '@/lib/supabase/orders';
 import {
   normalizeAndValidatePayments,
   computeOrderCheckoutFingerprint,
 } from '@/lib/pos/payments';
-import type { SplitPaymentTenderInput } from '@/app/actions/orders';
 import {
   setLiveCheckoutToken,
   getValidLiveCheckoutToken,
@@ -51,17 +50,21 @@ import {
   clearAllLiveCheckoutTokens,
 } from '@/lib/pos/liveCheckoutTokenStore';
 import {
-  addOrderToHistory,
   addOrderToHistoryWithStatus,
   clearStaleAuthRequirementsInOrderHistory,
+  DEGRADED_LOCALSTORAGE_CHECKOUT_WARNING,
+  hasUnrecoveredLocalStorageOrders,
   isLegacyLocalOnlyOrder,
   loadOrderHistory,
   markOrderSyncedInHistory,
   markOrderPendingOwnerReviewInHistory,
   markOrderRejectedInHistory,
   markOrderSyncFailedInHistory,
+  recoverLocalStorageOrdersToIndexedDB,
   saveOrderHistoryWithStatus,
-  shouldSyncIndexedDbOrderToHistoryMirror,
+  syncIndexedDbRecordsToHistoryMirror,
+  persistOrderDurably as persistOrderDurablyLib,
+  type PersistOrderOutcome,
 } from '@/lib/pos/orderHistory';
 import {
   buildOfflineTransactionRecord,
@@ -76,8 +79,8 @@ import {
   recoverInterruptedSyncingTransactions,
   saveCachedSessionContext,
   saveDraftTicketsToIndexedDB,
-  saveOfflineTransactionRecord,
   transitionOfflineTransactionRecord,
+  validateCachedSessionContext,
   type OfflineTransactionRecord,
 } from '@/lib/offline/indexedDb';
 import {
@@ -172,7 +175,6 @@ export function StaffPOSWorkspace({
   const refreshActorForStaleAuthClearRef = useRef(false);
   const [staleAuthClearRetrySignal, setStaleAuthClearRetrySignal] = useState(0);
   const ordersRef = useRef<PosOrder[]>(orders);
-  ordersRef.current = orders;
 
   // Server-confirmed checkout submission lock, error, and pre-payment catalog diff state
   const [isCheckoutSubmitting, setIsCheckoutSubmitting] = useState(false);
@@ -217,12 +219,22 @@ export function StaffPOSWorkspace({
     createInitialConnectivitySnapshot()
   );
   const connectivityRef = useRef<ConnectivitySnapshot>(connectivity);
-  connectivityRef.current = connectivity;
   const [isOfflineBillingContinuity, setIsOfflineBillingContinuity] = useState(false);
   const lastConfirmedBillingRef = useRef<TerminalBillingStatusSnapshot | null>(null);
   const [lastSuccessfulSyncAt, setLastSuccessfulSyncAt] = useState<string | null>(null);
   const [manualAttentionCount, setManualAttentionCount] = useState<number>(0);
-  const [localPersistenceError, setLocalPersistenceError] = useState<string | null>(null);
+  const [localPersistenceError, setLocalPersistenceErrorState] = useState<string | null>(null);
+  const localPersistenceErrorRef = useRef<string | null>(null);
+  const setLocalPersistenceError = useCallback((next: string | null) => {
+    localPersistenceErrorRef.current = next;
+    setLocalPersistenceErrorState(next);
+  }, []);
+  const [isDegradedLocalStorage, setIsDegradedLocalStorageState] = useState(false);
+  const isDegradedLocalStorageRef = useRef(false);
+  const setIsDegradedLocalStorage = useCallback((next: boolean) => {
+    isDegradedLocalStorageRef.current = next;
+    setIsDegradedLocalStorageState(next);
+  }, []);
   const [isOutboxRehydrated, setIsOutboxRehydrated] = useState(false);
   const [serverVerifiedStaffActor, setServerVerifiedStaffActor] =
     useState<SyncActorContext | null>(null);
@@ -230,6 +242,12 @@ export function StaffPOSWorkspace({
     authenticatedActor?.authType === 'staff_pin' &&
     authenticatedActor.staffMemberId
   );
+
+  // Keep render-time ref mirrors up to date without mutating refs during render.
+  useLayoutEffect(() => {
+    ordersRef.current = orders;
+    connectivityRef.current = connectivity;
+  }, [orders, connectivity]);
 
   const [selectedStaffMemberId, setSelectedStaffMemberId] = useState<string>(
     () => {
@@ -355,16 +373,16 @@ export function StaffPOSWorkspace({
       if (!authExpired && !continuitySnapshot && isIndexedDBAvailable()) {
         const cachedRes = await loadCachedSessionContext();
         const cached = cachedRes.data;
-        const storeMatches =
-          !authenticatedActor?.storeId ||
-          !cached?.storeId ||
-          cached.storeId === authenticatedActor.storeId;
-        const staffMatches =
-          !isPinAuthenticatedStaff ||
-          !authenticatedActor?.staffMemberId ||
-          cached?.staffMemberId === authenticatedActor.staffMemberId;
+        // Fail closed: missing or mismatched store/staff identity must never be
+        // inherited from another actor's cached session context. Also enforces the
+        // documented 12-hour Staff session TTL against the snapshot's cachedAt.
+        const cachedValidation = validateCachedSessionContext(cached, {
+          storeId: authenticatedActor?.storeId ?? null,
+          staffMemberId: authenticatedActor?.staffMemberId ?? null,
+          requireStaffIdentity: isPinAuthenticatedStaff,
+        });
 
-        if (cached && storeMatches && staffMatches) {
+        if (cached && cachedValidation.valid) {
           continuitySnapshot = {
             server_now: cached.cachedAt,
             store: { id: cached.storeId, name: 'Everytime Creamery' },
@@ -539,8 +557,11 @@ export function StaffPOSWorkspace({
         const errKind = classifySyncError(errMsg);
         await applyOfflineContinuityFallback(errMsg, errKind === 'auth_expired');
       }
-    } catch (err: any) {
-      const errMsg = err?.message || 'Unable to verify billing session status from server.';
+    } catch (err: unknown) {
+      const errMsg =
+        err && typeof err === 'object' && 'message' in err
+          ? String((err as { message: unknown }).message)
+          : 'Unable to verify billing session status from server.';
       const errKind = classifySyncError(errMsg);
       await applyOfflineContinuityFallback(errMsg, errKind === 'auth_expired');
     } finally {
@@ -627,40 +648,79 @@ export function StaffPOSWorkspace({
             setLastSuccessfulSyncAt(lastSyncRes.data.value);
           }
 
-          const idbRecords = idbRes.data || [];
-          const idbById = new Map(idbRecords.map((r) => [r.localId, r]));
+          if (!idbRes.ok) {
+            // Fail closed: never treat an unreadable IndexedDB store as empty,
+            // and never overwrite existing IndexedDB records from a stale localStorage mirror.
+            setIsDegradedLocalStorage(true);
+            setLocalPersistenceError(
+              idbRes.error
+                ? `Unable to read offline IndexedDB store (${idbRes.error}). Local storage recovery paused to protect existing records.`
+                : 'Unable to read offline IndexedDB store. Local storage recovery paused to protect existing records.'
+            );
+          } else {
+            const idbRecords = idbRes.data || [];
+            const idbById = new Map(idbRecords.map((r) => [r.localId, r]));
 
-          // Merge IndexedDB records into localStorage mirror non-destructively,
-          // ensuring lifecycleState, requiresCashierSwitch, identity, and audit changes
-          // stay synchronized even when syncStatus is unchanged (e.g. both SYNC_FAILED).
-          for (const rec of idbRecords) {
-            const asOrder = offlineRecordToPosOrder(rec);
-            const existingLocal = history.find((h) => h.id === rec.localId);
-            if (shouldSyncIndexedDbOrderToHistoryMirror(existingLocal, asOrder)) {
-              addOrderToHistory(asOrder);
+            // Merge IndexedDB records into localStorage mirror non-destructively,
+            // ensuring lifecycleState, requiresCashierSwitch, identity, and audit changes
+            // stay synchronized even when syncStatus is unchanged (e.g. both SYNC_FAILED).
+            const idbOrders = idbRecords.map(offlineRecordToPosOrder);
+            const mirrorRes = syncIndexedDbRecordsToHistoryMirror(idbOrders);
+            let mountMirrorError: string | null = null;
+            if (mirrorRes.ok && mirrorRes.records) {
+              history = mirrorRes.records;
+            } else if (!mirrorRes.ok) {
+              mountMirrorError = mirrorRes.quotaExceeded
+                ? 'Warning: localStorage order history mirror storage is full. Durable IndexedDB records are preserved.'
+                : mirrorRes.error ||
+                  'Warning: failed to refresh local order history mirror. Durable IndexedDB records are preserved.';
+              console.warn(
+                'Staff POS mount order-history mirror refresh failed (non-fatal; durable IndexedDB preserved):',
+                mountMirrorError
+              );
             }
-          }
 
-          // Import any actionable UUID orders present only in localStorage into IndexedDB
-          for (const h of history) {
-            if (!isLegacyLocalOnlyOrder(h) && !idbById.has(h.id) && h.status === 'COMPLETED') {
-              const targetState = mapOrderToLifecycleState(h);
-              const rec = buildOfflineTransactionRecord({
-                order: h,
-                state: targetState,
-                storeId: h.storeId ?? authenticatedActor?.storeId ?? null,
-                cashierId: h.cashierId ?? null,
-                authType: h.cashierId
-                  ? 'supabase'
-                  : h.staffMemberId
-                    ? 'staff_pin'
-                    : authenticatedActor?.authType ?? null,
-              });
-              await saveOfflineTransactionRecord(rec);
+            // Recover any completed UUID orders present only in localStorage into IndexedDB
+            // without inventing missing attribution, auto-finalizing, or discarding on failure.
+            const recoveryRes = await recoverLocalStorageOrdersToIndexedDB(
+              history,
+              new Set(idbById.keys())
+            );
+            if (cancelled) return;
+            if (recoveryRes.failed.length > 0) {
+              const firstFailure = recoveryRes.failed[0];
+              setIsDegradedLocalStorage(true);
+              setLocalPersistenceError(
+                `Failed to recover ${recoveryRes.failed.length} locally saved order(s) into IndexedDB (${firstFailure.error}). Order(s) remain in browser local storage and are not yet confirmed for automatic sync.`
+              );
+            } else {
+              const verifiedIdbIds = new Set<string>([
+                ...idbById.keys(),
+                ...recoveryRes.importedIds,
+              ]);
+              const stillUnrecovered = hasUnrecoveredLocalStorageOrders(
+                history,
+                verifiedIdbIds
+              );
+              setIsDegradedLocalStorage(stillUnrecovered);
+              if (mountMirrorError) {
+                setLocalPersistenceError(mountMirrorError);
+              } else if (stillUnrecovered) {
+                setLocalPersistenceError(DEGRADED_LOCALSTORAGE_CHECKOUT_WARNING);
+              } else {
+                setLocalPersistenceError(null);
+              }
             }
-          }
 
-          history = loadOrderHistory();
+            history = loadOrderHistory();
+          }
+        } else if (hasUnrecoveredLocalStorageOrders(history, null)) {
+          setIsDegradedLocalStorage(true);
+          setLocalPersistenceError(DEGRADED_LOCALSTORAGE_CHECKOUT_WARNING);
+        }
+
+        if (isIndexedDBAvailable()) {
+          await restoreTokenSeqWatermark();
         }
 
         if (history.length > 0) {
@@ -714,7 +774,13 @@ export function StaffPOSWorkspace({
     return () => {
       cancelled = true;
     };
-  }, [isPinAuthenticatedStaff, authenticatedActor?.storeId, authenticatedActor?.authType]);
+  }, [
+    isPinAuthenticatedStaff,
+    authenticatedActor?.storeId,
+    authenticatedActor?.authType,
+    setIsDegradedLocalStorage,
+    setLocalPersistenceError,
+  ]);
 
   // 2. Persist active PROCESSING tickets to localStorage & IndexedDB on every mutation
   useEffect(() => {
@@ -839,8 +905,7 @@ export function StaffPOSWorkspace({
         serverReviewStatus?: 'PENDING_REVIEW' | 'APPROVED' | 'REJECTED' | null;
         lastTimeoutUncertain?: boolean;
       }
-    ): Promise<{ ok: boolean; error?: string }> => {
-      setLocalPersistenceError(null);
+    ): Promise<PersistOrderOutcome> => {
       const storeId =
         order.storeId || billingStatus?.store?.id || authenticatedActor?.storeId || null;
       const actorAuthType = authenticatedActor?.authType ?? null;
@@ -850,95 +915,66 @@ export function StaffPOSWorkspace({
         (actorAuthType === 'supabase'
           ? actorId || billingStatus?.actor?.id || null
           : null);
-      const lastTimeoutUncertain = Boolean(
-        extra?.lastTimeoutUncertain ?? order.lastTimeoutUncertain
-      );
-
-      if (isIndexedDBAvailable()) {
-        const initialRecord = buildOfflineTransactionRecord({
-          order,
-          state: 'LOCAL_PERSISTED',
-          storeId,
-          cashierId,
-          authType: authenticatedActor?.authType ?? null,
-          lastTimeoutUncertain,
-        });
-        const firstWrite = await saveOfflineTransactionRecord(initialRecord);
-        if (!firstWrite.ok) {
-          const errMsg =
-            firstWrite.error ||
-            'Local IndexedDB storage failed. Order was NOT saved locally.';
-          setLocalPersistenceError(errMsg);
-          return { ok: false, error: errMsg };
-        }
-
-        if (targetState !== 'LOCAL_PERSISTED') {
-          if (targetState === 'COMPLETED') {
-            await transitionOfflineTransactionRecord(order.id, 'SERVER_CONFIRMED', {
-              serverOrderId: order.id,
-              serverToken: extra?.serverToken || order.token,
-              serverBusinessDate: extra?.serverBusinessDate || order.businessDate || null,
-              serverReceivedAt: extra?.serverReceivedAt || new Date().toISOString(),
-              lastError: null,
-              lastErrorKind: null,
-            });
-          } else if (targetState === 'RETRYABLE_FAILURE') {
-            await transitionOfflineTransactionRecord(order.id, 'PENDING_SYNC');
-          }
-          const transRes = await transitionOfflineTransactionRecord(
-            order.id,
-            targetState,
-            {
-              ...(extra?.serverToken ? { serverToken: extra.serverToken } : {}),
-              ...(extra?.serverBusinessDate
-                ? { serverBusinessDate: extra.serverBusinessDate }
-                : {}),
-              ...(extra?.serverReceivedAt
-                ? { serverReceivedAt: extra.serverReceivedAt }
-                : {}),
-              ...(extra?.serverReviewStatus
-                ? { serverReviewStatus: extra.serverReviewStatus }
-                : {}),
-            }
-          );
-          if (!transRes.ok) {
-            const errMsg = transRes.error || 'Failed to update transaction state in IndexedDB.';
-            setLocalPersistenceError(errMsg);
-            return { ok: false, error: errMsg };
-          }
-        }
-
-        const mirrorRes = addOrderToHistoryWithStatus({
-          ...order,
-          storeId,
-          cashierId,
-          lifecycleState: targetState,
-          lastTimeoutUncertain,
-        });
-        if (!mirrorRes.ok && mirrorRes.quotaExceeded) {
-          setLocalPersistenceError(
-            'Warning: localStorage mirror quota full (durable IndexedDB copy is preserved).'
-          );
-        }
-        return { ok: true };
-      }
-
-      // Fallback when IndexedDB is unavailable in runtime (e.g. jsdom unit tests)
-      const fallbackWrite = addOrderToHistoryWithStatus({
-        ...order,
+      const outcome = await persistOrderDurablyLib({
+        order,
+        targetState,
         storeId,
         cashierId,
-        lifecycleState: targetState,
-        lastTimeoutUncertain,
+        authType: authenticatedActor?.authType ?? null,
+        lastTimeoutUncertain: extra?.lastTimeoutUncertain ?? order.lastTimeoutUncertain,
+        extra,
       });
-      if (!fallbackWrite.ok) {
-        const errMsg = fallbackWrite.quotaExceeded
-          ? 'Browser local storage quota exceeded. Order was NOT saved — free storage or retry online.'
-          : fallbackWrite.error || 'Local storage write failed. Order was NOT saved.';
-        setLocalPersistenceError(errMsg);
-        return { ok: false, error: errMsg };
+      if (outcome.kind === 'failed' || outcome.kind === 'uncertain') {
+        setLocalPersistenceError(outcome.error);
+      } else if (outcome.kind === 'durable') {
+        if (isDegradedLocalStorageRef.current) {
+          // Do not clear degraded status merely because this new order saved durably:
+          // verify no earlier actionable localStorage-only orders remain unrecovered.
+          let stillUnrecovered = true;
+          try {
+            const idbCheck = await getAllOfflineTransactionRecords();
+            if (idbCheck.ok) {
+              const verifiedIdbIds = new Set(
+                (idbCheck.data || []).map((r) => r.localId)
+              );
+              stillUnrecovered = hasUnrecoveredLocalStorageOrders(
+                loadOrderHistory(),
+                verifiedIdbIds
+              );
+            }
+          } catch {
+            stillUnrecovered = true;
+          }
+
+          if (stillUnrecovered) {
+            setIsDegradedLocalStorage(true);
+            setLocalPersistenceError(
+              localPersistenceErrorRef.current ||
+                DEGRADED_LOCALSTORAGE_CHECKOUT_WARNING
+            );
+          } else {
+            setIsDegradedLocalStorage(false);
+            setLocalPersistenceError(
+              outcome.mirror === 'degraded' && outcome.warning
+                ? outcome.warning
+                : null
+            );
+          }
+        } else {
+          setIsDegradedLocalStorage(false);
+          setLocalPersistenceError(
+            outcome.mirror === 'degraded' && outcome.warning
+              ? outcome.warning
+              : null
+          );
+        }
+      } else if (outcome.kind === 'fallback') {
+        setIsDegradedLocalStorage(true);
+        setLocalPersistenceError(
+          outcome.warning || DEGRADED_LOCALSTORAGE_CHECKOUT_WARNING
+        );
       }
-      return { ok: true };
+      return outcome;
     },
     [
       authenticatedActor?.actorId,
@@ -946,6 +982,8 @@ export function StaffPOSWorkspace({
       authenticatedActor?.storeId,
       billingStatus?.actor?.id,
       billingStatus?.store?.id,
+      setIsDegradedLocalStorage,
+      setLocalPersistenceError,
     ]
   );
 
@@ -1032,13 +1070,16 @@ export function StaffPOSWorkspace({
                   buildOfflineTransactionRecord({
                     order: o,
                     state: mapOrderToLifecycleState(o),
-                    storeId: o.storeId ?? actorContext.storeId,
+                    storeId: o.storeId ?? null,
                     cashierId: o.cashierId ?? null,
-                    authType: o.cashierId
-                      ? 'supabase'
-                      : o.staffMemberId
-                        ? 'staff_pin'
-                        : actorContext.authType,
+                    authType:
+                      o.cashierAuthType !== undefined
+                        ? o.cashierAuthType
+                        : o.cashierId
+                          ? 'supabase'
+                          : o.staffMemberId
+                            ? 'staff_pin'
+                            : null,
                   })
                 );
             },
@@ -1180,15 +1221,16 @@ export function StaffPOSWorkspace({
                 ? buildOfflineTransactionRecord({
                   order: updatedOrder,
                   state: nextState,
-                  storeId: updatedOrder.storeId ?? actorContext.storeId,
+                  storeId: updatedOrder.storeId ?? null,
                   cashierId: updatedOrder.cashierId ?? null,
                   authType:
-                    updatedOrder.cashierAuthType ??
-                    (updatedOrder.cashierId
-                      ? 'supabase'
-                      : updatedOrder.staffMemberId
-                        ? 'staff_pin'
-                        : actorContext.authType),
+                    updatedOrder.cashierAuthType !== undefined
+                      ? updatedOrder.cashierAuthType
+                      : updatedOrder.cashierId
+                        ? 'supabase'
+                        : updatedOrder.staffMemberId
+                          ? 'staff_pin'
+                          : null,
                 })
                 : null;
             },
@@ -1209,8 +1251,22 @@ export function StaffPOSWorkspace({
         // Mirror IDB states back into orderHistory
         if (useIdb) {
           const idbRes = await getAllOfflineTransactionRecords();
-          for (const rec of idbRes.data || []) {
-            addOrderToHistory(offlineRecordToPosOrder(rec));
+          if (idbRes.ok) {
+            const records = (idbRes.data || []).map(offlineRecordToPosOrder);
+            const mirrorRes = syncIndexedDbRecordsToHistoryMirror(records);
+            if (!mirrorRes.ok) {
+              setLocalPersistenceError(
+                mirrorRes.quotaExceeded
+                  ? 'Warning: localStorage order history mirror storage is full. Durable IndexedDB records are preserved.'
+                  : mirrorRes.error ||
+                    'Warning: failed to refresh local order history mirror. Durable IndexedDB records are preserved.'
+              );
+            } else if (
+              !isDegradedLocalStorageRef.current &&
+              localPersistenceErrorRef.current?.includes('order history mirror')
+            ) {
+              setLocalPersistenceError(null);
+            }
           }
         }
 
@@ -1320,6 +1376,7 @@ export function StaffPOSWorkspace({
       refreshBillingStatus,
       refreshCatalog,
       refreshSyncCounters,
+      setLocalPersistenceError,
     ]
   );
 
@@ -1464,6 +1521,7 @@ export function StaffPOSWorkspace({
     staleAuthClearRetrySignal,
     refreshBillingStatus,
     refreshSyncCounters,
+    setLocalPersistenceError,
   ]);
 
   // A different, logged-out, or unauthenticated Staff actor must never inherit a
@@ -1528,8 +1586,22 @@ export function StaffPOSWorkspace({
       }
       if (isIndexedDBAvailable()) {
         void getAllOfflineTransactionRecords().then((res) => {
-          for (const rec of res.data || []) {
-            addOrderToHistory(offlineRecordToPosOrder(rec));
+          if (res.ok) {
+            const records = (res.data || []).map(offlineRecordToPosOrder);
+            const mirrorRes = syncIndexedDbRecordsToHistoryMirror(records);
+            if (!mirrorRes.ok) {
+              setLocalPersistenceError(
+                mirrorRes.quotaExceeded
+                  ? 'Warning: localStorage order history mirror storage is full. Durable IndexedDB records are preserved.'
+                  : mirrorRes.error ||
+                    'Warning: failed to refresh local order history mirror. Durable IndexedDB records are preserved.'
+              );
+            } else if (
+              !isDegradedLocalStorageRef.current &&
+              localPersistenceErrorRef.current?.includes('order history mirror')
+            ) {
+              setLocalPersistenceError(null);
+            }
           }
           refreshSyncCounters();
         });
@@ -1634,6 +1706,7 @@ export function StaffPOSWorkspace({
     refreshBillingStatus,
     refreshCatalog,
     refreshSyncCounters,
+    setLocalPersistenceError,
   ]);
 
   // After a cold offline recovery reload into the live authenticated Staff POS,
@@ -2425,7 +2498,7 @@ export function StaffPOSWorkspace({
               serverReviewStatus: isRejected ? 'REJECTED' : 'PENDING_REVIEW',
             }
           );
-          if (!persistRes.ok) {
+          if (persistRes.kind === 'failed' || persistRes.kind === 'uncertain') {
             setCheckoutError(formatCheckoutError(persistRes.error, 'unknown'));
             return;
           }
@@ -2470,7 +2543,7 @@ export function StaffPOSWorkspace({
             serverReceivedAt: confirmedSyncedAt,
           }
         );
-        if (!persistRes.ok) {
+        if (persistRes.kind === 'failed' || persistRes.kind === 'uncertain') {
           setCheckoutError(formatCheckoutError(persistRes.error, 'unknown'));
           return;
         }
@@ -2531,9 +2604,12 @@ export function StaffPOSWorkspace({
           }
         });
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       // Transport exception (e.g., lost HTTP response / request timeout after server commit)
-      const rawErr = err?.message || 'Unexpected network error while confirming checkout.';
+      const rawErr =
+        err && typeof err === 'object' && 'message' in err
+          ? String((err as { message: unknown }).message)
+          : 'Unexpected network error while confirming checkout.';
       let kind = classifySyncError(rawErr);
       if (kind === 'unknown') {
         kind = 'network';
@@ -2676,7 +2752,9 @@ export function StaffPOSWorkspace({
         cloudSyncError ||
         (hadNetworkFailure
           ? 'Queued offline while server connection was unavailable.'
-          : 'Saved locally in offline mode — awaiting synchronization.'),
+          : !isIndexedDBAvailable()
+            ? DEGRADED_LOCALSTORAGE_CHECKOUT_WARNING
+            : 'Saved locally in offline mode — awaiting synchronization.'),
       syncErrorKind: 'network',
       syncRequiresAuth: false,
       lastSyncAttemptAt: new Date().toISOString(),
@@ -2687,7 +2765,7 @@ export function StaffPOSWorkspace({
       hadNetworkFailure ? 'RETRYABLE_FAILURE' : 'PENDING_SYNC',
       { lastTimeoutUncertain: hasUncertainLiveAttempt }
     );
-    if (!persistRes.ok) {
+    if (persistRes.kind === 'failed' || persistRes.kind === 'uncertain') {
       // Fail loudly: do NOT clear cart or close payment dialog if local persistence failed!
       setCheckoutError(
         formatCheckoutError(
@@ -2730,6 +2808,7 @@ export function StaffPOSWorkspace({
         onOpenOrderHistory={() => setIsOrderHistoryOpen(true)}
         staffName={headerStaffName}
         terminalNumber={billingStatus?.terminal?.terminal_number || '01'}
+        staffAuthType={authenticatedActor?.authType}
       />
 
       {/* 1B. Read-Only Automatic Billing Session Status Bar */}
@@ -2758,6 +2837,7 @@ export function StaffPOSWorkspace({
         terminalNumber={billingStatus?.terminal?.terminal_number || '01'}
         isOfflineBillingContinuity={isOfflineBillingContinuity}
         persistenceError={localPersistenceError}
+        isDegradedStorage={isDegradedLocalStorage}
         offlineShellReady={pwaStatus.offlineShellReady}
         authRequiredOffline={syncRequiresAuth}
         updateAvailable={pwaStatus.updateAvailable}

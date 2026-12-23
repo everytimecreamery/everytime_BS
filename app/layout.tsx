@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from 'next';
 import { cookies } from 'next/headers';
 import { Geist, Geist_Mono } from 'next/font/google';
 import { ThemeProvider } from '@/components/theme/ThemeProvider';
+import { DevServiceWorkerReset } from '@/components/pwa/DevServiceWorkerReset';
 import {
   DEFAULT_THEME,
   THEME_COOKIE_NAME,
@@ -67,6 +68,9 @@ export default async function RootLayout({
           initialTheme={initialTheme}
           hasServerPreference={parsedCookieTheme !== null}
         >
+          {process.env.NODE_ENV === 'development' ? (
+            <DevServiceWorkerReset />
+          ) : null}
           {children}
         </ThemeProvider>
       </body>

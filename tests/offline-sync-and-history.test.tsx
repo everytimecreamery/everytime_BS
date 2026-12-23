@@ -786,6 +786,7 @@ describe('Offline POS Reconciliation, Local Order History & Cloud Sync Recovery'
         buildSeededOrder(offlineUuid, '#015', 14900, '2026-12-03T12:30:00Z', 'SYNC_FAILED', {
           syncError: 'Failed to fetch: offline',
           syncErrorKind: 'network',
+          storeId: TEST_AUTHENTICATED_ACTOR.storeId,
           terminalId: '00000000-0000-0000-0000-000000000002',
           billingSessionId: '55555555-5555-5555-5555-555555555551',
           staffMemberId: '44444444-4444-4444-4444-444444444441',

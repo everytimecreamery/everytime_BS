@@ -21,10 +21,15 @@ interface OfflineSyncStatusBarProps {
   manualAttentionCount: number;
   pendingOwnerReviewCount: number;
   isSyncing: boolean;
+  /** True while the local IndexedDB outbox is still being read; the pending count is not yet known. */
+  isRecoveringLocal?: boolean;
+  /** True when the local read failed, so an empty pending count cannot be trusted. */
+  outboxUnverified?: boolean;
   lastSuccessfulSyncAt: string | null;
   terminalNumber: string;
   isOfflineBillingContinuity?: boolean;
   persistenceError?: string | null;
+  isDegradedStorage?: boolean;
   offlineShellReady?: boolean;
   authRequiredOffline?: boolean;
   updateAvailable?: boolean;
@@ -55,8 +60,11 @@ export function OfflineSyncStatusBar({
   isSyncing,
   lastSuccessfulSyncAt,
   terminalNumber,
+  isRecoveringLocal = false,
+  outboxUnverified = false,
   isOfflineBillingContinuity = false,
   persistenceError = null,
+  isDegradedStorage = false,
   offlineShellReady = false,
   authRequiredOffline = false,
   updateAvailable = false,
@@ -79,7 +87,9 @@ export function OfflineSyncStatusBar({
       }
     : isOffline
       ? {
-          label: 'Offline Mode (Local IndexedDB)',
+          label: isDegradedStorage
+            ? 'Offline Mode (Degraded Local Storage)'
+            : 'Offline Mode (Local IndexedDB)',
           classes:
             'bg-amber-100 dark:bg-amber-950/60 text-amber-950 dark:text-amber-100 border-amber-300 dark:border-amber-700/70',
           Icon: WifiOff,
@@ -156,10 +166,28 @@ export function OfflineSyncStatusBar({
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
-        {isSyncing ? (
+        {isRecoveringLocal ? (
+          <span
+            role="status"
+            aria-label="Reading local offline outbox"
+            className="inline-flex items-center gap-1 font-bold text-muted-foreground"
+          >
+            <RefreshCw className="w-3 h-3 animate-spin" />
+            <span>Reading Local Outbox...</span>
+          </span>
+        ) : isSyncing ? (
           <span className="inline-flex items-center gap-1 font-bold text-brand">
             <RefreshCw className="w-3 h-3 animate-spin" />
             <span>Synchronizing...</span>
+          </span>
+        ) : outboxUnverified && pendingCount === 0 ? (
+          <span
+            role="status"
+            aria-label="Local offline outbox could not be verified"
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-red-100 dark:bg-red-950/60 border border-red-300 dark:border-red-800/70 text-red-900 dark:text-red-200 font-bold"
+          >
+            <ShieldAlert className="w-3 h-3" />
+            <span>Outbox Unverified</span>
           </span>
         ) : pendingCount > 0 ? (
           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-950/45 border border-amber-200 dark:border-amber-700/70 text-amber-900 dark:text-amber-200 font-bold tabular-nums">

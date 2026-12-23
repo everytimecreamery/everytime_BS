@@ -17,8 +17,8 @@ import {
 } from '@/lib/offline/indexedDb';
 import { clearStaleAuthRequirementsAfterStaffRelogin } from '@/lib/offline/syncEngine';
 import {
-  addOrderToHistory,
   clearStaleAuthRequirementsInOrderHistory,
+  syncIndexedDbRecordsToHistoryMirror,
 } from '@/lib/pos/orderHistory';
 import {
   ShieldCheck,
@@ -104,6 +104,10 @@ export function LoginPortal({ defaultMode = 'owner' }: LoginPortalProps) {
     contextKey: string;
     message: string;
   } | null>(null);
+  const [mirrorWarningState, setMirrorWarningState] = useState<{
+    contextKey: string;
+    message: string;
+  } | null>(null);
   const [isPending, startTransition] = useTransition();
   const isSubmittingRef = useRef(false);
 
@@ -115,6 +119,10 @@ export function LoginPortal({ defaultMode = 'owner' }: LoginPortalProps) {
     successState && successState.contextKey === urlContextKey
       ? successState.message
       : null;
+  const mirrorWarningMessage =
+    mirrorWarningState && mirrorWarningState.contextKey === urlContextKey
+      ? mirrorWarningState.message
+      : null;
 
   // Reset transient submission, redirect, mode override, and secret input state
   // whenever Next.js <Activity> hides this route on navigation away or when
@@ -123,6 +131,7 @@ export function LoginPortal({ defaultMode = 'owner' }: LoginPortalProps) {
     return () => {
       isSubmittingRef.current = false;
       setSuccessState(null);
+      setMirrorWarningState(null);
       setFormError(null);
       setModeOverride(null);
       setDismissedUrlErrorKey(null);
@@ -146,6 +155,7 @@ export function LoginPortal({ defaultMode = 'owner' }: LoginPortalProps) {
     if (isSubmittingRef.current || isPending || Boolean(successMessage)) return;
     setModeOverride({ contextKey: urlContextKey, mode: nextMode });
     setFormError(null);
+    setMirrorWarningState(null);
     if (urlErrorKey) {
       setDismissedUrlErrorKey(urlErrorKey);
     }
@@ -203,6 +213,7 @@ export function LoginPortal({ defaultMode = 'owner' }: LoginPortalProps) {
       return;
     }
     setFormError(null);
+    setMirrorWarningState(null);
 
     const trimmedCode = employeeCode.trim().toUpperCase();
     if (!trimmedCode || !pin) {
@@ -243,6 +254,7 @@ export function LoginPortal({ defaultMode = 'owner' }: LoginPortalProps) {
               staffMemberId: result.staff.id,
               actorId: result.staff.id,
             };
+            let mirrorWarning: string | null = null;
             try {
               let mirrorClearedIds: string[] = [];
               let durableClearSucceeded = true;
@@ -259,19 +271,56 @@ export function LoginPortal({ defaultMode = 'owner' }: LoginPortalProps) {
                   durableClearSucceeded = false;
                 } else {
                   mirrorClearedIds = clearRes.clearedIds;
-                  for (const rec of clearRes.updatedRecords) {
-                    addOrderToHistory(offlineRecordToPosOrder(rec));
+                  const mirrorRes = syncIndexedDbRecordsToHistoryMirror(
+                    clearRes.updatedRecords.map(offlineRecordToPosOrder)
+                  );
+                  if (!mirrorRes.ok) {
+                    mirrorWarning = mirrorRes.quotaExceeded
+                      ? 'Local order history mirror storage is full. Durable offline records are preserved and will refresh after opening POS.'
+                      : mirrorRes.error ||
+                        'Local order history mirror could not be refreshed. Durable offline records are preserved and will refresh after opening POS.';
+                    console.warn(
+                      'Staff login order-history mirror write failed (non-fatal; durable IndexedDB preserved):',
+                      mirrorWarning
+                    );
                   }
                 }
               }
-              if (durableClearSucceeded) {
-                clearStaleAuthRequirementsInOrderHistory(verifiedActor, {
-                  serverVerified: true,
-                  ...(useIdb ? { onlyOrderIds: mirrorClearedIds } : {}),
-                });
+              if (durableClearSucceeded && !mirrorWarning) {
+                const historyClearRes = clearStaleAuthRequirementsInOrderHistory(
+                  verifiedActor,
+                  {
+                    serverVerified: true,
+                    ...(useIdb ? { onlyOrderIds: mirrorClearedIds } : {}),
+                  }
+                );
+                if (!historyClearRes.ok) {
+                  mirrorWarning = historyClearRes.quotaExceeded
+                    ? 'Local order history mirror storage is full. Durable offline records are preserved and will refresh after opening POS.'
+                    : historyClearRes.error ||
+                      'Local order history mirror could not be refreshed. Durable offline records are preserved and will refresh after opening POS.';
+                  console.warn(
+                    'Staff login order-history stale-auth clear failed (non-fatal; durable IndexedDB preserved):',
+                    mirrorWarning
+                  );
+                }
               }
-            } catch {
+            } catch (err) {
               // Non-fatal: StaffPOSWorkspace will re-verify and clear after mount
+              mirrorWarning =
+                err instanceof Error && err.message
+                  ? `Local order history mirror refresh encountered an error (${err.message}). POS will rehydrate records after opening.`
+                  : 'Local order history mirror could not be refreshed. POS will rehydrate records after opening.';
+              console.warn(
+                'Staff login post-auth mirror sync threw (non-fatal; durable IndexedDB preserved):',
+                err
+              );
+            }
+            if (mirrorWarning) {
+              setMirrorWarningState({
+                contextKey: submitContextKey,
+                message: mirrorWarning,
+              });
             }
           }
           setSuccessState({
@@ -396,6 +445,20 @@ export function LoginPortal({ defaultMode = 'owner' }: LoginPortalProps) {
           >
             <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
             <div className="font-semibold">{successMessage}</div>
+          </div>
+        )}
+
+        {/* Recoverable Order-History Mirror Warning (non-blocking; preserves successful login) */}
+        {mirrorWarningMessage && (
+          <div
+            role="status"
+            aria-label="Order history mirror warning"
+            className="mt-3 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/45 border border-amber-200 dark:border-amber-700/70 text-amber-900 dark:text-amber-200 text-xs flex items-start gap-2"
+          >
+            <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+            <div className="flex-1 font-medium leading-relaxed">
+              {mirrorWarningMessage}
+            </div>
           </div>
         )}
 

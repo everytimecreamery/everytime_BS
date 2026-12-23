@@ -40,6 +40,15 @@ export const STORE_DRAFT_TICKETS = 'draft_tickets';
 export const STORE_SESSION_CONTEXT = 'session_context';
 export const STORE_SYNC_METADATA = 'sync_metadata';
 
+/**
+ * Minimum number of offline transaction records that retention pruning must always keep.
+ * The floor can never be lowered below this value by a caller.
+ */
+export const OFFLINE_MIN_RETENTION_RECORDS = 200;
+
+/** Number of business days (current + previous) that retention pruning must preserve. */
+export const OFFLINE_PROTECTED_BUSINESS_DAYS = 2;
+
 export type LocalPersistenceErrorCode =
   | 'IDB_UNAVAILABLE'
   | 'QUOTA_EXCEEDED'
@@ -52,6 +61,12 @@ export interface LocalPersistenceResult<T = void> {
   data?: T;
   error?: string;
   errorCode?: LocalPersistenceErrorCode;
+  /** Set only when the write first failed on quota exhaustion and the single emergency recovery path ran. */
+  quotaRecovery?: {
+    attempted: true;
+    prunedCount: number;
+    retrySucceeded: boolean;
+  };
 }
 
 export interface CashierAttributionRef {
@@ -551,10 +566,11 @@ export function offlineRecordToPosOrder(record: OfflineTransactionRecord): PosOr
 }
 
 /**
- * Durably persists or updates an OfflineTransactionRecord in IndexedDB.
+ * Performs exactly one durable write attempt of an OfflineTransactionRecord.
  * Enforces state machine transition validity when updating an existing record.
+ * Quota recovery is handled by `saveOfflineTransactionRecord` (single retry).
  */
-export async function saveOfflineTransactionRecord(
+async function writeOfflineTransactionRecordOnce(
   record: OfflineTransactionRecord
 ): Promise<LocalPersistenceResult<OfflineTransactionRecord>> {
   if (!record.localId || !isValidUUID(record.localId)) {
@@ -621,6 +637,278 @@ export async function saveOfflineTransactionRecord(
   } finally {
     db.close();
   }
+}
+
+const BUSINESS_DATE_STRING_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+
+function isValidBusinessDateString(value: unknown): value is string {
+  if (typeof value !== 'string' || !BUSINESS_DATE_STRING_PATTERN.test(value)) {
+    return false;
+  }
+  const [year, month, day] = value.split('-').map((n) => parseInt(n, 10));
+  const parsed = new Date(Date.UTC(year, month - 1, day));
+  return (
+    parsed.getUTCFullYear() === year &&
+    parsed.getUTCMonth() === month - 1 &&
+    parsed.getUTCDate() === day
+  );
+}
+
+function parseServerTimestampMs(value: unknown): number | null {
+  if (typeof value !== 'string' || value.trim() === '') return null;
+  const ms = new Date(value).getTime();
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/**
+ * Returns the `Asia/Kolkata` business date and the previous protected business date.
+ * Both dates come from the single existing resolver (`resolveBusinessDate`); the previous
+ * business date is resolved by shifting exactly 24 hours back and re-resolving.
+ */
+export function resolveOfflineRetentionBusinessDates(now?: Date | string): {
+  todayBusinessDate: string;
+  previousBusinessDate: string;
+} {
+  const nowDate = now === undefined ? new Date() : now instanceof Date ? now : new Date(now);
+  const safeNow = Number.isFinite(nowDate.getTime()) ? nowDate : new Date();
+  const todayBusinessDate = resolveBusinessDate(safeNow);
+  const previousBusinessDate = resolveBusinessDate(
+    new Date(safeNow.getTime() - 24 * 60 * 60 * 1000)
+  );
+  return { todayBusinessDate, previousBusinessDate };
+}
+
+/**
+ * Decides whether a single offline record may be pruned. Fails closed: any missing,
+ * invalid, or inconsistent confirmation metadata keeps the record.
+ *
+ * Eligibility (ALL required):
+ * - lifecycle state is exactly `COMPLETED` (not `SERVER_CONFIRMED`).
+ * - payment confirmation is server-confirmed.
+ * - review status is null/`APPROVED` (never pending or rejected review).
+ * - `serverOrderId` is a valid, non-empty UUID.
+ * - `serverReceivedAt` is a valid timestamp.
+ * - `serverBusinessDate` is a valid business date strictly older than the previous
+ *   protected business day. `serverBusinessDate` is the authoritative eligibility date
+ *   for a server-confirmed record (`businessDate` is the claimed local date).
+ */
+export function isOfflineRecordEligibleForPruning(
+  record: OfflineTransactionRecord,
+  previousBusinessDate: string
+): boolean {
+  if (!record || typeof record !== 'object') return false;
+  if (record.state !== 'COMPLETED') return false;
+  if (record.paymentConfirmationStatus !== 'SERVER_CONFIRMED') return false;
+  if (record.serverReviewStatus !== null && record.serverReviewStatus !== undefined) {
+    if (record.serverReviewStatus !== 'APPROVED') return false;
+  }
+  if (
+    typeof record.serverOrderId !== 'string' ||
+    record.serverOrderId.trim() === '' ||
+    !isValidUUID(record.serverOrderId)
+  ) {
+    return false;
+  }
+  if (parseServerTimestampMs(record.serverReceivedAt) === null) return false;
+  if (!isValidBusinessDateString(record.serverBusinessDate)) return false;
+  if (!isValidBusinessDateString(previousBusinessDate)) return false;
+  return record.serverBusinessDate < previousBusinessDate;
+}
+
+export interface OfflineRetentionEvaluation {
+  todayBusinessDate: string;
+  previousBusinessDate: string;
+  minRetention: number;
+  totalRecords: number;
+  /** Records that satisfy every pruning-eligibility condition (before protections). */
+  eligibleIds: string[];
+  /** Ids that will be deleted: eligible, outside the protected business days, outside the newest `minRetention` and not explicitly preserved. */
+  prunableIds: string[];
+  /** Records with a valid business date inside the protected current/previous window. */
+  businessDayProtectedIds: string[];
+  /** The newest `minRetention` records, always retained. */
+  minimumProtectedIds: string[];
+  /** Records retained because the caller preserved them (for example the record being written). */
+  explicitlyPreservedIds: string[];
+  /** Non-eligible records, retained because eligibility could not be established safely. */
+  ineligibleRetainedIds: string[];
+}
+
+/**
+ * Pure, deterministic retention evaluation shared by normal and emergency cleanup.
+ *
+ * Ordering for the 200-record floor: newest first by `serverReceivedAt`, tie-broken by
+ * `localId` ascending. Records with a missing/invalid `serverReceivedAt` are treated as
+ * newest so ambiguity never removes them.
+ */
+export function evaluateOfflineRetention(
+  records: readonly OfflineTransactionRecord[],
+  options: {
+    now?: Date | string;
+    minRetention?: number;
+    preserveLocalIds?: readonly string[];
+  } = {}
+): OfflineRetentionEvaluation {
+  const { todayBusinessDate, previousBusinessDate } = resolveOfflineRetentionBusinessDates(
+    options.now
+  );
+  const requestedFloor = options.minRetention;
+  const minRetention = Math.max(
+    OFFLINE_MIN_RETENTION_RECORDS,
+    Number.isInteger(requestedFloor) ? (requestedFloor as number) : OFFLINE_MIN_RETENTION_RECORDS
+  );
+  const preserve = new Set(
+    (options.preserveLocalIds ?? []).filter((id): id is string => typeof id === 'string' && id !== '')
+  );
+
+  const all = Array.isArray(records) ? records : [];
+  const ordered = [...all].sort((a, b) => {
+    const aMs = parseServerTimestampMs(a?.serverReceivedAt) ?? Number.POSITIVE_INFINITY;
+    const bMs = parseServerTimestampMs(b?.serverReceivedAt) ?? Number.POSITIVE_INFINITY;
+    if (aMs !== bMs) return bMs - aMs;
+    return String(a?.localId ?? '').localeCompare(String(b?.localId ?? ''));
+  });
+
+  const minimumProtectedIds: string[] = [];
+  const minimumProtected = new Set<string>();
+  for (const rec of ordered) {
+    if (minimumProtectedIds.length >= minRetention) break;
+    if (typeof rec?.localId !== 'string' || rec.localId === '') continue;
+    minimumProtectedIds.push(rec.localId);
+    minimumProtected.add(rec.localId);
+  }
+
+  const eligibleIds: string[] = [];
+  const prunableIds: string[] = [];
+  const businessDayProtectedIds: string[] = [];
+  const explicitlyPreservedIds: string[] = [];
+  const ineligibleRetainedIds: string[] = [];
+
+  for (const rec of all) {
+    const localId = rec?.localId;
+    if (typeof localId !== 'string' || localId === '') continue;
+
+    const hasProtectedBusinessDate =
+      isValidBusinessDateString(rec.serverBusinessDate) &&
+      rec.serverBusinessDate >= previousBusinessDate;
+
+    if (!isOfflineRecordEligibleForPruning(rec, previousBusinessDate)) {
+      if (hasProtectedBusinessDate) businessDayProtectedIds.push(localId);
+      else ineligibleRetainedIds.push(localId);
+      continue;
+    }
+
+    eligibleIds.push(localId);
+
+    if (preserve.has(localId)) {
+      explicitlyPreservedIds.push(localId);
+      continue;
+    }
+    if (minimumProtected.has(localId)) continue;
+    prunableIds.push(localId);
+  }
+
+  return {
+    todayBusinessDate,
+    previousBusinessDate,
+    minRetention,
+    totalRecords: all.length,
+    eligibleIds,
+    prunableIds,
+    businessDayProtectedIds,
+    minimumProtectedIds,
+    explicitlyPreservedIds,
+    ineligibleRetainedIds,
+  };
+}
+
+/**
+ * Deletes offline transaction records that pass the strict retention eligibility rules.
+ * Reads and re-evaluates inside one readwrite IndexedDB transaction, so a concurrent
+ * state change cannot make a record prunable after evaluation.
+ */
+export async function pruneOfflineTransactionRecords(options?: {
+  now?: Date | string;
+  minRetention?: number;
+  preserveLocalIds?: readonly string[];
+}): Promise<LocalPersistenceResult<OfflineRetentionEvaluation>> {
+  const dbRes = await openOfflineDatabase();
+  if (!dbRes.ok || !dbRes.data) {
+    return { ok: false, errorCode: dbRes.errorCode, error: dbRes.error };
+  }
+
+  const db = dbRes.data;
+  try {
+    const tx = db.transaction(STORE_TRANSACTIONS, 'readwrite');
+    const store = tx.objectStore(STORE_TRANSACTIONS);
+    const all = (await idbRequestToPromise(
+      store.getAll()
+    )) as OfflineTransactionRecord[];
+
+    const evaluation = evaluateOfflineRetention(all || [], options);
+    for (const localId of evaluation.prunableIds) {
+      await idbRequestToPromise(store.delete(localId));
+    }
+    await idbTxCompletePromise(tx);
+    return { ok: true, data: evaluation };
+  } catch (err) {
+    const classified = classifyIdbError(err);
+    return {
+      ok: false,
+      errorCode: classified.errorCode,
+      error: classified.message,
+    };
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Durably persists or updates an OfflineTransactionRecord in IndexedDB.
+ * Enforces state machine transition validity when updating an existing record.
+ *
+ * Quota recovery: if (and only if) the write fails on quota exhaustion, this runs exactly
+ * one emergency retention prune with the same strict eligibility rules and then retries
+ * the original write exactly once. No other error code triggers pruning or a retry.
+ */
+export async function saveOfflineTransactionRecord(
+  record: OfflineTransactionRecord
+): Promise<LocalPersistenceResult<OfflineTransactionRecord>> {
+  const firstAttempt = await writeOfflineTransactionRecordOnce(record);
+  if (firstAttempt.ok || firstAttempt.errorCode !== 'QUOTA_EXCEEDED') {
+    return firstAttempt;
+  }
+
+  let prunedCount = 0;
+  try {
+    const pruneRes = await pruneOfflineTransactionRecords({
+      preserveLocalIds: [record.localId],
+    });
+    if (pruneRes.ok && pruneRes.data) {
+      prunedCount = pruneRes.data.prunableIds.length;
+    }
+  } catch {
+    // The single retry below still runs; the original quota failure is reported if it fails.
+  }
+
+  const retryAttempt = await writeOfflineTransactionRecordOnce(record);
+  const quotaRecovery = {
+    attempted: true as const,
+    prunedCount,
+    retrySucceeded: retryAttempt.ok,
+  };
+
+  if (retryAttempt.ok) {
+    return { ...retryAttempt, quotaRecovery };
+  }
+
+  return {
+    ok: false,
+    errorCode: retryAttempt.errorCode ?? 'QUOTA_EXCEEDED',
+    error: `Local browser storage quota is still exhausted after one emergency retention prune ` +
+      `(${prunedCount} record(s) pruned). ${retryAttempt.error || 'Order was NOT saved locally.'}`,
+    quotaRecovery,
+  };
 }
 
 /**
@@ -1103,6 +1391,14 @@ export async function loadDraftTicketsFromIndexedDB(): Promise<
 const ACTIVE_SESSION_CONTEXT_KEY = 'active_staff_session_context';
 
 /**
+ * Maximum age of a cached terminal/session continuity snapshot.
+ * Mirrors the documented Staff session TTL (`STAFF_SESSION_TTL_SECONDS` in
+ * lib/auth/staff-session.ts = 12 hours). A cached snapshot older than the
+ * maximum Staff session lifetime cannot belong to a live authenticated shift.
+ */
+export const CACHED_SESSION_MAX_AGE_MS = 12 * 60 * 60 * 1000;
+
+/**
  * Caches non-sensitive terminal & active billing session metadata in IndexedDB
  * for offline shift continuity (never stores PINs, passwords, tokens, or cookies).
  */
@@ -1203,6 +1499,144 @@ export async function clearCachedSessionContext(): Promise<LocalPersistenceResul
   }
 }
 
+export type CachedSessionValidationReason =
+  | 'MISSING'
+  | 'MALFORMED'
+  | 'INVALID_TIMESTAMP'
+  | 'EXPIRED'
+  | 'MISSING_IDENTITY'
+  | 'STORE_MISMATCH'
+  | 'STAFF_MISMATCH'
+  | 'TERMINAL_MISMATCH';
+
+export interface CachedSessionExpectation {
+  /** Authoritative store identity the cached snapshot must belong to. */
+  storeId: string | null | undefined;
+  /** Verified Staff member identity. Required when requireStaffIdentity is true. */
+  staffMemberId?: string | null | undefined;
+  /** When true, a Staff member id MUST be present and must match exactly. */
+  requireStaffIdentity?: boolean;
+  /** Optional terminal identity the cached snapshot must match. */
+  terminalId?: string | null | undefined;
+  /** Injected clock instant (defaults to now). */
+  now?: Date | string;
+}
+
+export interface CachedSessionValidationResult {
+  valid: boolean;
+  reason?: CachedSessionValidationReason;
+  context?: CachedTerminalSessionContext;
+  /** Current Asia/Kolkata business date resolved from the injected clock. */
+  currentBusinessDate: string;
+  ageMs?: number;
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function parseFiniteTimestamp(value: unknown): number | null {
+  if (!isNonEmptyString(value)) return null;
+  const ms = new Date(value).getTime();
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/**
+ * Fail-closed validation of a cached terminal/session continuity snapshot.
+ *
+ * Contract (derived from the existing implementation and AGENTS.md):
+ * - Missing or malformed cached context is rejected; identity is never invented.
+ * - `cachedAt` must be a valid past timestamp no older than the documented
+ *   12-hour Staff session TTL. Exactly 12 hours is expired.
+ * - `billingStartedAt` must be a valid timestamp not in the future.
+ * - Store identity must be present on both sides and must match.
+ * - Staff identity must be present and match when `requireStaffIdentity` is set
+ *   (Staff PIN sessions) or when a staff id is supplied.
+ * - Terminal identity must match when an expected terminal is supplied.
+ *
+ * Business-date continuity (authoritative business rule, 2026-12-13): the
+ * business date advances at exactly 00:00 IST and belongs to each new
+ * bill/order record created at that instant. It is NOT an authentication fact
+ * and is never part of session validity, so a Staff billing session that spans
+ * midnight stays valid and never logs out, stops, or restarts. Validity is
+ * measured only from `cachedAt` (12-hour TTL), never from a calendar date.
+ * `currentBusinessDate` is returned for callers that need today's IST date for
+ * new transactions; it never rejects a snapshot.
+ */
+export function validateCachedSessionContext(
+  cached: CachedTerminalSessionContext | null | undefined,
+  expected: CachedSessionExpectation
+): CachedSessionValidationResult {
+  const nowInput = expected.now === undefined ? new Date() : expected.now;
+  const nowMs =
+    nowInput instanceof Date ? nowInput.getTime() : new Date(nowInput).getTime();
+  const safeNowMs = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const currentBusinessDate = resolveBusinessDate(new Date(safeNowMs));
+
+  if (!cached || typeof cached !== 'object') {
+    return { valid: false, reason: 'MISSING', currentBusinessDate };
+  }
+
+  if (
+    !isNonEmptyString(cached.storeId) ||
+    !isNonEmptyString(cached.terminalId) ||
+    !isNonEmptyString(cached.terminalNumber) ||
+    !isNonEmptyString(cached.billingSessionId) ||
+    (cached.authType !== 'staff_pin' && cached.authType !== 'supabase')
+  ) {
+    return { valid: false, reason: 'MALFORMED', currentBusinessDate };
+  }
+
+  const cachedAtMs = parseFiniteTimestamp(cached.cachedAt);
+  const billingStartedMs = parseFiniteTimestamp(cached.billingStartedAt);
+  if (cachedAtMs === null || billingStartedMs === null) {
+    return { valid: false, reason: 'INVALID_TIMESTAMP', currentBusinessDate };
+  }
+
+  const ageMs = safeNowMs - cachedAtMs;
+  // A future cachedAt or a future billing start is clock skew / a corrupt write.
+  if (ageMs < 0 || billingStartedMs > safeNowMs) {
+    return { valid: false, reason: 'INVALID_TIMESTAMP', currentBusinessDate };
+  }
+
+  if (ageMs >= CACHED_SESSION_MAX_AGE_MS) {
+    return { valid: false, reason: 'EXPIRED', currentBusinessDate, ageMs };
+  }
+
+  if (!isNonEmptyString(expected.storeId)) {
+    return { valid: false, reason: 'MISSING_IDENTITY', currentBusinessDate, ageMs };
+  }
+  if (cached.storeId !== expected.storeId) {
+    return { valid: false, reason: 'STORE_MISMATCH', currentBusinessDate, ageMs };
+  }
+
+  const requireStaff =
+    expected.requireStaffIdentity === true ||
+    isNonEmptyString(expected.staffMemberId);
+  if (requireStaff) {
+    if (!isNonEmptyString(cached.staffMemberId)) {
+      return { valid: false, reason: 'MISSING_IDENTITY', currentBusinessDate, ageMs };
+    }
+    if (!isNonEmptyString(expected.staffMemberId)) {
+      return { valid: false, reason: 'MISSING_IDENTITY', currentBusinessDate, ageMs };
+    }
+    if (cached.staffMemberId !== expected.staffMemberId) {
+      return { valid: false, reason: 'STAFF_MISMATCH', currentBusinessDate, ageMs };
+    }
+  }
+
+  if (isNonEmptyString(expected.terminalId)) {
+    if (!isNonEmptyString(cached.terminalId)) {
+      return { valid: false, reason: 'MISSING_IDENTITY', currentBusinessDate, ageMs };
+    }
+    if (cached.terminalId !== expected.terminalId) {
+      return { valid: false, reason: 'TERMINAL_MISMATCH', currentBusinessDate, ageMs };
+    }
+  }
+
+  return { valid: true, context: cached, currentBusinessDate, ageMs };
+}
+
 export async function saveSyncMetadata(
   key: string,
   value: string | number | boolean | null
@@ -1260,6 +1694,53 @@ export async function loadSyncMetadata(
       errorCode: classified.errorCode,
       error: classified.message,
       data: null,
+    };
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Atomically persists a sync_metadata value only when it is higher than the
+ * currently stored numeric value. Prevents concurrent/lower updates from
+ * overwriting a higher watermark.
+ */
+export async function saveSyncMetadataIfHigher(
+  key: string,
+  value: number
+): Promise<LocalPersistenceResult<boolean>> {
+  const dbRes = await openOfflineDatabase();
+  if (!dbRes.ok || !dbRes.data) {
+    return { ok: false, errorCode: dbRes.errorCode, error: dbRes.error, data: false };
+  }
+  const db = dbRes.data;
+  try {
+    const tx = db.transaction(STORE_SYNC_METADATA, 'readwrite');
+    const store = tx.objectStore(STORE_SYNC_METADATA);
+    const existing = (await idbRequestToPromise(store.get(key))) as
+      | OfflineSyncMetadataEntry
+      | undefined;
+    const existingValue =
+      existing && typeof existing.value === 'number' ? existing.value : null;
+    if (existingValue !== null && existingValue >= value) {
+      await idbTxCompletePromise(tx);
+      return { ok: true, data: false };
+    }
+    const entry: OfflineSyncMetadataEntry = {
+      key,
+      value,
+      updatedAt: new Date().toISOString(),
+    };
+    await idbRequestToPromise(store.put(entry));
+    await idbTxCompletePromise(tx);
+    return { ok: true, data: true };
+  } catch (err) {
+    const classified = classifyIdbError(err);
+    return {
+      ok: false,
+      errorCode: classified.errorCode,
+      error: classified.message,
+      data: false,
     };
   } finally {
     db.close();

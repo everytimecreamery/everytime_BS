@@ -2,9 +2,96 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  CACHE_NAME_PREFIX,
   isAllowedStaticAssetPath,
   SW_SCRIPT_URL,
 } from '@/lib/pwa/cachePolicy';
+
+/**
+ * Development service workers are disabled on purpose.
+ *
+ * Turbopack dev chunk URLs are not content-hashed, and the service worker's
+ * `/_next/static/*` handler is cache-first with no revalidation. A worker left
+ * over from an earlier dev session can therefore serve an outdated module graph
+ * and crash hydration with "module factory is not available".
+ */
+export const SERVICE_WORKER_DEV_DISABLED_ERROR =
+  'Service Worker is disabled in development so stale dev chunks cannot be served.';
+
+export function isServiceWorkerDisabledInDevelopment(): boolean {
+  return typeof process !== 'undefined' && process.env?.NODE_ENV === 'development';
+}
+
+/**
+ * Development-only cleanup. Unregisters the app service worker and deletes
+ * app-owned caches (`everytime-pos-*`) that a previous session may have filled
+ * with stale dev chunks.
+ *
+ * Never touches IndexedDB, localStorage, cookies or authentication state.
+ */
+export async function resetDevelopmentServiceWorker(): Promise<{
+  unregistered: number;
+  deletedCaches: number;
+}> {
+  const result = { unregistered: 0, deletedCaches: 0 };
+
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
+    return result;
+  }
+
+  try {
+    const registrations = await navigator.serviceWorker.getRegistrations();
+    for (const registration of registrations) {
+      const scriptUrl =
+        registration.active?.scriptURL ||
+        registration.waiting?.scriptURL ||
+        registration.installing?.scriptURL ||
+        '';
+      if (!scriptUrl) continue;
+      let pathname = '';
+      try {
+        pathname = new URL(scriptUrl, window.location.origin).pathname;
+      } catch {
+        continue;
+      }
+      if (pathname === SW_SCRIPT_URL && (await registration.unregister())) {
+        result.unregistered += 1;
+      }
+    }
+  } catch {
+    // Ignore unregister failures: the app must still load without a worker.
+  }
+
+  try {
+    if (typeof caches !== 'undefined') {
+      const cacheNames = await caches.keys();
+      for (const cacheName of cacheNames) {
+        if (
+          cacheName.startsWith(CACHE_NAME_PREFIX) &&
+          (await caches.delete(cacheName))
+        ) {
+          result.deletedCaches += 1;
+        }
+      }
+    }
+  } catch {
+    // Ignore cache deletion failures: nothing user-owned is stored in them.
+  }
+
+  return result;
+}
+
+/**
+ * Periodic service-worker update check interval.
+ *
+ * 60 minutes. This is intentionally conservative: the service worker already
+ * detects updates via the `updatefound` lifecycle event, and online/visibility
+ * triggers provide additional eligible checks. A periodic timer is a low-frequency
+ * safety net for the case where neither of those triggers fires (for example, a
+ * long-lived tab that stays visible and online but never sees a worker lifecycle
+ * change). It must not create overlapping work with those triggers.
+ */
+export const SERVICE_WORKER_UPDATE_CHECK_INTERVAL_MS = 60 * 60 * 1000;
 
 export type SwRegistrationLifecycleState =
   | 'unsupported'
@@ -173,6 +260,11 @@ export async function registerPosServiceWorker(): Promise<{
     };
   }
 
+  if (isServiceWorkerDisabledInDevelopment()) {
+    await resetDevelopmentServiceWorker();
+    return { ok: false, error: SERVICE_WORKER_DEV_DISABLED_ERROR };
+  }
+
   try {
     const registration = await navigator.serviceWorker.register(SW_SCRIPT_URL, {
       scope: '/',
@@ -234,6 +326,7 @@ export function usePwaLifecycle(options?: {
   );
   const registrationRef = useRef<ServiceWorkerRegistration | null>(null);
   const userApprovedReloadRef = useRef(false);
+  const updateInFlightRef = useRef<Promise<void> | null>(null);
 
   const inspectActiveWorker = useCallback(
     async (reg: ServiceWorkerRegistration, syncResources: boolean) => {
@@ -264,10 +357,47 @@ export function usePwaLifecycle(options?: {
     []
   );
 
+  // Single-flight update check: concurrent events reuse the same in-flight operation.
+  // A completed operation (success or failure) does not block future checks.
+  // This is defined as a useCallback so it can be used both inside and outside useEffect.
+  const runSingleFlightUpdateCheck = useCallback((): Promise<void> | undefined => {
+    const activeReg = registrationRef.current;
+    if (!activeReg || typeof navigator === 'undefined' || !navigator.onLine) {
+      return undefined;
+    }
+
+    // If an update check is already in flight, reuse it.
+    if (updateInFlightRef.current) {
+      return updateInFlightRef.current;
+    }
+
+    let checkPromise: Promise<void> | null = null;
+    checkPromise = (async () => {
+      try {
+        await activeReg.update();
+      } catch {
+        // Ignore offline/update check failures; do not block future checks.
+      } finally {
+        // Clear the in-flight reference so future checks can proceed.
+        if (updateInFlightRef.current === checkPromise) {
+          updateInFlightRef.current = null;
+        }
+      }
+    })();
+
+    updateInFlightRef.current = checkPromise;
+    return checkPromise;
+  }, []);
+
   useEffect(() => {
     const isTestEnv =
       typeof process !== 'undefined' && Boolean(process.env?.VITEST);
     if (isTestEnv && !forceEnable) {
+      return;
+    }
+
+    // Development never registers or controls the app service worker.
+    if (isServiceWorkerDisabledInDevelopment()) {
       return;
     }
 
@@ -292,6 +422,8 @@ export function usePwaLifecycle(options?: {
 
     let cancelled = false;
     let activeReg: ServiceWorkerRegistration | null = null;
+    let onlineHandler: (() => void) | null = null;
+    let visibilityHandler: (() => void) | null = null;
 
     const handleControllerChange = () => {
       if (userApprovedReloadRef.current) {
@@ -347,10 +479,44 @@ export function usePwaLifecycle(options?: {
       bindInstallingWorker(activeReg, activeReg.installing);
     };
 
+    const handleOnline = () => {
+      // Browser came online; trigger an eligible update check.
+      void runSingleFlightUpdateCheck();
+    };
+
+    const handleVisibilityChange = () => {
+      // Only trigger update check when tab becomes visible.
+      if (document.visibilityState === 'visible') {
+        void runSingleFlightUpdateCheck();
+      }
+    };
+
     navigator.serviceWorker.addEventListener(
       'controllerchange',
       handleControllerChange
     );
+
+    let periodicTimer: ReturnType<typeof setInterval> | null = null;
+
+    // Start periodic update check after successful registration.
+    // The periodic check reuses the single-flight mechanism so it never
+    // conflicts with online/visibility-triggered checks.
+    const startPeriodicCheck = () => {
+      if (periodicTimer !== null) {
+        return;
+      }
+      periodicTimer = setInterval(() => {
+        // Only run periodic check when visible and online.
+        // Hidden tabs should not waste resources on periodic checks.
+        if (
+          document.visibilityState === 'visible' &&
+          navigator.onLine &&
+          registrationRef.current
+        ) {
+          void runSingleFlightUpdateCheck();
+        }
+      }, SERVICE_WORKER_UPDATE_CHECK_INTERVAL_MS);
+    };
 
     const init = async () => {
       const result = await registerPosServiceWorker();
@@ -385,6 +551,17 @@ export function usePwaLifecycle(options?: {
         }));
         void inspectActiveWorker(reg, navigator.onLine !== false);
       }
+
+      // Bind online and visibility listeners after successful registration.
+      if (typeof window !== 'undefined') {
+        onlineHandler = handleOnline;
+        visibilityHandler = handleVisibilityChange;
+        window.addEventListener('online', onlineHandler);
+        document.addEventListener('visibilitychange', visibilityHandler);
+      }
+
+      // Start periodic update check after successful registration.
+      startPeriodicCheck();
     };
 
     void init();
@@ -398,6 +575,18 @@ export function usePwaLifecycle(options?: {
       if (activeReg) {
         activeReg.removeEventListener('updatefound', handleUpdateFound);
       }
+      if (onlineHandler) {
+        window.removeEventListener('online', onlineHandler);
+      }
+      if (visibilityHandler) {
+        document.removeEventListener('visibilitychange', visibilityHandler);
+      }
+      // Stop periodic timer and clear in-flight check.
+      if (periodicTimer !== null) {
+        clearInterval(periodicTimer);
+        periodicTimer = null;
+      }
+      updateInFlightRef.current = null;
     };
   }, [forceEnable, inspectActiveWorker]);
 
@@ -425,15 +614,13 @@ export function usePwaLifecycle(options?: {
   }, [isCheckoutActive]);
 
   const checkForUpdate = useCallback(async () => {
+    // Public update check: uses single-flight coordination to prevent
+    // overlapping update operations from concurrent callers.
     const reg = registrationRef.current;
     if (!reg || typeof navigator === 'undefined' || !navigator.onLine) {
       return;
     }
-    try {
-      await reg.update();
-    } catch {
-      // ignore offline update check failures
-    }
+    await runSingleFlightUpdateCheck();
   }, []);
 
   const refreshStatus = useCallback(async () => {

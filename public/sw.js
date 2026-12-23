@@ -432,16 +432,39 @@ self.addEventListener('fetch', (event) => {
   const pathname = parsed.pathname;
 
   // 1. Direct navigation to /staff or /staff/*:
-  //    Strictly network-first with NEVER caching authenticated /staff HTML,
-  //    falling back to the cached anonymous /offline/staff shell only when offline.
+  //    Strictly network-first with NEVER caching authenticated /staff HTML.
+  //    Falls back to the cached anonymous /offline/staff shell ONLY when:
+  //    - The network fetch fails entirely (offline), OR
+  //    - The response status is exactly 502, 503, or 504 (server temporarily unavailable).
+  //    All other response statuses (200, 3xx, 401, 403, 404, 500, etc.) are preserved.
   if (request.mode === 'navigate' && isStaffRoutePath(pathname)) {
     event.respondWith(
       (async () => {
+        let response;
         try {
-          return await fetch(request);
+          response = await fetch(request);
         } catch {
+          // Network failure (offline): use cached offline shell.
           return await buildOfflineFallbackResponse();
         }
+
+        // Only apply fallback for eligible server-error statuses.
+        // 502 Bad Gateway, 503 Service Unavailable, 504 Gateway Timeout.
+        if (
+          response.status === 502 ||
+          response.status === 503 ||
+          response.status === 504
+        ) {
+          const cachedShell = await buildOfflineFallbackResponse();
+          if (cachedShell.status === 200) {
+            return cachedShell;
+          }
+          // If cached fallback is unavailable, preserve the original error response.
+          return response;
+        }
+
+        // Preserve all other response statuses unchanged (200, 3xx, 401, 403, 404, 500, etc.).
+        return response;
       })()
     );
     return;
