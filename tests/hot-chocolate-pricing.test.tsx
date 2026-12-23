@@ -298,9 +298,11 @@ describe('Phase 2 Task 2 — Confirmed Hot Chocolate Catalog Configuration (Opti
     expect(within(cartLines[3]).getByText('Large')).toBeInTheDocument();
     expect(within(cartLines[3]).getAllByText('₹149').length).toBeGreaterThanOrEqual(1);
 
-    // Subtotal = 79 + 149 + 79 + 149 = ₹456 (45600 paise); 5% GST = ₹22.80 (2280 paise); Total = ₹478.80 (47880 paise)
+    // Subtotal = 79 + 149 + 79 + 149 = ₹456 (45600 paise); 5% GST = ₹22.80 (CGST ₹11.40 + SGST ₹11.40); Total = ₹478.80 (47880 paise)
     expect(within(cart).getByText('₹456')).toBeInTheDocument();
-    expect(within(cart).getByText('₹22.80')).toBeInTheDocument();
+    expect(within(cart).getByText('CGST (2.5%)')).toBeInTheDocument();
+    expect(within(cart).getByText('SGST (2.5%)')).toBeInTheDocument();
+    expect(within(cart).getAllByText('₹11.40').length).toBeGreaterThanOrEqual(2);
     expect(within(cart).getByText('₹478.80')).toBeInTheDocument();
 
     // Open Payment Preview and verify all 4 product+variant rows and exact variant-based totals
@@ -311,7 +313,9 @@ describe('Phase 2 Task 2 — Confirmed Hot Chocolate Catalog Configuration (Opti
     expect(within(payDialog).getByText(/Hazelnut Hot Chocolate · Small/i)).toBeInTheDocument();
     expect(within(payDialog).getByText(/Hazelnut Hot Chocolate · Large/i)).toBeInTheDocument();
     expect(within(payDialog).getByText('₹456')).toBeInTheDocument();
-    expect(within(payDialog).getByText('₹22.80')).toBeInTheDocument();
+    expect(within(payDialog).getByText('CGST (2.5%)')).toBeInTheDocument();
+    expect(within(payDialog).getByText('SGST (2.5%)')).toBeInTheDocument();
+    expect(within(payDialog).getAllByText('₹11.40').length).toBeGreaterThanOrEqual(2);
     expect(within(payDialog).getByText('₹478.80')).toBeInTheDocument();
 
     const cashInput = within(payDialog).getByLabelText(/Tendered Cash Amount/i) as HTMLInputElement;
@@ -430,9 +434,10 @@ describe('Phase 2 Task 2 — Confirmed Hot Chocolate Catalog Configuration (Opti
     expect(cartLines[1]).toHaveAttribute('aria-label', '1x Hazelnut Hot Chocolate');
     expect(within(cartLines[1]).getAllByText('₹79').length).toBeGreaterThanOrEqual(1);
 
-    // Subtotal = 158 + 79 = ₹237 (23700 paise); 5% GST = ₹11.85 (1185 paise); Total = ₹248.85 (24885 paise)
+    // Subtotal = 158 + 79 = ₹237 (23700 paise); 5% GST = ₹11.85 (CGST ₹5.93 + SGST ₹5.92); Total = ₹248.85 (24885 paise)
     expect(within(cart).getByText('₹237')).toBeInTheDocument();
-    expect(within(cart).getByText('₹11.85')).toBeInTheDocument();
+    expect(within(cart).getByText('₹5.93')).toBeInTheDocument();
+    expect(within(cart).getByText('₹5.92')).toBeInTheDocument();
     expect(within(cart).getByText('₹248.85')).toBeInTheDocument();
   });
 
@@ -473,11 +478,12 @@ describe('Phase 2 Task 2 — Confirmed Hot Chocolate Catalog Configuration (Opti
     expect(within(dialog).getByRole('button', { name: /Large/i })).toHaveTextContent('₹185');
     expect(within(dialog).queryByText(/₹79|₹149/)).not.toBeInTheDocument();
 
-    // Select Hazelnut Large (₹185): 5% GST = ₹9.25, Total = ₹194.25
+    // Select Hazelnut Large (₹185): 5% GST = ₹9.25 (CGST ₹4.63 + SGST ₹4.62), Total = ₹194.25
     fireEvent.click(within(dialog).getByRole('button', { name: /Large/i }));
     const cart = screen.getByLabelText('Order Cart');
     expect(within(cart).getAllByText('₹185').length).toBeGreaterThanOrEqual(1);
-    expect(within(cart).getByText('₹9.25')).toBeInTheDocument();
+    expect(within(cart).getByText('₹4.63')).toBeInTheDocument();
+    expect(within(cart).getByText('₹4.62')).toBeInTheDocument();
     expect(within(cart).getByText('₹194.25')).toBeInTheDocument();
     expect(within(cart).queryByText(/₹79|₹149/)).not.toBeInTheDocument();
   });

@@ -172,6 +172,84 @@ export interface CompletedOrder {
 let sessionTokenCounter = 1;
 
 /**
+ * `sync_metadata` key holding the highest token sequence issued by this device.
+ * Shared with the existing offline metadata store so token numbering never needs
+ * a second counter or a competing persistence mechanism.
+ */
+export const TOKEN_SEQ_WATERMARK_METADATA_KEY = 'token_seq_watermark';
+
+/**
+ * Raises the in-memory token counter to at least `seq`. Never decreases it, so a
+ * stale or concurrent watermark can never cause an already used token number to
+ * be issued again.
+ */
+export function applyTokenSeqWatermark(seq: number): void {
+  if (!Number.isFinite(seq)) return;
+  const normalized = Math.floor(seq);
+  if (normalized < 1) return;
+  if (normalized > sessionTokenCounter) {
+    sessionTokenCounter = normalized;
+  }
+}
+
+function offlineMetadataAvailable(): boolean {
+  return typeof window !== 'undefined' && typeof indexedDB !== 'undefined';
+}
+
+/**
+ * Persists the highest issued token sequence into the offline `sync_metadata`
+ * store so a reload cannot reissue a token even when the order mirror write
+ * failed. Best effort only: the in-memory counter stays authoritative for the
+ * current session, and a storage failure never blocks checkout.
+ */
+export async function persistTokenSeqWatermark(
+  seq: number = sessionTokenCounter - 1
+): Promise<boolean> {
+  if (!offlineMetadataAvailable() || !Number.isFinite(seq) || seq < 1) {
+    return false;
+  }
+  try {
+    const { isIndexedDBAvailable, saveSyncMetadataIfHigher } = await import(
+      '@/lib/offline/indexedDb'
+    );
+    if (!isIndexedDBAvailable()) return false;
+    const res = await saveSyncMetadataIfHigher(
+      TOKEN_SEQ_WATERMARK_METADATA_KEY,
+      Math.floor(seq)
+    );
+    return res.ok === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Restores the persisted token watermark on mount, so tokens issued before a
+ * reload are never reissued. Returns the applied watermark, or null when no
+ * usable watermark exists (or offline storage is unavailable).
+ */
+export async function restoreTokenSeqWatermark(): Promise<number | null> {
+  if (!offlineMetadataAvailable()) return null;
+  try {
+    const { isIndexedDBAvailable, loadSyncMetadata } = await import(
+      '@/lib/offline/indexedDb'
+    );
+    if (!isIndexedDBAvailable()) return null;
+    const res = await loadSyncMetadata(TOKEN_SEQ_WATERMARK_METADATA_KEY);
+    if (!res.ok) return null;
+    const value = res.data?.value;
+    if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+    const highestIssued = Math.floor(value);
+    // The watermark records the highest token already issued, so the restored
+    // counter must start one above it to avoid reissuing a used token.
+    applyTokenSeqWatermark(highestIssued + 1);
+    return highestIssued;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Resets the session token counter (primarily for test isolation).
  */
 export function resetSessionTokenCounter(startAt: number = 1): void {
@@ -204,6 +282,9 @@ export function syncSessionTokenCounterFromOrders(orders: PosOrder[]): void {
 export function getNextToken(): { tokenNumber: number; tokenDisplay: string } {
   const tokenNumber = sessionTokenCounter;
   sessionTokenCounter += 1;
+  // Fire-and-forget durable watermark: an issued token must never be reissued
+  // after a reload, even if its order record was never persisted.
+  void persistTokenSeqWatermark(tokenNumber);
   return {
     tokenNumber,
     tokenDisplay: formatOrderToken(tokenNumber),

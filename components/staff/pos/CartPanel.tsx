@@ -2,7 +2,12 @@
 
 import React from 'react';
 import { PosOrder } from '@/lib/pos/order';
-import { formatPaise } from '@/lib/pos/calculations';
+import {
+  formatPaise,
+  calculateTaxComponentsPaise,
+  formatTaxRatePercent,
+  DEFAULT_TAX_CONFIG,
+} from '@/lib/pos/calculations';
 import { getOrderPaymentSummary } from '@/lib/pos/payments';
 import { CartItem } from './CartItem';
 import {
@@ -50,6 +55,10 @@ export function CartPanel({
   const isCompleted = order.status === 'COMPLETED';
   const isCheckoutBlockedByBilling = !isBillingActive;
   const paymentSummary = getOrderPaymentSummary(order);
+  const taxRatePercent = order.taxConfig?.ratePercent ?? DEFAULT_TAX_CONFIG.ratePercent;
+  const taxComponents = calculateTaxComponentsPaise(order.taxPreviewPaise ?? 0, taxRatePercent);
+  const cgstLabel = `CGST (${formatTaxRatePercent(taxComponents.cgstRatePercent)}%)`;
+  const sgstLabel = `SGST (${formatTaxRatePercent(taxComponents.sgstRatePercent)}%)`;
 
   const discountLabel =
   order.discount.type === 'none'
@@ -222,11 +231,17 @@ export function CartPanel({
                         </span>
                       </div>
 
-                      {/* Tax Preview (provisional) */}
+                      {/* GST split (CGST + SGST) */}
                       <div className="flex justify-between text-xs text-muted-foreground">
-                        <span>Tax preview (5% GST prototype)</span>
+                        <span>{cgstLabel}</span>
                         <span className="font-semibold text-foreground tabular-nums">
-                          {formatPaise(order.taxPreviewPaise)}
+                          {formatPaise(taxComponents.cgstPaise)}
+                        </span>
+                      </div>
+                      <div className="flex justify-between text-xs text-muted-foreground">
+                        <span>{sgstLabel}</span>
+                        <span className="font-semibold text-foreground tabular-nums">
+                          {formatPaise(taxComponents.sgstPaise)}
                         </span>
                       </div>
 

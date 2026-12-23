@@ -45,7 +45,12 @@ function DiscountDialogModal({
       onApplyDiscount({ type: 'percent_10', percent: 10 });
       onClose();
     } else if (selectedType === 'custom') {
-      const num = parseFloat(customValue);
+      const trimmed = customValue.trim();
+      if (!/^\d+(?:\.\d{1,2})?$/.test(trimmed)) {
+        setErrorMessage('Enter a valid percentage (up to 2 decimal places, e.g. 15 or 12.5).');
+        return;
+      }
+      const num = Number(trimmed);
       const validation = validateDiscountPercent(num);
       if (!validation.isValid) {
         setErrorMessage(
@@ -77,10 +82,10 @@ function DiscountDialogModal({
           Select standard or custom discount
         </p>
 
-        {/* Prototype notice */}
+        {/* Policy notice */}
         <div className="mb-4 flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-elevated border border-border text-[10px] text-muted-foreground text-left">
           <Info className="w-3.5 h-3.5 text-brand shrink-0" />
-          <span>Discount prototype: Production authorization rules will be confirmed in Phase 3.</span>
+          <span>Discounts must be less than 100% and are validated by the server at checkout.</span>
         </div>
 
         {/* Quick Options */}

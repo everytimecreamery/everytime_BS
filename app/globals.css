@@ -335,6 +335,12 @@ body:has(.owner-portal[data-owner-theme="light"][data-owner-preference="explicit
 }
 
 @media print {
+  /* 80mm thermal receipt page: width fixed, height grows with content */
+  @page {
+    size: 80mm auto;
+    margin: 2mm;
+  }
+
   .dark,
   .owner-portal.dark,
   .owner-portal[data-owner-preference="system"] {
@@ -343,9 +349,99 @@ body:has(.owner-portal[data-owner-theme="light"][data-owner-preference="explicit
     --foreground: #111111;
     --card: #FFFFFF;
     --card-foreground: #111111;
-    --surface-elevated: #F8F8F8;
-    --surface-subtle: #F3F3F3;
-    --muted-foreground: #555555;
-    --border: #CCCCCC;
+    --surface-elevated: #FFFFFF;
+    --surface-subtle: #FFFFFF;
+    --muted-foreground: #222222;
+    --border: #000000;
+  }
+
+  html,
+  body {
+    background: #FFFFFF !important;
+    color: #000000 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    min-height: 0 !important;
+  }
+
+  /*
+   * Print isolation: hide every element that is not the receipt paper or one of
+   * its ancestors. This removes POS navigation, modal backdrops, action buttons,
+   * shadows and screen-only backgrounds so only the receipt is printed.
+   */
+  body:has(.receipt-print-area) *:not(.receipt-print-area):not(.receipt-print-area *):not(:has(.receipt-print-area)) {
+    display: none !important;
+  }
+
+  body * {
+    visibility: hidden !important;
+    box-shadow: none !important;
+    text-shadow: none !important;
+    animation: none !important;
+    transition: none !important;
+  }
+
+  .receipt-print-area,
+  .receipt-print-area * {
+    visibility: visible !important;
+  }
+
+  .receipt-print-area {
+    position: absolute !important;
+    left: 0 !important;
+    top: 0 !important;
+    width: 76mm !important;
+    max-width: 76mm !important;
+    height: auto !important;
+    max-height: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    background: #FFFFFF !important;
+    color: #000000 !important;
+    border: none !important;
+    border-radius: 0 !important;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Courier New", monospace !important;
+    font-size: 9.5pt !important;
+    line-height: 1.35 !important;
+  }
+
+  .receipt-print-area * {
+    color: #000000 !important;
+    background: transparent !important;
+    border-color: #000000 !important;
+    max-width: 100% !important;
+  }
+
+  .receipt-print-area .no-print,
+  .receipt-print-area [data-print-hide="true"] {
+    display: none !important;
+  }
+
+  .receipt-print-area img,
+  .receipt-print-area svg {
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+
+  /* Keep modal containers from clipping the receipt or adding blank pages */
+  [role="dialog"] {
+    position: static !important;
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+  }
+
+  [role="dialog"] > * {
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
   }
 }

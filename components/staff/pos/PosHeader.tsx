@@ -7,6 +7,7 @@ import { StatusBadge } from '@/components/shared/StatusBadge';
 import { ThemeToggle } from '@/components/theme/ThemeToggle';
 import { OrderStatus } from '@/lib/pos/order';
 import { logoutStaffAction } from '@/app/owner/login/actions';
+import { StaffPinSignOutButton } from './StaffPinSignOutButton';
 import { Plus, History, LogOut, Loader2 } from 'lucide-react';
 
 interface PosHeaderProps {
@@ -16,6 +17,12 @@ interface PosHeaderProps {
   onOpenOrderHistory?: () => void;
   staffName?: string;
   terminalNumber?: string;
+  /**
+   * Auth type of the current POS actor. Staff PIN sessions use the client
+   * sign-out that clears cached continuity only after atomic logout success;
+   * Supabase sessions keep the server-action sign-out.
+   */
+  staffAuthType?: 'staff_pin' | 'supabase';
 }
 
 function StaffSignOutButton() {
@@ -48,6 +55,7 @@ export function PosHeader({
   onOpenOrderHistory,
   staffName = 'Counter Staff',
   terminalNumber = '01',
+  staffAuthType = 'supabase',
 }: PosHeaderProps) {
   // Status visual badge styling (Only Processing and Completed)
   const statusConfig = {
@@ -72,8 +80,10 @@ export function PosHeader({
         {/* 1. Left: Brand & Terminal Identification */}
         <div className="flex items-center gap-3">
               <BrandLogo size="md" href="" />
-              <div className="hidden lg:block h-5 w-px bg-border" />
-              <div className="hidden lg:flex items-center gap-2">
+              <div className="hidden xl:block h-5 w-px bg-border" />
+              {/* Terminal identity is xl+ only: at the iPad 7 landscape width (1080px)
+                  it pushed the remaining header controls past the right edge. */}
+              <div className="hidden xl:flex items-center gap-2">
                 <StatusBadge label="Staff Counter Terminal" variant="brand" />
                 <span className="text-xs text-muted-foreground font-semibold">
                   Terminal #{terminalNumber} · {staffName}
@@ -104,7 +114,7 @@ export function PosHeader({
             </div>
 
               {/* 3. Right: New Order, Order History, Theme Toggle, Sign Out */}
-              <div className="flex items-center gap-2 sm:gap-2.5">
+              <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
                 <button
                   type="button"
                   onClick={onNewOrder}
@@ -130,9 +140,13 @@ export function PosHeader({
 
                 <div className="hidden sm:block h-5 w-px bg-border" aria-hidden="true" />
 
-                <form action={logoutStaffAction}>
-                  <StaffSignOutButton />
-                </form>
+                {staffAuthType === 'staff_pin' ? (
+                  <StaffPinSignOutButton />
+                ) : (
+                  <form action={logoutStaffAction}>
+                    <StaffSignOutButton />
+                  </form>
+                )}
               </div>
             </header>
             );

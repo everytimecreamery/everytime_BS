@@ -2,7 +2,12 @@
 
 import React from 'react';
 import { PosOrder } from '@/lib/pos/order';
-import { formatPaise } from '@/lib/pos/calculations';
+import {
+  formatPaise,
+  calculateTaxComponentsPaise,
+  formatTaxRatePercent,
+  DEFAULT_TAX_CONFIG,
+} from '@/lib/pos/calculations';
 import { getOrderPaymentSummary } from '@/lib/pos/payments';
 import {
   calculatePaymentDifference,
@@ -69,6 +74,27 @@ export function OrderReceiptView({
   const effectiveLifecycleState = mapOrderToLifecycleState(order);
   const paymentSummary = getOrderPaymentSummary(order);
 
+  // Invoice/receipt identification: only server-confirmed orders carry an official
+  // invoice number (terminal-business-date sequence). Offline, pending-sync, pending
+  // Owner review, rejected and legacy local orders stay explicitly unnumbered.
+  const hasOfficialInvoice = effectiveSyncStatus === 'SYNCED';
+  const invoiceNumberDisplay = hasOfficialInvoice ? order.token : 'Pending server confirmation';
+
+  // Tax presentation: reuse the single authoritative tax figure and only split it
+  // into CGST/SGST (adopt server-confirmed components when available).
+  const taxRatePercent = order.taxConfig?.ratePercent ?? DEFAULT_TAX_CONFIG.ratePercent;
+  const taxComponents = calculateTaxComponentsPaise(order.taxPreviewPaise ?? 0, taxRatePercent);
+  const cgstPaise =
+    typeof order.cgstPaise === 'number' && Number.isFinite(order.cgstPaise)
+      ? order.cgstPaise
+      : taxComponents.cgstPaise;
+  const sgstPaise =
+    typeof order.sgstPaise === 'number' && Number.isFinite(order.sgstPaise)
+      ? order.sgstPaise
+      : taxComponents.sgstPaise;
+  const cgstLabel = `CGST (${formatTaxRatePercent(taxComponents.cgstRatePercent)}%)`;
+  const sgstLabel = `SGST (${formatTaxRatePercent(taxComponents.sgstRatePercent)}%)`;
+
   const paymentIcon = paymentSummary.isSplit ? (
     <CreditCard className="w-3.5 h-3.5" />
   ) : (
@@ -82,6 +108,7 @@ export function OrderReceiptView({
   return (
     <div
       aria-label={`Historical Receipt Order ${order.token}`}
+      data-order-id={order.id}
       className="flex flex-col h-full bg-card rounded-2xl overflow-hidden select-none"
     >
       {/* 1. Header Bar with Back, Print, and Close */}
@@ -108,7 +135,8 @@ export function OrderReceiptView({
             type="button"
             onClick={() => window.print()}
             aria-label="Print Receipt"
-            className="h-8 px-2.5 rounded-lg border border-border bg-card hover:bg-elevated text-xs font-bold text-muted-foreground hover:text-foreground flex items-center gap-1.5 transition-colors cursor-pointer"
+            data-print-hide="true"
+            className="no-print h-8 px-2.5 rounded-lg border border-border bg-card hover:bg-elevated text-xs font-bold text-muted-foreground hover:text-foreground flex items-center gap-1.5 transition-colors cursor-pointer"
           >
             <Printer className="w-3.5 h-3.5 text-brand" />
             <span className="hidden sm:inline">Print</span>
@@ -127,7 +155,10 @@ export function OrderReceiptView({
       </div>
 
       {/* 2. Scrollable Receipt Paper Body */}
-      <div className="flex-1 overflow-y-auto p-5 sm:p-7 max-w-xl mx-auto w-full space-y-5">
+      <div
+        data-receipt-paper="true"
+        className="receipt-print-area flex-1 overflow-y-auto p-5 sm:p-7 max-w-xl mx-auto w-full space-y-5"
+      >
         {/* Brand & Store Stamp */}
         <div className="text-center pb-4 border-b border-dashed border-border space-y-1">
           <div className="flex justify-center mb-1">
@@ -222,7 +253,8 @@ export function OrderReceiptView({
                     type="button"
                     disabled={isRetryingSync}
                     onClick={() => void onRetrySync()}
-                    className="px-3 py-1 rounded-lg bg-primary text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                    data-print-hide="true"
+                    className="no-print px-3 py-1 rounded-lg bg-primary text-white text-xs font-bold cursor-pointer disabled:opacity-50"
                   >
                     {isRetryingSync ? 'Syncing...' : retryLabel}
                   </button>
@@ -232,11 +264,23 @@ export function OrderReceiptView({
           </div>
         </div>
 
-        {/* Token, Date, Time & Payment Method Metadata */}
+        {/* Invoice Number, Token, Date, Time & Payment Method Metadata */}
         <div className="grid grid-cols-2 gap-3 p-3.5 bg-elevated rounded-xl border border-border text-xs">
           <div>
-            <span className="text-[10.5px] uppercase font-bold text-muted-foreground block">Order Token</span>
-            <span className="text-xl font-black text-foreground tracking-tight">{order.token}</span>
+            <span className="text-[10.5px] uppercase font-bold text-muted-foreground block">
+              Invoice No.
+            </span>
+            <span
+              data-testid="receipt-invoice-number"
+              className={`font-black text-foreground tracking-tight ${hasOfficialInvoice ? 'text-xl' : 'text-sm'}`}
+            >
+              {invoiceNumberDisplay}
+            </span>
+            {!hasOfficialInvoice && (
+              <span className="hidden print:block text-[10px] text-muted-foreground mt-0.5">
+                No official invoice number is assigned until the server confirms this order.
+              </span>
+            )}
           </div>
           <div className="text-right">
             <span className="text-[10.5px] uppercase font-bold text-muted-foreground block">Payment Method</span>
@@ -253,6 +297,26 @@ export function OrderReceiptView({
           <div className="pt-2 border-t border-border text-right flex items-center justify-end gap-1 text-muted-foreground">
             <Clock className="w-3 h-3 text-brand" />
             <span className="font-semibold text-foreground tabular-nums">{timeStr}</span>
+          </div>
+
+          <div className="col-span-2 pt-2 border-t border-border grid grid-cols-2 gap-2 text-[11px]">
+            <div>
+              <span className="text-[10px] uppercase font-bold text-muted-foreground block">Order Token</span>
+              <span className="font-bold text-foreground">{order.token}</span>
+            </div>
+            <div className="text-right min-w-0">
+              <span className="text-[10px] uppercase font-bold text-muted-foreground block">
+                Transaction ID
+              </span>
+              <span className="font-mono text-[10px] font-semibold text-foreground break-all">
+                {order.id}
+              </span>
+            </div>
+            {order.businessDate && (
+              <div className="col-span-2 text-[11px] text-muted-foreground">
+                Business Date: <span className="font-semibold text-foreground">{order.businessDate}</span>
+              </div>
+            )}
           </div>
         </div>
 
@@ -310,8 +374,12 @@ export function OrderReceiptView({
           )}
 
           <div className="flex justify-between text-muted-foreground">
-            <span>Tax preview (5% GST prototype)</span>
-            <span className="font-bold text-foreground tabular-nums">{formatPaise(order.taxPreviewPaise)}</span>
+            <span>{cgstLabel}</span>
+            <span className="font-bold text-foreground tabular-nums">{formatPaise(cgstPaise)}</span>
+          </div>
+          <div className="flex justify-between text-muted-foreground">
+            <span>{sgstLabel}</span>
+            <span className="font-bold text-foreground tabular-nums">{formatPaise(sgstPaise)}</span>
           </div>
 
           <div className="pt-2 border-t border-border flex justify-between items-baseline">
@@ -425,9 +493,10 @@ export function OrderReceiptView({
           </div>
         )}
 
-        {/* Read-Only Notice */}
-        <div className="text-center text-[10.5px] text-muted-foreground italic pb-2">
-          Historical records are permanently locked and immutable. No refunds are permitted.
+        {/* Read-Only & Compliance Notice */}
+        <div className="text-center text-[10.5px] text-muted-foreground italic pb-2 space-y-1">
+          <p>Sales receipt — not a statutory GST tax invoice.</p>
+          <p>Historical records are permanently locked and immutable. No refunds are permitted.</p>
         </div>
       </div>
     </div>

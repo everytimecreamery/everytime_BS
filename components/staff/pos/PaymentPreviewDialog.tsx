@@ -6,6 +6,10 @@ import {
   formatPaise,
   formatPaiseToRupeeInput,
   validateCashTenderInput,
+  parseRupeeAmountInputToPaise,
+  calculateTaxComponentsPaise,
+  formatTaxRatePercent,
+  DEFAULT_TAX_CONFIG,
 } from '@/lib/pos/calculations';
 import type {
   CartCatalogReconciliation,
@@ -58,15 +62,6 @@ interface PaymentPreviewDialogProps {
   ) => void;
   onPaymentDetailsChanged?: () => void;
   connectivityStatus?: ConnectivityState;
-}
-
-function parseRupeeInputToPaise(raw: string): number | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return 0;
-  if (!/^\d+(\.\d{0,2})?$/.test(trimmed)) return null;
-  const parsed = Number.parseFloat(trimmed);
-  if (!Number.isFinite(parsed) || parsed < 0) return null;
-  return Math.round(parsed * 100);
 }
 
 function PaymentPreviewModal({
@@ -125,9 +120,14 @@ function PaymentPreviewModal({
       ? normalizeUpiUtr(upiUtrInput)
       : { valid: true as const, value: null };
 
-  const splitPrimaryPaise = parseRupeeInputToPaise(splitPrimaryInput);
+  const splitPrimaryParse = parseRupeeAmountInputToPaise(splitPrimaryInput);
+  const splitPrimaryPaise = splitPrimaryParse.isValid ? splitPrimaryParse.paise : null;
   const splitSecondaryPaise =
     splitPrimaryPaise !== null ? totalPaise - splitPrimaryPaise : null;
+  const taxRatePercent = order.taxConfig?.ratePercent ?? DEFAULT_TAX_CONFIG.ratePercent;
+  const taxComponents = calculateTaxComponentsPaise(order.taxPreviewPaise ?? 0, taxRatePercent);
+  const cgstLabel = `CGST (${formatTaxRatePercent(taxComponents.cgstRatePercent)}%)`;
+  const sgstLabel = `SGST (${formatTaxRatePercent(taxComponents.sgstRatePercent)}%)`;
   const splitHasUpi =
     isSplitMode && (splitPrimaryMethod === 'UPI' || splitSecondaryMethod === 'UPI');
 
@@ -138,7 +138,8 @@ function PaymentPreviewModal({
     if (splitPrimaryMethod === splitSecondaryMethod) {
       splitValidationError = 'Select two different payment methods for split payment.';
     } else if (splitPrimaryPaise === null || splitPrimaryPaise <= 0) {
-      splitValidationError = 'First split amount must be greater than ₹0.';
+      splitValidationError =
+        splitPrimaryParse.error || 'First split amount must be greater than ₹0.';
     } else if (splitSecondaryPaise === null || splitSecondaryPaise <= 0) {
       splitValidationError = 'Second split amount must be greater than ₹0.';
     } else {
@@ -318,7 +319,7 @@ function PaymentPreviewModal({
               </span>
             </div>
             <p className="text-xs text-muted-foreground mt-0.5">
-              Review order items and select payment method (Prototype)
+              Review order items and select payment method
             </p>
           </div>
           <button
@@ -543,9 +544,15 @@ function PaymentPreviewModal({
             </div>
           )}
           <div className="flex justify-between">
-            <span>Tax preview (5% GST prototype)</span>
+            <span>{cgstLabel}</span>
             <span className="font-semibold text-foreground tabular-nums">
-              {formatPaise(order.taxPreviewPaise)}
+              {formatPaise(taxComponents.cgstPaise)}
+            </span>
+          </div>
+          <div className="flex justify-between">
+            <span>{sgstLabel}</span>
+            <span className="font-semibold text-foreground tabular-nums">
+              {formatPaise(taxComponents.sgstPaise)}
             </span>
           </div>
           <div className="pt-2 border-t border-border flex justify-between items-baseline text-base font-extrabold text-foreground">

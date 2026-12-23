@@ -11,6 +11,10 @@ import {
   paiseToRupees,
   rupeesToPaise,
   DEFAULT_TAX_CONFIG,
+  parseRupeeAmountInputToPaise,
+  parseCashTenderedInputToPaise,
+  calculateTaxComponentsPaise,
+  formatTaxRatePercent,
 } from '@/lib/pos/calculations';
 
 describe('Staff POS Calculations Unit Tests (Phase 1)', () => {
@@ -165,6 +169,34 @@ describe('Staff POS Calculations Unit Tests (Phase 1)', () => {
     it('formats paise with decimals when requested', () => {
       const formatted = formatPaise(16900, true);
       expect(formatted).toMatch(/₹\s?169\.00/);
+    });
+  });
+
+  describe('Float-free rupee input parsing (Phase 1)', () => {
+    it('parses whole rupees, decimals, and one-paise values exactly', () => {
+      expect(parseRupeeAmountInputToPaise('0').paise).toBe(0);
+      expect(parseRupeeAmountInputToPaise('1').paise).toBe(100);
+      expect(parseRupeeAmountInputToPaise('156.45').paise).toBe(15645);
+      expect(parseRupeeAmountInputToPaise('0.01').paise).toBe(1);
+      expect(parseCashTenderedInputToPaise('200').paise).toBe(20000);
+    });
+
+    it('rejects empty, negative, malformed, and excessive-precision input', () => {
+      expect(parseRupeeAmountInputToPaise('').isValid).toBe(false);
+      expect(parseRupeeAmountInputToPaise('-1').isValid).toBe(false);
+      expect(parseRupeeAmountInputToPaise('abc').isValid).toBe(false);
+      expect(parseRupeeAmountInputToPaise('12.345').isValid).toBe(false);
+      expect(parseRupeeAmountInputToPaise('1e2').isValid).toBe(false);
+      expect(parseCashTenderedInputToPaise('156.456').isValid).toBe(false);
+      expect(parseCashTenderedInputToPaise('-5').isValid).toBe(false);
+    });
+
+    it('splits tax into balanced CGST/SGST components without changing the tax total', () => {
+      const split = calculateTaxComponentsPaise(745, 5);
+      expect(split.cgstPaise + split.sgstPaise).toBe(745);
+      expect(split.cgstRatePercent).toBe(2.5);
+      expect(split.sgstRatePercent).toBe(2.5);
+      expect(formatTaxRatePercent(2.5)).toBe('2.5');
     });
   });
 });

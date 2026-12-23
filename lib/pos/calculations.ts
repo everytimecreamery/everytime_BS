@@ -154,6 +154,42 @@ export function calculateTaxSplitPaise(taxPaise: number): {
   return { cgstPaise, sgstPaise };
 }
 
+export interface TaxComponentBreakdown {
+  cgstPaise: number;
+  sgstPaise: number;
+  cgstRatePercent: number;
+  sgstRatePercent: number;
+}
+
+/**
+ * Splits an already-calculated tax amount into CGST and SGST components and
+ * derives each component rate from the configured GST rate. Never recalculates
+ * the GST amount itself, so receipt/cart presentation stays in sync with the
+ * authoritative tax figure.
+ */
+export function calculateTaxComponentsPaise(
+  taxPaise: number,
+  ratePercent: number = DEFAULT_TAX_CONFIG.ratePercent
+): TaxComponentBreakdown {
+  const { cgstPaise, sgstPaise } = calculateTaxSplitPaise(taxPaise);
+  const safeRate = Number.isFinite(ratePercent) && ratePercent > 0 ? ratePercent : 0;
+  const halfRate = Math.round((safeRate / 2) * 100) / 100;
+  return {
+    cgstPaise,
+    sgstPaise,
+    cgstRatePercent: halfRate,
+    sgstRatePercent: halfRate,
+  };
+}
+
+/**
+ * Formats a percentage rate for display without trailing zeros (e.g. 2.5 -> "2.5").
+ */
+export function formatTaxRatePercent(ratePercent: number): string {
+  if (!Number.isFinite(ratePercent)) return '0';
+  return String(Number(ratePercent.toFixed(2)));
+}
+
 /**
  * Calculates change due for cash transactions in integer paise.
  */
@@ -192,39 +228,27 @@ export function formatPaiseToRupeeInput(paise: number): string {
   return `${wholeRupees}.${String(paiseRemainder).padStart(2, '0')}`;
 }
 
+type RupeeInputParseCode = 'OK' | 'EMPTY' | 'NEGATIVE' | 'FORMAT' | 'OVERFLOW';
+
 /**
- * Parses a cashier's rupee input string into exact integer paise using string
- * arithmetic (no floating-point parseFloat drift).
- * Rejects empty strings, NaN, negative values, scientific notation, and >2 decimals.
+ * Shared string-arithmetic rupee parser (no floating-point parseFloat drift).
+ * Rejects empty strings, negative values, scientific notation, and >2 decimals.
  */
-export function parseCashTenderedInputToPaise(input: string): {
-  isValid: boolean;
+function parseRupeeInputCore(input: string): {
+  code: RupeeInputParseCode;
   paise: number | null;
-  error?: string;
 } {
   const raw = String(input ?? '').trim();
   if (!raw) {
-    return {
-      isValid: false,
-      paise: null,
-      error: 'Enter cash tendered amount.',
-    };
+    return { code: 'EMPTY', paise: null };
   }
 
   if (raw.startsWith('-')) {
-    return {
-      isValid: false,
-      paise: null,
-      error: 'Cash amount cannot be negative.',
-    };
+    return { code: 'NEGATIVE', paise: null };
   }
 
   if (!/^(?:\d+(?:\.\d{1,2})?|\.\d{1,2})$/.test(raw)) {
-    return {
-      isValid: false,
-      paise: null,
-      error: 'Enter a valid cash amount (up to 2 decimal places, e.g. 156.45).',
-    };
+    return { code: 'FORMAT', paise: null };
   }
 
   const [wholePart = '0', fracPart = ''] = raw.split('.');
@@ -237,17 +261,79 @@ export function parseCashTenderedInputToPaise(input: string): {
     totalPaise < 0 ||
     totalPaise > 100_000_000_000
   ) {
-    return {
-      isValid: false,
-      paise: null,
-      error: 'Cash amount exceeds the maximum permitted limit.',
-    };
+    return { code: 'OVERFLOW', paise: null };
   }
 
-  return {
-    isValid: true,
-    paise: totalPaise,
-  };
+  return { code: 'OK', paise: totalPaise };
+}
+
+/**
+ * Parses a generic rupee amount input string (e.g. split-payment leg amount)
+ * into exact integer paise without floating-point parsing.
+ */
+export function parseRupeeAmountInputToPaise(input: string): {
+  isValid: boolean;
+  paise: number | null;
+  error?: string;
+} {
+  const parsed = parseRupeeInputCore(input);
+  switch (parsed.code) {
+    case 'OK':
+      return { isValid: true, paise: parsed.paise };
+    case 'EMPTY':
+      return { isValid: false, paise: null, error: 'Enter an amount.' };
+    case 'NEGATIVE':
+      return { isValid: false, paise: null, error: 'Amount cannot be negative.' };
+    case 'OVERFLOW':
+      return { isValid: false, paise: null, error: 'Amount exceeds the maximum permitted limit.' };
+    default:
+      return {
+        isValid: false,
+        paise: null,
+        error: 'Enter a valid amount (up to 2 decimal places, e.g. 156.45).',
+      };
+  }
+}
+
+/**
+ * Parses a cashier's rupee input string into exact integer paise using string
+ * arithmetic (no floating-point parseFloat drift).
+ * Rejects empty strings, NaN, negative values, scientific notation, and >2 decimals.
+ */
+export function parseCashTenderedInputToPaise(input: string): {
+  isValid: boolean;
+  paise: number | null;
+  error?: string;
+} {
+  const parsed = parseRupeeInputCore(input);
+  switch (parsed.code) {
+    case 'OK':
+      return { isValid: true, paise: parsed.paise };
+    case 'EMPTY':
+      return {
+        isValid: false,
+        paise: null,
+        error: 'Enter cash tendered amount.',
+      };
+    case 'NEGATIVE':
+      return {
+        isValid: false,
+        paise: null,
+        error: 'Cash amount cannot be negative.',
+      };
+    case 'OVERFLOW':
+      return {
+        isValid: false,
+        paise: null,
+        error: 'Cash amount exceeds the maximum permitted limit.',
+      };
+    default:
+      return {
+        isValid: false,
+        paise: null,
+        error: 'Enter a valid cash amount (up to 2 decimal places, e.g. 156.45).',
+      };
+  }
 }
 
 export interface CashTenderValidation {
