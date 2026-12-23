@@ -32,7 +32,7 @@ import { OwnerOrderEditModal } from './OwnerOrderActionModal';
 import { OwnerMenuManagementView } from './menu/OwnerMenuManagementView';
 import { StaffManagementView } from './StaffManagementView';
 import { BillingMonitoringView } from './BillingMonitoringView';
-import { OwnerDailyClosureView } from './OwnerDailyClosureView';
+import { OwnerReportsView } from './OwnerReportsView';
 
 interface OwnerSectionViewProps {
   sectionId: string;
@@ -46,7 +46,7 @@ export function OwnerSectionView({ sectionId, storeId }: OwnerSectionViewProps) 
     case 'sales':
       return <SalesView storeId={storeId} />;
     case 'reports':
-      return <OwnerDailyClosureView storeId={storeId} />;
+      return <OwnerReportsView storeId={storeId} />;
     case 'menu':
       return <OwnerMenuManagementView />;
     case 'staff-management':

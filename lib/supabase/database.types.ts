@@ -1673,6 +1673,14 @@ export interface Database {
         };
         Returns: Json;
       };
+      get_owner_sales_report: {
+        Args: {
+          p_store_id?: string | null;
+          p_start_date?: string | null;
+          p_end_date?: string | null;
+        };
+        Returns: Json;
+      };
       get_finalized_sales_summary_as_staff: {
         Args: {
           p_session_token_hash: string;
