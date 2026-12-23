@@ -1,114 +1,179 @@
 import { test, expect } from '@playwright/test';
-import path from 'path';
+import fs from 'node:fs';
+import path from 'node:path';
+import type { Client } from 'pg';
+import {
+  connectLocalDb,
+  deactivateTestStaff,
+  ensureTestStaff,
+  getActiveBillingSession,
+  isBillingSessionActive,
+  isLocalSupabaseAvailable,
+  isOwnedActiveBillingSession,
+  loginAsStaff,
+  logoutStaff,
+  resolveStoreAndTerminal,
+  secureCookieTransportSkip,
+  stopOwnedActiveBillingSession,
+  type LocalActors,
+  type TestStaff,
+} from './fixtures/local-stack';
+import {
+  assertScreenshotTargetsAvailable,
+  resolveScreenshotDir,
+} from './fixtures/screenshot-paths';
 
-const ARTIFACT_DIR = 'C:/Users/moham/.gemini/antigravity/brain/eed0bbe4-a025-40f8-a173-042b6ce47d0b';
+/**
+ * Visual capture of the Staff POS states.
+ *
+ * This is a screenshot tool, not a regression gate: it is skipped unless
+ * `E2E_CAPTURE_SCREENSHOTS=1` is set. Images go to `test-results/screenshots`
+ * (gitignored) or to a subdirectory inside it via `E2E_SCREENSHOT_DIR`. It
+ * refuses to overwrite existing screenshot files. Authentication uses the
+ * shared local fixture, and the test signs the cashier out afterwards so it
+ * leaves no active billing session behind.
+ */
 
-    test.describe('Phase 1.1 Staff POS Screenshots & Visual Verification', () => {
-      test('capture all required Phase 1.1 visual states', async ({ page }) => {
-        // 1. Tablet landscape resolution (1280x800)
-        await page.setViewportSize({ width: 1280, height: 800 });
-        await page.goto('/staff');
-        await page.waitForLoadState('networkidle');
+const CAPTURE_ENABLED = process.env.E2E_CAPTURE_SCREENSHOTS === '1';
+const ARTIFACT_DIR = resolveScreenshotDir(process.env.E2E_SCREENSHOT_DIR);
 
-        // Screenshot 1: Main POS single-screen layout (tablet landscape)
-        await page.screenshot({
-          path: path.join(ARTIFACT_DIR, 'pos-single-screen-layout.png'),
-          fullPage: false,
-        });
+const SHOT_NAMES = [
+  'pos-single-screen-layout',
+  'sidebar-and-center-menu',
+  'cart-with-item',
+  'waffle-variant-dialog',
+  'multiple-orders-processing',
+  'payment-preview',
+  'order-history',
+] as const;
 
-        // Screenshot 2: Tablet landscape layout
-        await page.screenshot({
-          path: path.join(ARTIFACT_DIR, 'tablet-landscape-layout.png'),
-          fullPage: false,
-        });
+const STAFF_CODE = 'E2ESHOT1';
 
-        // Screenshot 3: Left category sidebar and center menu
-        const categoriesSidebar = page.getByRole('region', { name: 'Categories Sidebar' });
-        await categoriesSidebar.getByRole('button', { name: 'Gelato' }).click();
-        await page.waitForTimeout(300);
+let pg: Client | null = null;
+let actors: LocalActors | null = null;
+let staff: TestStaff | null = null;
+let skipReason = '';
 
-        await page.screenshot({
-          path: path.join(ARTIFACT_DIR, 'sidebar-and-center-menu.png'),
-          fullPage: false,
-        });
+test.describe('Staff POS visual capture', () => {
+  test.beforeAll(async () => {
+    if (!CAPTURE_ENABLED) return;
+    if (!(await isLocalSupabaseAvailable())) {
+      skipReason =
+        'Local Supabase (http://127.0.0.1:54321) is not running; the authenticated POS capture needs the local stack.';
+      return;
+    }
 
-        // Add items to Order #001: Classic Vanilla 85ml (Gelato category directly adds without size modal)
-        const menuCatalog = page.getByRole('region', { name: 'Direct Menu Catalog' });
-        await menuCatalog.getByRole('article', { name: 'Classic Vanilla' }).click();
-        await expect(page.getByText('Choose your size')).not.toBeVisible();
-
-        // Create Order #002: Customer 2 arrives
-        const newOrderBtn = page.getByRole('button', { name: /\+ New Order/i });
-        await newOrderBtn.click();
-        await page.waitForTimeout(200);
-
-        // Add Nutella Bliss with Vanilla Scoop to Order #002
-        await categoriesSidebar.getByRole('button', { name: 'Waffle' }).click();
-        await menuCatalog.getByRole('article', { name: 'Nutella Bliss' }).click();
-        const waffleModal = page.getByRole('dialog');
-        await expect(waffleModal).toBeVisible();
-        await waffleModal.getByRole('button', { name: /Vanilla Scoop/i }).click();
-        await expect(page.getByText('Add a scoop?')).not.toBeVisible();
-
-        // Screenshot 4: Multiple orders in Processing (#001 and #002 in Processing section)
-        await page.screenshot({
-          path: path.join(ARTIFACT_DIR, 'multiple-orders-processing.png'),
-          fullPage: false,
-        });
-
-        // Screenshot 5: Order switching without losing items (Switch to #001)
-        const ordersQueue = page.getByRole('region', { name: 'Active Customer Orders Queue' });
-        await ordersQueue.getByRole('button', { name: /Order #001/i }).click();
-        await page.waitForTimeout(300);
-
-        await page.screenshot({
-          path: path.join(ARTIFACT_DIR, 'order-switching-preserved.png'),
-          fullPage: false,
-        });
-
-        // Proceed to Payment for Order #001
-        const cart = page.getByLabel('Order Cart');
-        await cart.getByRole('button', { name: /PROCEED TO PAYMENT|CONTINUE/i }).click();
-
-        // Screenshot 6: Payment selection for a specific order (Cash selection with change preview)
-        const payDialog = page.getByRole('dialog');
-        await expect(payDialog).toBeVisible();
-        await payDialog.getByRole('button', { name: /^Cash$/i }).click();
-        await page.waitForTimeout(300);
-
-        await page.screenshot({
-          path: path.join(ARTIFACT_DIR, 'payment-selection-order.png'),
-          fullPage: false,
-        });
-
-        // Close dialog temporarily to view 2-section Queue (Processing & Completed with 1m auto-refresh)
-        await payDialog.getByRole('button', { name: /Cancel/i }).click();
-        await expect(page.getByText(/Payment Preview/i)).not.toBeVisible();
-
-        // Screenshot 7: Two-phase Order Queue (Processing & Completed with auto-refresh indicator)
-        await page.screenshot({
-          path: path.join(ARTIFACT_DIR, 'order-awaiting-payment.png'),
-          fullPage: false,
-        });
-
-        // Reopen payment for Order #001 and explicitly complete payment
-        await cart.getByRole('button', { name: /PROCEED TO PAYMENT/i }).click();
-        const payDialogAgain = page.getByRole('dialog');
-        await expect(payDialogAgain).toBeVisible();
-        await payDialogAgain.getByRole('button', { name: /^Cash$/i }).click();
-        await payDialogAgain.getByRole('button', { name: /Confirm Payment Received/i }).click();
-        await expect(page.getByText(/Payment Preview/i)).not.toBeVisible();
-
-        // View Order #001 receipt via Order History
-        const historyBtn = page.getByRole('button', { name: /Order History/i });
-        await historyBtn.click();
-        const historyDialog = page.getByRole('dialog', { name: /Order History/i });
-        await historyDialog.getByRole('button', { name: /View receipt for order #001/i }).click();
-
-        // Screenshot 8: Completed order (Read-only view, green status, token displayed)
-        await page.screenshot({
-          path: path.join(ARTIFACT_DIR, 'completed-order-read-only.png'),
-          fullPage: false,
-        });
-      });
+    pg = await connectLocalDb();
+    actors = await resolveStoreAndTerminal(pg);
+    staff = await ensureTestStaff(pg, actors, {
+      employeeCode: STAFF_CODE,
+      fullName: 'E2E Screenshot Cashier',
     });
+    assertScreenshotTargetsAvailable(ARTIFACT_DIR, SHOT_NAMES);
+    fs.mkdirSync(ARTIFACT_DIR, { recursive: true });
+  });
+
+  test.afterEach(async ({}, testInfo) => {
+    if (!pg || !staff) return;
+    await stopOwnedActiveBillingSession(
+      pg,
+      staff,
+      testInfo.project.use.baseURL
+    );
+  });
+
+  test.afterAll(async ({}, testInfo) => {
+    if (!pg) return;
+    try {
+      if (staff) {
+        await stopOwnedActiveBillingSession(
+          pg,
+          staff,
+          testInfo.project.use.baseURL
+        );
+      }
+    } finally {
+      try {
+        await deactivateTestStaff(pg, staff);
+      } finally {
+        await pg.end();
+        pg = null;
+      }
+    }
+  });
+
+  test('capture the table-landscape POS states', async ({ page }, testInfo) => {
+    test.skip(!CAPTURE_ENABLED, 'Set E2E_CAPTURE_SCREENSHOTS=1 to capture POS screenshots.');
+    const projectSkip = secureCookieTransportSkip(testInfo);
+    test.skip(Boolean(projectSkip), projectSkip ?? '');
+    test.skip(Boolean(skipReason), skipReason);
+    test.setTimeout(180_000);
+
+    const shot = (name: (typeof SHOT_NAMES)[number]) =>
+      page.screenshot({ path: path.join(ARTIFACT_DIR, `${name}.png`), fullPage: false });
+
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await loginAsStaff(page, staff!);
+    await expect(page.getByText('BILLING ON')).toBeVisible({ timeout: 30_000 });
+
+    const session = await getActiveBillingSession(pg!, staff!.terminalId);
+    expect(isOwnedActiveBillingSession(session, staff!)).toBe(true);
+    const ownedSessionId = session!.id;
+
+    await page.waitForLoadState('networkidle');
+
+    // Single-screen three-panel layout
+    await shot('pos-single-screen-layout');
+
+    const categoriesSidebar = page.getByRole('region', { name: 'Categories Sidebar' });
+    const menuCatalog = page.getByRole('region', { name: 'Direct Menu Catalog' });
+    const cart = page.getByRole('region', { name: 'Order Cart Sidebar' });
+
+    // Category sidebar and center catalog
+    await categoriesSidebar.getByRole('button', { name: /^Gelato$/i }).click();
+    await shot('sidebar-and-center-menu');
+
+    // Cart with one gelato item (no size dialog for gelato)
+    await menuCatalog.getByRole('article', { name: /Madagascar Vanilla/i }).click();
+    await expect(cart.getByText(/Madagascar Vanilla/i)).toBeVisible();
+    await shot('cart-with-item');
+
+    // A second order in the Processing queue
+    await page.getByRole('button', { name: /\+ New Order/i }).click();
+    await categoriesSidebar.getByRole('button', { name: /^Waffle$/i }).click();
+    await menuCatalog.getByRole('article', { name: /Nutella Bliss Waffle/i }).click();
+    const waffleDialog = page.getByRole('dialog');
+    await expect(waffleDialog).toBeVisible();
+    await shot('waffle-variant-dialog');
+    await waffleDialog.getByRole('button', { name: /Vanilla Scoop/i }).click();
+    await expect(waffleDialog).not.toBeVisible();
+    await shot('multiple-orders-processing');
+
+    // Payment preview for the first order
+    await page
+      .getByRole('region', { name: 'Active Customer Orders Queue' })
+      .getByRole('button')
+      .first()
+      .click();
+    await cart.getByRole('button', { name: /PROCEED TO PAYMENT|CONTINUE/i }).click();
+    const payDialog = page.getByRole('dialog');
+    await expect(payDialog).toBeVisible();
+    await payDialog.getByRole('button', { name: /^Cash$/i }).click();
+    await shot('payment-preview');
+
+    // Order history (read-only finalized orders, if any exist locally)
+    await payDialog.getByRole('button', { name: /Close Payment Dialog/i }).click();
+    await expect(payDialog).not.toBeVisible();
+    await page.getByRole('button', { name: 'Order History' }).click();
+    const history = page.getByRole('dialog', { name: 'Order History' });
+    await expect(history).toBeVisible();
+    await shot('order-history');
+    await page.getByRole('button', { name: 'Close Order History' }).click();
+
+    // Clean exit: the real logout stops the billing session this test started.
+    await logoutStaff(page);
+    await expect
+      .poll(() => isBillingSessionActive(pg!, ownedSessionId), { timeout: 20_000 })
+      .toBe(false);
+  });
+});

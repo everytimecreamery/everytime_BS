@@ -4,13 +4,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { Client } from 'pg';
 import { hashPin } from '../../lib/auth/pin';
+import { cleanupTestStaffSession, type TestStaff } from './fixtures/local-stack';
 
 const LOCAL_SUPABASE_URL = 'http://127.0.0.1:54321';
 const LOCAL_DB_URL = 'postgresql://postgres:postgres@127.0.0.1:54322/postgres';
 const LOCAL_SERVICE_ROLE_KEY =
   'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImV4cCI6MTk4MzgxMjk5Nn0.EGIM96RAZx35lJzdJsyH-qQwv8Hdp7fsn3W0YpN81IU';
 
-const BASE_URL = process.env.PLAYWRIGHT_BASE_URL || 'http://localhost:3000';
+const BASE_URL = process.env.PLAYWRIGHT_BASE_URL || 'http://127.0.0.1:3000';
 const TEST_STAFF_CODE = 'PWAE2E01';
 const TEST_STAFF_PIN = '2468';
 const TEST_STAFF_NAME = 'PWA E2E Cashier';
@@ -148,7 +149,14 @@ async function ensureLocalTestActors(pg: Client): Promise<{
 test.describe('Phase 3.1 — Live Chromium PWA & Cold Offline Recovery Lifecycle', () => {
   test.setTimeout(180_000);
 
-  test('full 20-step cold offline recovery, IndexedDB persistence, reconnect sync, Owner review & billing isolation', async () => {
+  test('full 20-step cold offline recovery, IndexedDB persistence, reconnect sync, Owner review & billing isolation', async ({}, testInfo) => {
+    // Chromium-only by design: the spec launches its own persistent Chromium
+    // profile. The tablet (WebKit) project does not implement this persistent
+    // profile flow.
+    test.skip(
+      testInfo.project.name !== 'chromium',
+      'Cold offline recovery is verified in the Chromium project only.'
+    );
     const localSupabaseUp = await isLocalSupabaseAvailable();
     test.skip(
       !localSupabaseUp,
@@ -648,18 +656,28 @@ test.describe('Phase 3.1 — Live Chromium PWA & Cold Offline Recovery Lifecycle
         await context2.close();
       }
     } finally {
-      // Leave zero active test billing sessions and clean up temp Chromium profile directory
-      if (actors) {
-        await pg.query(
-          `UPDATE staff_members SET is_active = false WHERE id = $1`,
-          [actors.staffMemberId]
-        );
-      }
-      await pg.end();
+      // Ownership-safe teardown: stop only this spec's own ACTIVE billing
+      // session through the real Staff logout route, then deactivate only this
+      // spec's Staff row. Cleanup errors propagate so teardown fails visibly.
       try {
-        fs.rmSync(userDataDir, { recursive: true, force: true });
-      } catch {
-        // ignore Windows temp lock cleanup error
+        if (actors) {
+          const ownedStaff: TestStaff = {
+            staffMemberId: actors.staffMemberId,
+            employeeCode: TEST_STAFF_CODE,
+            pin: TEST_STAFF_PIN,
+            fullName: TEST_STAFF_NAME,
+            storeId: actors.storeId,
+            terminalId: actors.terminalId,
+          };
+          await cleanupTestStaffSession(pg, ownedStaff, BASE_URL);
+        }
+      } finally {
+        await pg.end();
+        try {
+          fs.rmSync(userDataDir, { recursive: true, force: true });
+        } catch {
+          // ignore Windows temp lock cleanup error
+        }
       }
     }
   });

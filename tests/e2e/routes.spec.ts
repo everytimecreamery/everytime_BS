@@ -1,23 +1,91 @@
 import { test, expect } from '@playwright/test';
+import type { Client } from 'pg';
+import {
+  connectLocalDb,
+  deactivateTestStaff,
+  ensureTestOwner,
+  ensureTestStaff,
+  getActiveBillingSession,
+  isBillingSessionActive,
+  isLocalSupabaseAvailable,
+  isOwnedActiveBillingSession,
+  loginAsOwner,
+  loginAsStaff,
+  logoutStaff,
+  resolveStoreAndTerminal,
+  secureCookieTransportSkip,
+  stopOwnedActiveBillingSession,
+  type LocalActors,
+  type TestOwner,
+  type TestStaff,
+} from './fixtures/local-stack';
 
-const HAS_E2E_AUTH_ENV = Boolean(
-  process.env.PLAYWRIGHT_TEST_STAFF_EMAIL &&
-    process.env.PLAYWRIGHT_TEST_STAFF_PASSWORD
-);
+/**
+ * Route guard and portal layout availability.
+ *
+ * The authenticated layout checks use the shared local fixture instead of the
+ * old `PLAYWRIGHT_TEST_STAFF_EMAIL` / `PLAYWRIGHT_TEST_STAFF_PASSWORD` opt-in,
+ * so they always run against the local stack. The full ordering journey lives
+ * in `owner-staff-acceptance.spec.ts`.
+ */
+
+const OWNER_EMAIL = 'e2e-routes-owner@everytime.local';
+const STAFF_CODE = 'E2EROUTE1';
+
+let pg: Client | null = null;
+let actors: LocalActors | null = null;
+let owner: TestOwner | null = null;
+let staff: TestStaff | null = null;
+let skipReason = '';
 
 test.describe('Portal Navigation & Layout Availability', () => {
+  test.beforeAll(async () => {
+    if (!(await isLocalSupabaseAvailable())) {
+      skipReason =
+        'Local Supabase (http://127.0.0.1:54321) is not running; the authenticated layout checks need the local stack.';
+      return;
+    }
+
+    pg = await connectLocalDb();
+    actors = await resolveStoreAndTerminal(pg);
+    owner = await ensureTestOwner(pg, actors, {
+      email: OWNER_EMAIL,
+      fullName: 'E2E Routes Owner',
+    });
+    staff = await ensureTestStaff(pg, actors, {
+      employeeCode: STAFF_CODE,
+      fullName: 'E2E Routes Cashier',
+    });
+  });
+
+  test.afterEach(async ({}, testInfo) => {
+    if (!pg || !staff) return;
+    await stopOwnedActiveBillingSession(pg, staff, testInfo.project.use.baseURL);
+  });
+
+  test.afterAll(async ({}, testInfo) => {
+    if (!pg) return;
+    try {
+      if (staff) {
+        await stopOwnedActiveBillingSession(pg, staff, testInfo.project.use.baseURL);
+      }
+    } finally {
+      try {
+        await deactivateTestStaff(pg, staff);
+      } finally {
+        await pg.end();
+        pg = null;
+      }
+    }
+  });
+
   test('landing page loads and presents portal options', async ({ page }) => {
     await page.goto('/');
     await expect(page).toHaveTitle(/Everytime Creamery/);
     await expect(page.locator('h1')).toContainText('Everytime Creamery');
 
-    // Check Staff Portal Card
-    const staffLink = page.getByRole('link', { name: /Launch Staff Portal/i });
-    await expect(staffLink).toBeVisible();
-
-    // Check Owner Portal Card
-    const ownerLink = page.getByRole('link', { name: /Enter Owner Portal/i });
-    await expect(ownerLink).toBeVisible();
+    await expect(page.getByRole('link', { name: /Launch Staff Portal/i })).toBeVisible();
+    await expect(page.getByRole('link', { name: /Enter Owner Portal/i })).toBeVisible();
   });
 
   test('unauthenticated requests to /staff and /owner redirect to login', async ({ page }) => {
@@ -28,278 +96,57 @@ test.describe('Portal Navigation & Layout Availability', () => {
     await expect(page).toHaveURL(/\/owner\/login$/);
   });
 
-    test('staff portal renders single-screen three-panel layout without Dine-in/Parcel', async ({ page }) => {
-      test.skip(
-        !HAS_E2E_AUTH_ENV,
-        'Skipped: Dedicated authenticated E2E test credentials (PLAYWRIGHT_TEST_STAFF_EMAIL / PLAYWRIGHT_TEST_STAFF_PASSWORD) and an isolated E2E test database are required.'
-      );
-      await page.goto('/staff');
-      await expect(page).toHaveTitle(/Staff Portal/i);
+  test('staff portal renders the single-screen three-panel layout without Dine-in/Parcel', async ({
+    page,
+  }, testInfo) => {
+    test.skip(Boolean(skipReason), skipReason);
+    const projectSkip = secureCookieTransportSkip(testInfo);
+    test.skip(Boolean(projectSkip), projectSkip ?? '');
 
-      // Header elements
-      await expect(page.getByText('Staff Counter Terminal')).toBeVisible();
-      await expect(page.getByRole('button', { name: /\+ New Order/i })).toBeVisible();
+    await loginAsStaff(page, staff!);
+    await expect(page.getByText('BILLING ON')).toBeVisible({ timeout: 30_000 });
+    const session = await getActiveBillingSession(pg!, staff!.terminalId);
+    expect(isOwnedActiveBillingSession(session, staff!)).toBe(true);
+    const ownedSessionId = session!.id;
 
-      // Three-panel layout elements
-      await expect(page.getByRole('region', { name: 'Categories Sidebar' })).toBeVisible();
-      await expect(page.getByRole('region', { name: 'Direct Menu Catalog' })).toBeVisible();
-      await expect(page.getByRole('region', { name: 'Order Cart Sidebar' })).toBeVisible();
+    await expect(page.getByText('Staff Counter Terminal')).toBeVisible();
+    await expect(page.getByRole('button', { name: /\+ New Order/i })).toBeVisible();
 
-      // Dine-in / Parcel is completely absent per Requirement 2
-      await expect(page.getByRole('button', { name: /Dine-in/i })).not.toBeVisible();
-      await expect(page.getByRole('button', { name: /Parcel/i })).not.toBeVisible();
+    await expect(page.getByRole('region', { name: 'Categories Sidebar' })).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Direct Menu Catalog' })).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Order Cart Sidebar' })).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Active Customer Orders Queue' })).toBeVisible();
 
-      // Active customer orders queue
-      await expect(page.getByRole('region', { name: 'Active Customer Orders Queue' })).toBeVisible();
-    });
+    // Dine-in / Parcel is completely absent per Requirement 2
+    await expect(page.getByRole('button', { name: /Dine-in/i })).not.toBeVisible();
+    await expect(page.getByRole('button', { name: /Parcel/i })).not.toBeVisible();
 
-      test('main staff POS ordering journey (Phase 1.1: 24-step multi-order workflow)', async ({ page }) => {
-        test.skip(
-          !HAS_E2E_AUTH_ENV,
-          'Skipped: Dedicated authenticated E2E test credentials and active billing session test environment are required.'
-        );
-        // 1. Open /staff
-        await page.goto('/staff');
-        await expect(page).toHaveTitle(/Staff Portal/i);
+    await logoutStaff(page);
+    await expect
+      .poll(() => isBillingSessionActive(pg!, ownedSessionId), { timeout: 20_000 })
+      .toBe(false);
+  });
 
-        // 2. Verify the single-screen three-panel layout
-        const categoriesSidebar = page.getByRole('region', { name: 'Categories Sidebar' });
-        const menuCatalog = page.getByRole('region', { name: 'Direct Menu Catalog' });
-        const cartSidebar = page.getByRole('region', { name: 'Order Cart Sidebar' });
-        const ordersQueue = page.getByRole('region', { name: 'Active Customer Orders Queue' });
+  test('owner portal renders the sidebar and management sections', async ({ page }, testInfo) => {
+    test.skip(Boolean(skipReason), skipReason);
+    const projectSkip = secureCookieTransportSkip(testInfo);
+    test.skip(Boolean(projectSkip), projectSkip ?? '');
 
-        await expect(categoriesSidebar).toBeVisible();
-        await expect(menuCatalog).toBeVisible();
-        await expect(cartSidebar).toBeVisible();
-        await expect(ordersQueue).toBeVisible();
+    await loginAsOwner(page, owner!);
 
-        // 3. Verify that Dine-in / Parcel is absent
-        await expect(page.getByRole('button', { name: /Dine-in/i })).not.toBeVisible();
-        await expect(page.getByRole('button', { name: /Parcel/i })).not.toBeVisible();
+    for (const label of [
+      /^Dashboard$/i,
+      /^Billing Sessions$/i,
+      /^Sales$/i,
+      /^Reports & Z-Report$/i,
+      /^Menu Management$/i,
+      /^Staff Management$/i,
+      /^Settings$/i,
+    ]) {
+      await expect(page.getByRole('button', { name: label })).toBeVisible();
+    }
 
-        // 4. Create Order #001
-        const newOrderBtn = page.getByRole('button', { name: /\+ New Order/i });
-        await newOrderBtn.click();
-        await expect(page.getByRole('status', { name: /Active Order #001/i })).toBeVisible();
-
-        // 5. Add Classic Vanilla 85ml (Gelato category directly adds without size popup)
-        const gelatoCategoryBtn = categoriesSidebar.getByRole('button', { name: 'Gelato' });
-        await gelatoCategoryBtn.click();
-
-        const classicVanillaCard = menuCatalog.getByRole('article', { name: 'Classic Vanilla' });
-        await expect(classicVanillaCard).toBeVisible();
-        await classicVanillaCard.click();
-
-        // Verify NO size popup dialog in Gelato category
-        await expect(page.getByText('Choose your size')).not.toBeVisible();
-
-        // 6. Verify ₹169 and 85ml in Cart
-        const cart = page.getByLabel('Order Cart');
-        await expect(cart.getByText('Classic Vanilla')).toBeVisible();
-        await expect(cart.getByText('85ml')).toBeVisible();
-        await expect(cart.getByText('₹169').first()).toBeVisible();
-
-        // 7. Create Order #002
-        await newOrderBtn.click();
-        await expect(page.getByRole('status', { name: /Active Order #002/i })).toBeVisible();
-        await expect(cart.getByText('Your cart is empty')).toBeVisible();
-
-        // 8. Add Nutella Bliss with Vanilla Scoop
-        const waffleCategoryBtn = categoriesSidebar.getByRole('button', { name: 'Waffle' });
-        await waffleCategoryBtn.click();
-
-        const nutellaBlissCard = menuCatalog.getByRole('article', { name: 'Nutella Bliss' });
-        await expect(nutellaBlissCard).toBeVisible();
-        await nutellaBlissCard.click();
-
-        const waffleDialog = page.getByRole('dialog');
-        await expect(waffleDialog).toBeVisible();
-        const vanillaScoopBtn = waffleDialog.getByRole('button', { name: /Vanilla Scoop/i });
-        await vanillaScoopBtn.click();
-        await expect(waffleDialog).not.toBeVisible();
-
-        // 9. Verify ₹249
-        await expect(cart.getByText('Nutella Bliss')).toBeVisible();
-        await expect(cart.getByText('+ Vanilla Scoop')).toBeVisible();
-        await expect(cart.getByText('₹249').first()).toBeVisible();
-
-        // 10. Switch back to Order #001
-        const order1Card = ordersQueue.getByRole('button', { name: /Order #001/i });
-        await order1Card.click();
-        await expect(page.getByRole('status', { name: /Active Order #001/i })).toBeVisible();
-
-        // 11. Verify its ₹169 item is preserved
-        await expect(cart.getByText('Classic Vanilla')).toBeVisible();
-        await expect(cart.getByText('85ml')).toBeVisible();
-        await expect(cart.getByText('₹169').first()).toBeVisible();
-        await expect(cart.getByText('Nutella Bliss')).not.toBeVisible();
-
-        // 12. Proceed to Payment for Order #001
-        const moveToAwaitingBtn = cart.getByRole('button', { name: /PROCEED TO PAYMENT|CONTINUE/i });
-        await moveToAwaitingBtn.click();
-
-        // 13. Select Cash
-        const payDialog = page.getByRole('dialog');
-        await expect(payDialog).toBeVisible();
-        await expect(payDialog.getByText(/Payment Preview — Order #001/i)).toBeVisible();
-
-        const cashBtn = payDialog.getByRole('button', { name: /^Cash$/i });
-        await cashBtn.click();
-
-        // 14. Verify that selecting Cash alone does not complete the order (stays in Processing)
-        await expect(payDialog).toBeVisible();
-        await expect(ordersQueue.getByRole('button', { name: /Order #001 PROCESSING/i })).toBeVisible();
-
-        // 15. Explicitly confirm payment received
-        const confirmPaymentBtn = payDialog.getByRole('button', { name: /Confirm Payment Received/i });
-        await confirmPaymentBtn.click();
-        await expect(payDialog).not.toBeVisible();
-
-        // 16. Verify Order #001 is finalized and removed from active queue (only Processing in queue)
-        await expect(ordersQueue.getByRole('button', { name: /Order #001/i })).not.toBeVisible();
-        await expect(ordersQueue.getByText('Completed')).not.toBeVisible();
-
-        // 17. Verify Order #001 is permanently available in Order History
-        const historyHeaderBtn = page.getByRole('button', { name: /Order History/i });
-        await historyHeaderBtn.click();
-        const historyModal = page.getByRole('dialog', { name: /Order History/i });
-        await expect(historyModal).toBeVisible();
-        await historyModal.getByRole('button', { name: /View receipt for order #001/i }).click();
-        await expect(historyModal.getByText(/ORDER CONFIRMED & PAID/i)).toBeVisible();
-        await expect(historyModal.getByText('CASH', { exact: true })).toBeVisible();
-        await historyModal.getByRole('button', { name: /Close receipt view/i }).click();
-
-        // 18. Order #002 remains intact in active Processing queue
-        const order2Card = ordersQueue.getByRole('button', { name: /Order #002/i });
-        await expect(order2Card).toContainText('1 item');
-        await expect(order2Card).toContainText('₹261.45');
-
-        // 18. Select Order #002
-        await order2Card.click();
-        await expect(page.getByRole('status', { name: /Active Order #002/i })).toBeVisible();
-        await expect(cart.getByText('Nutella Bliss')).toBeVisible();
-        await expect(cart.getByText('+ Vanilla Scoop')).toBeVisible();
-        await expect(cart.getByText('₹249').first()).toBeVisible();
-
-        // 19. Proceed to Payment for Order #002
-        const moveToAwaitingBtn2 = cart.getByRole('button', { name: /PROCEED TO PAYMENT|CONTINUE/i });
-        await moveToAwaitingBtn2.click();
-
-        // 20. Select UPI
-        const payDialog2 = page.getByRole('dialog');
-        await expect(payDialog2).toBeVisible();
-        await expect(payDialog2.getByText(/Payment Preview — Order #002/i)).toBeVisible();
-        const upiBtn = payDialog2.getByRole('button', { name: /^UPI$/i });
-        await upiBtn.click();
-
-        // 21. Confirm payment received
-        const confirmPaymentBtn2 = payDialog2.getByRole('button', { name: /Confirm Payment Received/i });
-        await confirmPaymentBtn2.click();
-        await expect(payDialog2).not.toBeVisible();
-
-        // 22. Verify Order #002 is finalized and removed from active queue
-        await expect(ordersQueue.getByRole('button', { name: /Order #002/i })).not.toBeVisible();
-        await expect(ordersQueue.getByText('Completed')).not.toBeVisible();
-
-        // 23. Active order automatically created and advances to Order #003
-        await newOrderBtn.click();
-
-        // 24. Verify it starts as a fresh Processing order
-        await expect(page.getByRole('status', { name: /Active Order #003/i })).toBeVisible();
-        await expect(page.getByRole('status', { name: /PROCESSING/i })).toBeVisible();
-        await expect(cart.getByText('Your cart is empty')).toBeVisible();
-      });
-
-      test('owner portal renders sidebar and management sections', async ({ page }) => {
-        test.skip(
-          !HAS_E2E_AUTH_ENV,
-          'Skipped: Dedicated authenticated E2E owner credentials and isolated test database are required.'
-        );
-        await page.goto('/owner');
-        await expect(page).toHaveTitle(/Owner Portal/i);
-
-        // Sidebar navigation
-        await expect(page.getByRole('button', { name: /Dashboard/i })).toBeVisible();
-        await expect(page.getByRole('button', { name: /Sales/i })).toBeVisible();
-        await expect(page.getByRole('button', { name: /Reports & Z-Report/i })).toBeVisible();
-        await expect(page.getByRole('button', { name: /Menu Management/i })).toBeVisible();
-        await expect(page.getByRole('button', { name: /Staff Management/i })).toBeVisible();
-        await expect(page.getByRole('button', { name: /Settings/i })).toBeVisible();
-
-        // Switching sections works
-        await page.getByRole('button', { name: /Menu Management/i }).click();
-        await expect(page.getByText('Menu, Flavor & Pricing Management')).toBeVisible();
-      });
-
-      test('permanent order history modal and receipt viewing workflow', async ({ page }) => {
-        test.skip(
-          !HAS_E2E_AUTH_ENV,
-          'Skipped: Dedicated authenticated E2E test credentials and active billing session test environment are required.'
-        );
-        await page.goto('/staff');
-        await expect(page).toHaveTitle(/Staff Portal/i);
-
-        // Verify Order History button exists in header
-        const historyHeaderBtn = page.getByRole('button', { name: /Order History/i });
-        await expect(historyHeaderBtn).toBeVisible();
-
-        // Add an item to create an order
-        const categoriesSidebar = page.getByRole('region', { name: 'Categories Sidebar' });
-        const menuCatalog = page.getByRole('region', { name: 'Direct Menu Catalog' });
-        const cartSidebar = page.getByRole('region', { name: 'Order Cart Sidebar' });
-
-        await categoriesSidebar.getByRole('button', { name: 'Gelato' }).click();
-        await menuCatalog.getByRole('article', { name: 'Classic Vanilla' }).click();
-
-        // Proceed to payment and complete with CASH
-        await cartSidebar.getByRole('button', { name: /PROCEED TO PAYMENT|CONTINUE/i }).click();
-        const payDialog = page.getByRole('dialog');
-        await payDialog.getByRole('button', { name: /^Cash$/i }).click();
-        await payDialog.getByRole('button', { name: /Confirm Payment Received/i }).click();
-
-        // Open Order History modal
-        await historyHeaderBtn.click();
-        const historyDialog = page.getByRole('dialog', { name: /Order History/i });
-        await expect(historyDialog).toBeVisible();
-
-        // Verify header summary shows total orders and total revenue
-        await expect(historyDialog.getByText('Order History')).toBeVisible();
-        await expect(historyDialog.getByText(/Total Revenue/i)).toBeVisible();
-
-        // Search functionality
-        const searchInput = historyDialog.getByLabel(/Search orders/i);
-        await searchInput.fill('Vanilla');
-        await expect(historyDialog.getByText('Classic Vanilla')).toBeVisible();
-
-        // Click on order row to open historical read-only receipt
-        await historyDialog.getByRole('button', { name: /View receipt for order/i }).first().click();
-        await expect(historyDialog.getByText('ORDER CONFIRMED & PAID')).toBeVisible();
-        await expect(historyDialog.getByText('Artisan Handcrafted Gelato & Desserts')).toBeVisible();
-        await expect(historyDialog.getByText('Back to History')).toBeVisible();
-
-        // Return back to history list
-        await historyDialog.getByRole('button', { name: /Back to Order History/i }).click();
-        await expect(historyDialog.getByText('Order History')).toBeVisible();
-
-        // Close modal
-        await historyDialog.getByRole('button', { name: /Close order history/i }).click();
-        await expect(historyDialog).not.toBeVisible();
-      });
-
-      test('completed orders in Order History are strictly read-only with no post-completion edit or refund actions', async ({ page }) => {
-        test.skip(
-          !HAS_E2E_AUTH_ENV,
-          'Skipped: Dedicated authenticated E2E test credentials and isolated test database are required.'
-        );
-        await page.goto('/staff');
-        await expect(page).toHaveTitle(/Staff Portal/i);
-
-        const historyHeaderBtn = page.getByRole('button', { name: /Order History/i });
-        await historyHeaderBtn.click();
-        const historyDialog = page.getByRole('dialog', { name: /Order History/i });
-        await expect(historyDialog).toBeVisible();
-        await expect(historyDialog.getByText(/Immutable Finalized Receipts/i)).toBeVisible();
-        await expect(historyDialog.getByRole('button', { name: /Edit Order/i })).not.toBeVisible();
-        await expect(historyDialog.getByText(/Amount Requiring Refund/i)).not.toBeVisible();
-      });
-    });
+    await page.getByRole('button', { name: /^Menu Management$/i }).click();
+    await expect(page.getByText('Master Menu Management')).toBeVisible();
+  });
+});

@@ -230,8 +230,20 @@ npm test                # Vitest
 npm run build
 git diff --check
 npx eslint <modified and new files>
+npm run lint:e2e        # scoped E2E harness lint (see the baseline note below)
 npx playwright test <affected spec>   # for UI / workflow changes
 ```
+
+**ESLint baseline:** the whole-repository ESLint run is not clean and has not been
+for a long time (several hundred pre-existing errors outside the test harness).
+Do not mass-fix unrelated files to make `npx eslint .` green. Lint changed files,
+and use `npm run lint:e2e` (`eslint tests/e2e`) for the E2E harness — it is clean
+and must stay clean. Compare the whole-repository counts before and after a change
+instead of expecting zero.
+
+**E2E harness:** see `tests/e2e/README.md` for the local Supabase requirement, the
+single-worker serialisation, the shared authentication fixtures and the WebKit /
+local-HTTPS limitation.
 
 **Priority test areas:** Staff/Owner auth and role authorization · billing activation/stop and Owner isolation · checkout, GST, payment recording, receipts, order history · IndexedDB persistence and recovery · state-machine transitions · retry/idempotency/duplicate prevention · delayed offline orders and Owner approval · business-date handling · store isolation · security restrictions.
 
