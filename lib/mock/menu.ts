@@ -461,9 +461,8 @@ export const THICKSHAKE_ITEMS: MenuItem[] = [
 ];
 
 /**
- * Hot Chocolate Category Items (offline fallback catalog — Option B confirmed):
- * Both existing Supabase products are preserved as distinct items with their
- * canonical product IDs and names, each configured with:
+ * HOT CHOCOLATE — Offline fallback entry for Classic Thick Hot Chocolate only.
+ * Hazelnut Hot Chocolate has been explicitly excluded by the Owner.
  * - Small: ₹79 (7900 paise)
  * - Large: ₹149 (14900 paise)
  */
@@ -479,20 +478,6 @@ export const HOT_CHOCOLATE_ITEMS: MenuItem[] = [
     variants: [
       { id: 'hot-choc-classic-small', label: 'Small', pricePaise: 7900 }, // ₹79
       { id: 'hot-choc-classic-large', label: 'Large', pricePaise: 14900 }, // ₹149
-    ],
-  },
-  {
-    id: 'hot-choc-hazelnut',
-    name: 'Hazelnut Hot Chocolate',
-    categoryId: 'hot_chocolate',
-    basePricePaise: 7900, // ₹79 starting price (Small)
-    interactionType: 'hot_chocolate_options',
-    isPremium: true,
-    isAvailable: true,
-    isArchived: false,
-    variants: [
-      { id: 'hot-choc-hazelnut-small', label: 'Small', pricePaise: 7900 }, // ₹79
-      { id: 'hot-choc-hazelnut-large', label: 'Large', pricePaise: 14900 }, // ₹149
     ],
   },
 ];

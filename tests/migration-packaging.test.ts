@@ -41,6 +41,7 @@ describe('Supabase migration packaging safety', () => {
     '20261204000020_staff_login_logout_billing_lifecycle.sql',
     '20261205000021_staff_billing_lifecycle_security_and_hardening.sql',
     '20261222000022_owner_sales_reporting.sql',
+    '20261228000023_prod_baseline_security_reconciliation.sql',
   ];
 
   const EXPECTED_ROLLBACK_SCRIPTS = [
@@ -65,6 +66,7 @@ describe('Supabase migration packaging safety', () => {
     '20261204000020_staff_login_logout_billing_lifecycle_rollback.sql',
     '20261205000021_staff_billing_lifecycle_security_and_hardening_rollback.sql',
     '20261222000022_owner_sales_reporting_rollback.sql',
+    '20261228000023_prod_baseline_security_reconciliation_rollback.sql',
   ];
 
   it('discovers only forward migrations 00-22 in supabase/migrations/ with no rollback scripts or extra files', () => {

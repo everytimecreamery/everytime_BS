@@ -719,7 +719,7 @@ describe('Phase 2 Task 2 — Confirmed Hot Chocolate Catalog Configuration (Opti
     });
   });
 
-  it('8. Offline fallback mock catalog (empty cache + offline) also preserves both Hot Chocolate products and Small/Large variants', async () => {
+  it('8. Offline fallback mock catalog (empty cache + offline) excludes Hazelnut and preserves Classic Thick Hot Chocolate with Small/Large variants', async () => {
     mockGetStaffMenuCatalogAction.mockResolvedValue({
       success: false,
       error: 'Network offline',
@@ -735,10 +735,8 @@ describe('Phase 2 Task 2 — Confirmed Hot Chocolate Catalog Configuration (Opti
     fireEvent.click(screen.getByRole('button', { name: /Hot Chocolate/i }));
 
     const classicCard = screen.getByRole('article', { name: /^Classic Thick Hot Chocolate$/i });
-    const hazelnutCard = screen.getByRole('article', { name: /^Hazelnut Hot Chocolate$/i });
     expect(within(classicCard).getByText('Small / Large')).toBeInTheDocument();
     expect(within(classicCard).getByText('₹79 / ₹149')).toBeInTheDocument();
-    expect(within(hazelnutCard).getByText('Small / Large')).toBeInTheDocument();
-    expect(within(hazelnutCard).getByText('₹79 / ₹149')).toBeInTheDocument();
+    expect(screen.queryByRole('article', { name: /^Hazelnut Hot Chocolate$/i })).not.toBeInTheDocument();
   });
 });

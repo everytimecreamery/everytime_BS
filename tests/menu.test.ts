@@ -164,11 +164,13 @@ describe('Phase 1 Menu Catalog Tests', () => {
     expect(tubItems[0].id).toBe(GELATO_ITEMS[0].id);
   });
 
-  it('8. Hot Chocolate preserves both confirmed products (Classic Thick & Hazelnut) with Small (₹79) and Large (₹149) variants', () => {
-    expect(HOT_CHOCOLATE_ITEMS).toHaveLength(2);
+  it('8. Hot Chocolate offline fallback excludes Hazelnut and retains Classic Thick Hot Chocolate with Small (₹79) and Large (₹149) variants', () => {
+    expect(HOT_CHOCOLATE_ITEMS).toHaveLength(1);
 
     const classic = HOT_CHOCOLATE_ITEMS.find((i) => i.id === 'hot-choc-classic');
-    const hazelnut = HOT_CHOCOLATE_ITEMS.find((i) => i.id === 'hot-choc-hazelnut');
+    const hazelnut = ALL_MENU_ITEMS.find(
+      (i) => i.id === 'hot-choc-hazelnut' || /hazelnut hot chocolate/i.test(i.name)
+    );
 
     expect(classic).toBeDefined();
     expect(classic?.name).toBe('Classic Thick Hot Chocolate');
@@ -182,18 +184,7 @@ describe('Phase 1 Menu Catalog Tests', () => {
       { id: 'hot-choc-classic-large', label: 'Large', pricePaise: 14900 },
     ]);
 
-    expect(hazelnut).toBeDefined();
-    expect(hazelnut?.name).toBe('Hazelnut Hot Chocolate');
-    expect(hazelnut?.categoryId).toBe('hot_chocolate');
-    expect(hazelnut?.interactionType).toBe('hot_chocolate_options');
-    expect(hazelnut?.basePricePaise).toBe(7900);
-    expect(hazelnut?.isPremium).toBe(true);
-    expect(hazelnut?.isAvailable).toBe(true);
-    expect(hazelnut?.isArchived).toBe(false);
-    expect(hazelnut?.variants).toEqual([
-      { id: 'hot-choc-hazelnut-small', label: 'Small', pricePaise: 7900 },
-      { id: 'hot-choc-hazelnut-large', label: 'Large', pricePaise: 14900 },
-    ]);
+    expect(hazelnut).toBeUndefined();
   });
 
   it('9. Frequent category references existing product IDs instead of creating duplicate records', () => {
