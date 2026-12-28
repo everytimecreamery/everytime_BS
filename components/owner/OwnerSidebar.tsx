@@ -155,7 +155,7 @@ export function OwnerSidebar({
         </form>
 
         <div className="px-1 text-[10px] text-muted-foreground leading-tight text-center">
-          Everytime Creamery • Phase 1 Protected
+          Everytime Creamery • Point of Sale
         </div>
       </div>
     </aside>

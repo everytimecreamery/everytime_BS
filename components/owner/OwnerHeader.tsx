@@ -48,7 +48,7 @@ export function OwnerHeader({ title, description }: OwnerHeaderProps) {
           <span className="font-medium">Main Store Outlet</span>
         </div>
 
-        <StatusBadge label="Phase 0 Active" variant="neutral" />
+        <StatusBadge label="Everytime Creamery" variant="neutral" />
 
         <OwnerThemeToggle />
       </div>

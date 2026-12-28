@@ -156,8 +156,17 @@ export function StaffPOSWorkspace({
     getItemsByCategory,
     refreshCatalog,
   } = useStaffMenuCatalog();
-  const [activeCategoryId, setActiveCategoryId] = useState<CategoryId>('frequent');
+  const [selectedCategoryId, setSelectedCategoryId] = useState<CategoryId | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>('');
+
+  // Derive the active category: preserve manual selection; otherwise default to
+  // Frequent when populated and fall back to Gelato when Frequent is empty.
+  const activeCategoryId: CategoryId = useMemo(() => {
+    if (selectedCategoryId !== null) return selectedCategoryId;
+    if (getItemsByCategory('frequent').length > 0) return 'frequent';
+    if (getItemsByCategory('gelato').length > 0) return 'gelato';
+    return 'frequent';
+  }, [selectedCategoryId, getItemsByCategory]);
 
   // Orders state: Deterministic initial SSR/hydration draft (#001, empty timestamp)
   // so SSR never mutates module-level sessionTokenCounter or leaks server clock time.
@@ -2959,7 +2968,7 @@ export function StaffPOSWorkspace({
             activeCategoryId={activeCategoryId}
             categories={catalogCategories}
             onSelectCategory={(id) => {
-              setActiveCategoryId(id);
+              setSelectedCategoryId(id);
               setSearchQuery('');
             }}
           />

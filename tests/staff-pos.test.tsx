@@ -126,18 +126,23 @@ import { clearOrderHistory } from '@/lib/pos/orderHistory';
     it('1. Category switching changes the displayed products and updates selected category state', () => {
       render(<StaffPOS />);
 
-      // Default category is Frequent
+      // When no items are marked Frequent, default category falls back to Gelato
       const frequentBtn = screen.getByRole('button', { name: /Frequent/i });
-      expect(frequentBtn).toHaveAttribute('aria-pressed', 'true');
-
-      // Switch to Gelato category
       const gelatoBtn = screen.getByRole('button', { name: /Gelato/i });
-      fireEvent.click(gelatoBtn);
-
       expect(gelatoBtn).toHaveAttribute('aria-pressed', 'true');
       expect(frequentBtn).toHaveAttribute('aria-pressed', 'false');
       expect(screen.getByText('Classic Vanilla')).toBeInTheDocument();
       expect(screen.getByText('Hazel Nutella')).toBeInTheDocument();
+
+      // Manual switch to Frequent works and is preserved
+      fireEvent.click(frequentBtn);
+      expect(frequentBtn).toHaveAttribute('aria-pressed', 'true');
+      expect(gelatoBtn).toHaveAttribute('aria-pressed', 'false');
+
+      // Switch back to Gelato category
+      fireEvent.click(gelatoBtn);
+      expect(gelatoBtn).toHaveAttribute('aria-pressed', 'true');
+      expect(frequentBtn).toHaveAttribute('aria-pressed', 'false');
 
       // Switch to Sundaes
       const sundaesBtn = screen.getByRole('button', { name: /Sundaes/i });
