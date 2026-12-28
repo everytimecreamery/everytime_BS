@@ -1,37 +1,43 @@
-'use client';
+import React, { Suspense } from 'react';
+import { connection } from 'next/server';
+import { requireOwner } from '@/lib/auth/rbac';
+import { OwnerPortalClient } from '@/components/owner/OwnerPortalClient';
 
-import React, { useState } from 'react';
-import { OwnerSidebar } from '@/components/owner/OwnerSidebar';
-import { OwnerHeader } from '@/components/owner/OwnerHeader';
-import { OwnerSectionView } from '@/components/owner/OwnerSectionView';
-import { OWNER_NAV_ITEMS } from '@/lib/constants';
+export const metadata = {
+  title: 'Owner Portal — Everytime Creamery',
+  description: 'Operations management, sales analytics, and configuration for Everytime Creamery',
+};
 
-export default function OwnerPage() {
-  const [currentSection, setCurrentSection] = useState<string>('dashboard');
-
-  const activeItem =
-    OWNER_NAV_ITEMS.find((item) => item.id === currentSection) || OWNER_NAV_ITEMS[0];
+async function OwnerPortalContent() {
+  await connection();
+  const { user, profile } = await requireOwner({
+    redirectUrl: '/owner/login',
+    unauthorizedRedirectUrl: '/owner/login?error=unauthorized',
+  });
 
   return (
-    <div className="flex flex-col lg:flex-row min-h-screen">
-      {/* Sidebar Navigation */}
-      <OwnerSidebar
-        currentSection={currentSection}
-        onSelectSection={(sectionId) => setCurrentSection(sectionId)}
-      />
-
-      {/* Main Back Office Content Area */}
-      <div className="flex-1 flex flex-col min-w-0">
-        <OwnerHeader
-          title={activeItem.label}
-          description={activeItem.description}
-        />
-
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
-          <OwnerSectionView sectionId={currentSection} />
-        </main>
-      </div>
-    </div>
+    <OwnerPortalClient
+      key={user.id}
+      user={{ id: user.id, email: user.email }}
+      profile={profile}
+    />
   );
 }
 
+/**
+ * Server Component: Owner Portal Entry.
+ * Wrapped in Suspense to support Next.js Cache Components and Partial Prerendering.
+ */
+export default function OwnerPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen bg-background flex items-center justify-center text-xs text-muted-foreground">
+          Verifying Owner Authorization...
+        </div>
+      }
+    >
+      <OwnerPortalContent />
+    </Suspense>
+  );
+}

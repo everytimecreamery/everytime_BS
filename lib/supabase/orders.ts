@@ -1,290 +1,739 @@
 /**
  * Everytime Creamery — Direct Supabase Order Service
  *
- * Replaces offline outbox queue with immediate cloud persistence.
- * Pushes orders, items, and payments directly into Supabase so the
- * owner application and staff history see live data immediately.
+ * Persists completed POS orders through the authenticated server action
+ * (`submitOrderAction` -> PostgreSQL `complete_pos_checkout` RPC) so cashier
+ * identity, catalog pricing, GST calculation, and payment validation are
+ * enforced atomically on the server.
  */
 
 import { supabase } from '@/lib/supabase/client';
-import { PosOrder, PaymentMethod } from '@/lib/pos/order';
-import { generateUUID } from '@/lib/utils';
-import { getStoreBusinessDate, SalesDateRangeType } from '@/lib/pos/dateRange';
+import {
+  prepareLiveCheckoutAction,
+  submitOrderAction,
+  syncOfflineOrderAction,
+  recoverManualReviewOrderAction,
+  getStaffOrdersAction,
+  lookupOrderSyncStatusAction,
+  getFinalizedSalesSummaryAction,
+  correctPaymentMethodAction,
+  updateOrderAction,
+  type ActionErrorCode,
+  type StaffOrdersQueryOptions,
+  type LiveCheckoutSubmissionMode,
+  type ManualReviewRecoveryContextInput,
+  type SplitPaymentTenderInput,
+} from '@/app/actions/orders';
+import { PosOrder, PaymentMethod, OrderSyncErrorKind } from '@/lib/pos/order';
+
+export interface PrepareLiveCheckoutResult {
+  success: boolean;
+  token?: string;
+  payloadHash?: string;
+  expiresAt?: string;
+  serverNow?: string;
+  businessDate?: string;
+  totalPaise?: number;
+  data?: { authorization_id?: string | null;[key: string]: unknown };
+  error?: string;
+}
+
+export interface FinalizedSalesSummary {
+  store_id: string;
+  start_date: string;
+  end_date: string;
+  current_business_date: string;
+  server_now: string;
+  finalized_sales: {
+    order_count: number;
+    gross_sales_paise: number;
+    discount_paise: number;
+    taxable_sales_paise: number;
+    tax_paise: number;
+    cgst_paise: number;
+    sgst_paise: number;
+    net_sales_paise: number;
+    average_order_value_paise: number;
+  };
+  finalized_payments: {
+    cash_paise: number;
+    upi_paise: number;
+    card_paise: number;
+    total_collected_paise: number;
+    payment_count: number;
+  };
+  pending_offline_review: {
+    pending_count: number;
+    pending_total_paise: number;
+    rejected_count: number;
+    rejected_total_paise: number;
+    excluded_from_finalized_sales: boolean;
+  };
+  daily_breakdown: Array<Record<string, unknown>>;
+}
 
 export interface PushOrderResult {
   success: boolean;
   orderId?: string;
+  data?: any;
+  delayedReview?: boolean;
+  reviewStatus?: 'PENDING_REVIEW' | 'APPROVED' | 'REJECTED';
+  rejectionReason?: string | null;
   error?: string;
+  errorCode?: ActionErrorCode;
+}
+
+const HTTP_TRANSIENT_GATEWAY_STATUS_REGEX =
+  /(?:^50[234](?:$|[\s:.,)-])|\b(?:http(?:\/\d(?:\.\d)?)?\s+|status(?:\s+code)?[:\s]+|error[:\s]+|code[:\s]+)50[234]\b|\b502\b.*\bgateway\b|\b503\b.*\bunavailable\b|\b504\b.*\b(?:gateway|timeout)\b)/i;
+
+export function classifySyncError(errorMessage?: string): OrderSyncErrorKind {
+  const msg = (errorMessage || '').toLowerCase();
+  if (
+    msg.includes('awaiting owner review') ||
+    msg.includes('pending_owner_review')
+  ) {
+    return 'delayed_review';
+  }
+  if (msg.includes('owner rejected') || msg.includes('has already been rejected')) {
+    return 'rejected';
+  }
+  if (
+    msg.includes('billing session inactive') ||
+    msg.includes('billing is currently stopped') ||
+    msg.includes('billing session attribution required') ||
+    msg.includes('billing session attribution mismatch') ||
+    msg.includes('does not belong to terminal') ||
+    msg.includes('does not belong to store') ||
+    msg.includes('live checkout authorization') ||
+    msg.includes('checkout authorization token') ||
+    msg.includes('offline order synchronization cannot carry') ||
+    msg.includes('upi utr') ||
+    msg.includes('payload') && msg.includes('tamper')
+  ) {
+    return 'validation';
+  }
+  if (
+    msg.includes('validation') ||
+    msg.includes('invalid input syntax for type uuid') ||
+    msg.includes('invalid order id format') ||
+    msg.includes('price manipulation') ||
+    msg.includes('total manipulation') ||
+    msg.includes('price mismatch') ||
+    msg.includes('price changed') ||
+    msg.includes('archived') ||
+    msg.includes('currently unavailable') ||
+    msg.includes('sold out') ||
+    msg.includes('does not exist') ||
+    msg.includes('payment validation') ||
+    msg.includes('insufficient cash') ||
+    msg.includes('cash tendered') ||
+    msg.includes('cash change mismatch') ||
+    msg.includes('100% discount') ||
+    msg.includes('complimentary') ||
+    msg.includes('discount percentage') ||
+    msg.includes('financial audit violation') ||
+    msg.includes('order total must be greater') ||
+    msg.includes('at least one order item') ||
+    msg.includes('invalid payment method') ||
+    msg.includes('invalid catalog price') ||
+    msg.includes('variant selection is required') ||
+    msg.includes('not valid for') ||
+    msg.includes('belongs to a different menu item')
+  ) {
+    return 'validation';
+  }
+  if (
+    msg.includes('manual-review recovery denied') ||
+    msg.includes('only the original cashier') ||
+    msg.includes('cashier impersonation') ||
+    msg.includes('cashier attribution') ||
+    msg.includes('attribution does not match') ||
+    (msg.includes('does not match existing') && msg.includes('attribution')) ||
+    msg.includes('belongs to another store') ||
+    msg.includes('belongs to a different store') ||
+    (msg.includes('does not belong to') && msg.includes('store')) ||
+    msg.includes('not assigned to a store') ||
+    msg.includes('active staff or owner profile is required') ||
+    msg.includes('cross-store') ||
+    msg.includes('store assignment missing') ||
+    msg.includes('original billing session') ||
+    msg.includes('billing session does not exist') ||
+    msg.includes('billing session not found') ||
+    msg.includes('ineligible') ||
+    msg.includes('cannot be recovered') ||
+    msg.includes('not eligible for') ||
+    msg.includes('forbidden:')
+  ) {
+    return 'validation';
+  }
+  if (
+    msg.includes('authentication required') ||
+    msg.includes('unauthorized') ||
+    msg.includes('session expired') ||
+    msg.includes('invalid session') ||
+    msg.includes('staff session') ||
+    msg.includes('staff authentication session') ||
+    msg.includes('authentication session') ||
+    msg.includes('jwt') ||
+    msg.includes('not signed in') ||
+    msg.includes('login required')
+  ) {
+    return 'auth_expired';
+  }
+  if (
+    msg.includes('failed to fetch') ||
+    msg.includes('fetch failed') ||
+    msg.includes('network') ||
+    msg.includes('offline') ||
+    msg.includes('timeout') ||
+    msg.includes('timed out') ||
+    msg.includes('etimedout') ||
+    msg.includes('abort') ||
+    msg.includes('connection') ||
+    msg.includes('econnrefused') ||
+    msg.includes('econnreset') ||
+    msg.includes('enotfound') ||
+    msg.includes('load failed') ||
+    msg.includes('socket') ||
+    msg.includes('bad gateway') ||
+    msg.includes('gateway timeout') ||
+    msg.includes('service unavailable') ||
+    HTTP_TRANSIENT_GATEWAY_STATUS_REGEX.test(msg)
+  ) {
+    return 'network';
+  }
+  if (msg.includes('unavailable')) {
+    return 'validation';
+  }
+  return 'unknown';
 }
 
 /**
- * Maps a raw Supabase order record (with joined order_items and payments)
- * to the strong PosOrder application interface.
+ * Prepares a short-lived, payment-bound live checkout authorization token on the server.
+ * Tokens are returned for in-memory storage only and must never be persisted to localStorage.
  */
-export function mapSupabaseOrderToPosOrder(rec: any): PosOrder {
-  const tokenLabel = rec.token_terminal
-    ? `${rec.token_terminal}-${rec.token_seq.toString().padStart(3, '0')}`
-    : `#${rec.token_seq?.toString().padStart(3, '0') || '000'}`;
-
-  const paymentMethod =
-    (rec.payments?.[0]?.method?.toUpperCase() as any) ||
-    (rec.payment_method?.toUpperCase() as any) ||
-    'CASH';
-
-  return {
-    id: rec.id,
-    token: tokenLabel,
-    status: (rec.status as any) || 'COMPLETED',
-    items: (rec.order_items || []).map((it: any) => ({
-      lineId: it.id,
-      productId: it.menu_item_id || it.id,
-      productName: it.product_name,
-      variantId: it.variant_label || undefined,
-      variantLabel: it.variant_label || undefined,
-      addOnId: it.addon_label || undefined,
-      addOnLabel: it.addon_label || undefined,
-      unitPricePaise: it.unit_price_paise,
-      quantity: it.quantity,
-      lineTotalPaise: it.total_price_paise,
-      totalPricePaise: it.total_price_paise,
-    })),
-    subtotalPaise: rec.subtotal_paise || 0,
-    discountPaise: rec.discount_paise || 0,
-    taxPreviewPaise: rec.tax_paise || 0,
-    cgstPaise: rec.cgst_paise ?? Math.round((rec.tax_paise || 0) / 2),
-    sgstPaise: rec.sgst_paise ?? ((rec.tax_paise || 0) - Math.round((rec.tax_paise || 0) / 2)),
-    roundOffPaise: rec.round_off_paise ?? 0,
-    totalPaise: rec.total_paise || 0,
-    totalPayablePaise: rec.total_paise || 0,
-    totalQuantity: (rec.order_items || []).reduce((sum: number, item: any) => sum + (item.quantity || 0), 0),
-    discount: {
-      type: (rec.discount_type?.toLowerCase() as any) || 'none',
-      percent:
-        rec.discount_type === 'PERCENTAGE'
-          ? Math.round(((rec.discount_paise || 0) / (rec.subtotal_paise || 1)) * 100)
-          : 0,
-    },
-    taxConfig: { ratePercent: 5, isProvisional: true },
-    paymentStatus: 'PAID',
-    paymentMethod,
-    createdAt: rec.client_completed_at || rec.created_at,
-    updatedAt: rec.client_completed_at || rec.created_at,
-    completedAt: rec.client_completed_at || rec.created_at,
-    businessDate: rec.business_date,
-  };
-}
-
-/**
- * Updates terminal last_synced_at timestamp on successful worker sync/ack.
- */
-export async function updateTerminalSyncTime(
-  terminalId: string = '00000000-0000-0000-0000-000000000002'
-): Promise<void> {
+export async function prepareLiveCheckout(
+  order: PosOrder,
+  method: PaymentMethod,
+  tenderedPaise?: number,
+  changePaise?: number,
+  payments?: SplitPaymentTenderInput[],
+  options?: {
+    upiUtr?: string | null;
+    terminalId?: string | null;
+    billingSessionId?: string | null;
+    staffMemberId?: string | null;
+    ttlSeconds?: number;
+  }
+): Promise<PrepareLiveCheckoutResult> {
   try {
-    const { error } = await supabase
-      .from('terminals')
-      .update({ last_synced_at: new Date().toISOString() })
-      .eq('id', terminalId);
+    const result = await prepareLiveCheckoutAction({
+      order,
+      method,
+      tenderedPaise,
+      changePaise,
+      payments,
+      ...(options?.upiUtr !== undefined ? { upiUtr: options.upiUtr } : {}),
+      ...(options?.terminalId !== undefined ? { terminalId: options.terminalId } : {}),
+      ...(options?.billingSessionId !== undefined
+        ? { billingSessionId: options.billingSessionId }
+        : {}),
+      ...(options?.staffMemberId !== undefined ? { staffMemberId: options.staffMemberId } : {}),
+      ...(options?.ttlSeconds !== undefined ? { ttlSeconds: options.ttlSeconds } : {}),
+    });
 
-    if (error) {
-      console.warn('[updateTerminalSyncTime] Failed to update terminal sync time:', error);
+    if (!result.success) {
+      return { success: false, error: result.error };
     }
-  } catch (err) {
-    console.warn('[updateTerminalSyncTime] Exception:', err);
+
+    const data = result.data;
+    return {
+      success: true,
+      token: data?.live_checkout_token,
+      payloadHash: data?.payload_hash,
+      expiresAt: data?.expires_at,
+      serverNow: data?.server_now,
+      businessDate: data?.business_date,
+      totalPaise: data?.total_paise,
+      data,
+    };
+  } catch (err: unknown) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : 'Failed to prepare live checkout authorization',
+    };
   }
 }
 
 /**
- * Directly pushes a completed POS order to Supabase database.
- * Inserts order record, line items, and payment tender.
- * Updates terminal sync timestamp upon successful ack.
+ * Pushes a completed POS order through the authenticated server-side checkout
+ * pipeline (`submitOrderAction` -> `complete_pos_checkout` RPC).
  */
 export async function pushOrderToDatabase(
   order: PosOrder,
   method: PaymentMethod,
   tenderedPaise?: number,
-  changePaise?: number
+  changePaise?: number,
+  payments?: SplitPaymentTenderInput[],
+  options?: {
+    upiUtr?: string | null;
+    terminalId?: string | null;
+    billingSessionId?: string | null;
+    staffMemberId?: string | null;
+    liveCheckoutToken?: string | null;
+    submissionMode?: LiveCheckoutSubmissionMode;
+  }
 ): Promise<PushOrderResult> {
   try {
-    const seqParts = order.token.split('-');
-    const seqNum = parseInt(
-      seqParts.length > 1 ? seqParts[1] : order.token.replace(/\D/g, '') || '1',
-      10
-    );
-    const taxPaise = order.taxPreviewPaise;
-    const cgstPaise = order.cgstPaise ?? Math.round(taxPaise / 2);
-    const sgstPaise = order.sgstPaise ?? (taxPaise - cgstPaise);
-    const completedAt = order.completedAt || new Date().toISOString();
-    // Resolve store-timezone business date with 04:00 AM cutoff applied at write time
-    const businessDate = order.businessDate || getStoreBusinessDate(completedAt);
+    const result = await submitOrderAction({
+      order,
+      method,
+      tenderedPaise,
+      changePaise,
+      payments,
+      ...(options?.upiUtr !== undefined ? { upiUtr: options.upiUtr } : {}),
+      ...(options?.terminalId !== undefined ? { terminalId: options.terminalId } : {}),
+      ...(options?.billingSessionId !== undefined
+        ? { billingSessionId: options.billingSessionId }
+        : {}),
+      ...(options?.staffMemberId !== undefined ? { staffMemberId: options.staffMemberId } : {}),
+      ...(options?.liveCheckoutToken !== undefined
+        ? { liveCheckoutToken: options.liveCheckoutToken }
+        : {}),
+      ...(options?.submissionMode !== undefined
+        ? { submissionMode: options.submissionMode }
+        : {}),
+    });
 
-    // 1. Insert order record into public.orders
-    const { error: orderError } = await supabase.from('orders').upsert(
-      {
-        id: order.id,
-        store_id: '00000000-0000-0000-0000-000000000001',
-        terminal_id: '00000000-0000-0000-0000-000000000002',
-        cashier_id: null,
-        token_terminal: 'T1',
-        token_seq: seqNum,
-        status: 'COMPLETED',
-        subtotal_paise: order.subtotalPaise,
-        discount_paise: order.discountPaise,
-        discount_type: order.discount?.percent ? 'PERCENTAGE' : null,
-        discount_reason: null,
-        discount_approved_by: null,
-        tax_paise: taxPaise,
-        cgst_paise: cgstPaise,
-        sgst_paise: sgstPaise,
-        round_off_paise: order.roundOffPaise ?? 0,
-        total_paise: order.totalPaise,
-        client_completed_at: completedAt,
-        business_date: businessDate,
-      },
-      { onConflict: 'id', ignoreDuplicates: true }
-    );
-
-    if (orderError) {
-      console.error('[pushOrderToDatabase] Order error:', orderError);
-      return { success: false, error: orderError.message };
+    if (!result.success) {
+      console.error('[pushOrderToDatabase] Server checkout error:', result.error);
+      return { success: false, error: result.error };
     }
 
-    // 2. Insert line items into public.order_items
-    if (order.items && order.items.length > 0) {
-      const itemsPayload = order.items.map((it) => ({
-        id: generateUUID(),
-        order_id: order.id,
-        menu_item_id: it.productId || null,
-        product_name: it.productName,
-        variant_label: it.variantLabel || null,
-        addon_label: it.addOnLabel || null,
-        quantity: it.quantity,
-        unit_price_paise: it.unitPricePaise,
-        addon_price_paise: 0,
-        total_price_paise: it.lineTotalPaise,
-      }));
+    const data = result.data;
+    const isDelayed =
+      Boolean(data?.delayed_review) ||
+      data?.status === 'PENDING_OWNER_REVIEW' ||
+      data?.review_status === 'PENDING_REVIEW' ||
+      data?.review_status === 'REJECTED';
 
-      const { error: itemsError } = await supabase
-        .from('order_items')
-        .upsert(itemsPayload, { onConflict: 'id', ignoreDuplicates: true });
-
-      if (itemsError) {
-        console.error('[pushOrderToDatabase] Items error:', itemsError);
-      }
-    }
-
-    // 3. Insert payment tender into public.payments
-    const paymentPayload = {
-      id: generateUUID(),
-      order_id: order.id,
-      method: method.toLowerCase() as 'cash' | 'upi' | 'card',
-      amount_paise: order.totalPaise,
-      upi_utr: null,
-      created_at: completedAt,
+    return {
+      success: true,
+      orderId: data?.order_id || data?.orderId || order.id,
+      data,
+      delayedReview: isDelayed,
+      reviewStatus: data?.review_status,
+      rejectionReason: data?.rejection_reason ?? null,
     };
-
-    const { error: paymentError } = await supabase
-      .from('payments')
-      .upsert(paymentPayload, { onConflict: 'id', ignoreDuplicates: true });
-
-    if (paymentError) {
-      console.error('[pushOrderToDatabase] Payment error:', paymentError);
-    }
-
-    // 4. Update terminal last_synced_at timestamp on successful sync ack
-    await updateTerminalSyncTime('00000000-0000-0000-0000-000000000002');
-
-    return { success: true, orderId: order.id };
   } catch (err: any) {
     console.error('[pushOrderToDatabase] Unexpected exception:', err);
-    return { success: false, error: err?.message || 'Failed to push order to database' };
+    return {
+      success: false,
+      error: err?.message || 'Failed to push order to database',
+    };
   }
 }
 
 /**
- * Server-side query for the Owner Sales View.
- * Queries orders with .eq / .gte / .lte on business_date,
- * joins order_items and payments, and recomputes exact tender splits.
- * Never fetches all orders to filter in client memory.
+ * Strictly separated offline order synchronization client helper.
+ * Never submits a live checkout authorization token and routes fail-closed
+ * to Owner review on the database layer.
  */
-export async function fetchSalesLedger(filter: {
-  type: SalesDateRangeType;
-  from?: string;
-  to?: string;
-}): Promise<{
-  orders: any[];
-  grossPaise: number;
-  cashPaise: number;
-  upiPaise: number;
-  cardPaise: number;
-}> {
+export async function syncOfflineOrderToDatabase(
+  order: PosOrder,
+  method: PaymentMethod,
+  tenderedPaise?: number,
+  changePaise?: number,
+  payments?: SplitPaymentTenderInput[],
+  options?: {
+    upiUtr?: string | null;
+    terminalId?: string | null;
+    billingSessionId?: string | null;
+    staffMemberId?: string | null;
+  }
+): Promise<PushOrderResult> {
   try {
-    let query = supabase
-      .from('orders')
-      .select('*, order_items(*), payments(*)')
-      .eq('status', 'COMPLETED')
-      .order('client_completed_at', { ascending: false });
+    const result = await syncOfflineOrderAction({
+      order,
+      method,
+      tenderedPaise,
+      changePaise,
+      payments,
+      ...(options?.upiUtr !== undefined ? { upiUtr: options.upiUtr } : {}),
+      ...(options?.terminalId !== undefined ? { terminalId: options.terminalId } : {}),
+      ...(options?.billingSessionId !== undefined
+        ? { billingSessionId: options.billingSessionId }
+        : {}),
+      ...(options?.staffMemberId !== undefined ? { staffMemberId: options.staffMemberId } : {}),
+    });
 
-    if (filter.type === 'today' || filter.type === 'yesterday') {
-      if (filter.from) {
-        query = query.eq('business_date', filter.from);
-      }
-    } else if (filter.type === 'week' || filter.type === 'month' || filter.type === 'custom') {
-      if (filter.from && filter.to) {
-        if (filter.from === filter.to) {
-          query = query.eq('business_date', filter.from);
-        } else {
-          query = query.gte('business_date', filter.from).lte('business_date', filter.to);
-        }
-      }
-    }
-    // If 'all', do not add business_date constraint
-
-    const { data, error } = await query;
-    if (error || !data) {
-      console.warn('[fetchSalesLedger] Query error:', error);
-      return { orders: [], grossPaise: 0, cashPaise: 0, upiPaise: 0, cardPaise: 0 };
+    if (!result.success) {
+      return { success: false, error: result.error };
     }
 
-    let grossPaise = 0;
-    let cashPaise = 0;
-    let upiPaise = 0;
-    let cardPaise = 0;
-
-    for (const order of data) {
-      const orderTotal = order.total_paise || 0;
-      grossPaise += orderTotal;
-
-      const pays = order.payments || [];
-      if (pays.length > 0) {
-        for (const p of pays) {
-          const m = (p.method || '').toLowerCase();
-          const amt = p.amount_paise || 0;
-          if (m === 'cash') cashPaise += amt;
-          else if (m === 'upi') upiPaise += amt;
-          else if (m === 'card') cardPaise += amt;
-          else cashPaise += amt;
-        }
-      } else {
-        // Fallback to order's top-level tender
-        const m = (order.payment_method || '').toLowerCase();
-        if (m === 'cash') cashPaise += orderTotal;
-        else if (m === 'upi') upiPaise += orderTotal;
-        else if (m === 'card') cardPaise += orderTotal;
-        else cashPaise += orderTotal;
-      }
-    }
+    const data = result.data;
+    const isDelayed =
+      Boolean(data?.delayed_review) ||
+      data?.status === 'PENDING_OWNER_REVIEW' ||
+      data?.review_status === 'PENDING_REVIEW' ||
+      data?.review_status === 'REJECTED';
 
     return {
-      orders: data,
-      grossPaise,
-      cashPaise,
-      upiPaise,
-      cardPaise,
+      success: true,
+      orderId: data?.order_id || data?.orderId || order.id,
+      data,
+      delayedReview: isDelayed,
+      reviewStatus: data?.review_status,
+      rejectionReason: data?.rejection_reason ?? null,
     };
-  } catch (err) {
-    console.warn('[fetchSalesLedger] Exception:', err);
-    return { orders: [], grossPaise: 0, cashPaise: 0, upiPaise: 0, cardPaise: 0 };
+  } catch (err: unknown) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : 'Failed to sync offline order to database',
+    };
+  }
+}
+
+/**
+ * Controlled manual-review recovery wrapper delegating strictly to the
+ * server-authorized `recoverManualReviewOrderAction`.
+ */
+export async function recoverManualReviewOrderInDatabase(
+  order: PosOrder,
+  method: PaymentMethod,
+  tenderedPaise?: number,
+  changePaise?: number,
+  payments?: SplitPaymentTenderInput[],
+  options?: {
+    upiUtr?: string | null;
+    terminalId?: string | null;
+    billingSessionId?: string | null;
+    storeId?: string | null;
+    cashierId?: string | null;
+    staffMemberId?: string | null;
+    recoveryContext?: ManualReviewRecoveryContextInput;
+  }
+): Promise<PushOrderResult> {
+  try {
+    if (typeof recoverManualReviewOrderAction !== 'function') {
+      return {
+        success: false,
+        error: 'Manual-review recovery action unavailable.',
+      };
+    }
+
+    const result = await recoverManualReviewOrderAction({
+      order,
+      method,
+      tenderedPaise,
+      changePaise,
+      payments,
+      ...(options?.upiUtr !== undefined ? { upiUtr: options.upiUtr } : {}),
+      ...(options?.terminalId !== undefined
+        ? { terminalId: options.terminalId }
+        : {}),
+      ...(options?.billingSessionId !== undefined
+        ? { billingSessionId: options.billingSessionId }
+        : {}),
+      ...(options?.storeId !== undefined ? { storeId: options.storeId } : {}),
+      ...(options?.cashierId !== undefined
+        ? { cashierId: options.cashierId }
+        : {}),
+      ...(options?.staffMemberId !== undefined
+        ? { staffMemberId: options.staffMemberId }
+        : {}),
+      ...(options?.recoveryContext !== undefined
+        ? { recoveryContext: options.recoveryContext }
+        : {}),
+    });
+
+    if (!result.success) {
+      return {
+        success: false,
+        error: result.error,
+        ...(result.errorCode ? { errorCode: result.errorCode } : {}),
+      };
+    }
+
+    const data = result.data;
+    const isApproved = data?.review_status === 'APPROVED';
+    const isDelayed =
+      !isApproved &&
+      (Boolean(data?.delayed_review) ||
+        data?.status === 'PENDING_OWNER_REVIEW' ||
+        data?.review_status === 'PENDING_REVIEW' ||
+        data?.review_status === 'REJECTED');
+
+    return {
+      success: true,
+      orderId: data?.order_id || data?.orderId || order.id,
+      data,
+      delayedReview: isDelayed,
+      reviewStatus: data?.review_status,
+      rejectionReason: data?.rejection_reason ?? null,
+    };
+  } catch (err: unknown) {
+    return {
+      success: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Failed to recover manual-review order.',
+    };
+  }
+}
+
+export interface LookupOrderSyncStatusResult {
+  success: boolean;
+  found: boolean;
+  location?: 'orders' | 'delayed_offline_orders';
+  status?: string;
+  reviewStatus?: 'PENDING_REVIEW' | 'APPROVED' | 'REJECTED';
+  rejectionReason?: string | null;
+  data?: Record<string, unknown>;
+  error?: string;
+  errorCode?: ActionErrorCode;
+}
+
+/**
+ * Queries the backend by stable idempotency key (order.id) before retrying
+ * after an uncertain timeout so an already-committed order is recovered directly.
+ */
+export async function lookupOrderSyncStatus(
+  orderId: string
+): Promise<LookupOrderSyncStatusResult> {
+  try {
+    if (typeof lookupOrderSyncStatusAction !== 'function') {
+      return { success: false, found: false, error: 'Lookup action unavailable.' };
+    }
+    const res = await lookupOrderSyncStatusAction(orderId);
+    if (!res.success) {
+      return {
+        success: false,
+        found: false,
+        error: res.error,
+        ...(res.errorCode ? { errorCode: res.errorCode } : {}),
+      };
+    }
+    const data = (res.data || {}) as Record<string, unknown>;
+    return {
+      success: true,
+      found: Boolean(data.found),
+      location:
+        data.location === 'orders' || data.location === 'delayed_offline_orders'
+          ? data.location
+          : undefined,
+      status: typeof data.status === 'string' ? data.status : undefined,
+      reviewStatus:
+        data.review_status === 'PENDING_REVIEW' ||
+        data.review_status === 'APPROVED' ||
+        data.review_status === 'REJECTED'
+          ? data.review_status
+          : undefined,
+      rejectionReason:
+        typeof data.rejection_reason === 'string' ? data.rejection_reason : null,
+      data,
+    };
+  } catch (err: unknown) {
+    return {
+      success: false,
+      found: false,
+      error: err instanceof Error ? err.message : 'Order status lookup failed',
+    };
+  }
+}
+
+/**
+ * Fetches completed orders from Supabase with optional server-side filtering.
+ * Filtering is applied by the authenticated server action (store-scoped).
+ */
+export async function fetchOrdersFromDatabaseWithStatus(
+  options?: StaffOrdersQueryOptions
+): Promise<{
+  orders: PosOrder[];
+  error?: string;
+  authExpired?: boolean;
+  hasMore?: boolean;
+  nextOffset?: number | null;
+  searchTruncated?: boolean;
+}> {
+  try {
+    let data: any[] | null = null;
+    let queryError: { message: string } | null = null;
+    let meta: { has_more: boolean; next_offset: number | null; search_truncated: boolean } | null =
+      null;
+
+    if (typeof getStaffOrdersAction === 'function') {
+      try {
+        const actionRes = options
+          ? await getStaffOrdersAction(options)
+          : await getStaffOrdersAction();
+        if (actionRes?.success && Array.isArray(actionRes.data)) {
+          data = actionRes.data;
+          meta = actionRes.meta ?? null;
+        } else if (actionRes && !actionRes.success && actionRes.error) {
+          queryError = { message: actionRes.error };
+        }
+      } catch {
+        // Fallback to direct Supabase query in test/mock environments
+      }
+    }
+
+    if (!data && !queryError) {
+      let fallbackQuery = supabase
+        .from('orders')
+        .select(
+          `
+        *,
+        order_items (*),
+        payments (*)
+      `
+        )
+        .eq('status', 'COMPLETED');
+      if (options?.startDate) {
+        fallbackQuery = fallbackQuery.gte('business_date', options.startDate);
+      }
+      if (options?.endDate) {
+        fallbackQuery = fallbackQuery.lte('business_date', options.endDate);
+      }
+      const orderedFallback = fallbackQuery
+        .order('client_completed_at', { ascending: false })
+        .order('id', { ascending: false });
+      const limit = typeof options?.limit === 'number' ? options.limit : 200;
+      const offset = typeof options?.offset === 'number' ? options.offset : 0;
+      const res = await orderedFallback.range(offset, offset + limit);
+      const rows = res.data || [];
+      const hasMore = rows.length > limit;
+      data = hasMore ? rows.slice(0, limit) : rows;
+      meta = {
+        has_more: hasMore,
+        next_offset: hasMore ? offset + limit : null,
+        search_truncated: false,
+      };
+      queryError = res.error;
+    }
+
+    if (queryError) {
+      console.warn('[fetchOrdersFromDatabase] Query error:', queryError);
+      const kind = classifySyncError(queryError.message);
+      return {
+        orders: [],
+        error: queryError.message,
+        authExpired: kind === 'auth_expired',
+      };
+    }
+
+    if (!data) {
+      return {
+        orders: [],
+        hasMore: false,
+        nextOffset: null,
+        searchTruncated: false,
+      };
+    }
+
+    const orders: PosOrder[] = data.map((rec: any) => {
+      const normalizedPayments: Array<{
+        method: 'cash' | 'upi' | 'card';
+        amountPaise: number;
+        upiUtr: string | null;
+      }> = Array.isArray(rec.payments)
+          ? rec.payments.map((p: any) => {
+            const rawMethod = typeof p.method === 'string' ? p.method.toLowerCase() : 'cash';
+            const method: 'cash' | 'upi' | 'card' =
+              rawMethod === 'upi' || rawMethod === 'card' ? rawMethod : 'cash';
+            return {
+              method,
+              amountPaise: typeof p.amount_paise === 'number' ? p.amount_paise : 0,
+              upiUtr: p.upi_utr ?? null,
+            };
+          })
+          : [];
+      const primaryMethod =
+        (normalizedPayments[0]?.method?.toUpperCase() as 'CASH' | 'UPI' | 'CARD' | undefined) || 'CASH';
+      const primaryUpiUtr =
+        normalizedPayments.find((p) => p.method === 'upi' && typeof p.upiUtr === 'string' && p.upiUtr.length > 0)
+          ?.upiUtr ?? null;
+
+      const discountPercent =
+        rec.discount_type === 'PERCENTAGE'
+          ? Math.round((rec.discount_paise / (rec.subtotal_paise || 1)) * 100)
+          : 0;
+      const discountType: PosOrder['discount']['type'] =
+        discountPercent === 5
+          ? 'percent_5'
+          : discountPercent === 10
+            ? 'percent_10'
+            : discountPercent > 0
+              ? 'custom'
+              : 'none';
+
+      return {
+        id: rec.id,
+        token: rec.token_terminal
+          ? `${rec.token_terminal}-${rec.token_seq.toString().padStart(3, '0')}`
+          : `#${rec.token_seq.toString().padStart(3, '0')}`,
+        status: 'COMPLETED',
+        syncStatus: 'SYNCED',
+        lifecycleState: 'COMPLETED',
+        syncError: null,
+        syncRequiresAuth: false,
+        syncedAt: rec.server_received_at || rec.client_completed_at,
+        storeId: rec.store_id ?? null,
+        terminalId: rec.terminal_id ?? null,
+        billingSessionId: rec.billing_session_id ?? null,
+        cashierId: rec.cashier_id ?? null,
+        staffMemberId: rec.staff_member_id ?? null,
+        items: (rec.order_items || []).map((it: any) => ({
+          lineId: it.id,
+          productId: it.menu_item_id || it.id,
+          productName: it.product_name,
+          variantId: it.variant_label || undefined,
+          variantLabel: it.variant_label || undefined,
+          addOnId: it.addon_label || undefined,
+          addOnLabel: it.addon_label || undefined,
+          unitPricePaise: (it.unit_price_paise || 0) + (it.addon_price_paise || 0),
+          quantity: it.quantity,
+          lineTotalPaise: it.total_price_paise,
+          totalPricePaise: it.total_price_paise,
+        })),
+        subtotalPaise: rec.subtotal_paise,
+        discountPaise: rec.discount_paise,
+        taxPreviewPaise: rec.tax_paise,
+        cgstPaise: rec.cgst_paise,
+        sgstPaise: rec.sgst_paise,
+        totalPaise: rec.total_paise,
+        totalPayablePaise: rec.total_paise,
+        totalQuantity: (rec.order_items || []).reduce((sum: number, item: any) => sum + item.quantity, 0),
+        discount: {
+          type: discountType,
+          percent: discountPercent,
+        },
+        taxConfig: { ratePercent: 5, isProvisional: true },
+        paymentStatus: 'PAID',
+        paymentMethod: primaryMethod,
+        upiUtr: primaryUpiUtr,
+        payments: normalizedPayments.length > 0 ? normalizedPayments : undefined,
+        createdAt: rec.client_completed_at,
+        updatedAt: rec.client_completed_at,
+        completedAt: rec.client_completed_at,
+        businessDate: rec.business_date,
+      };
+    });
+
+    return {
+      orders,
+      hasMore: Boolean(meta?.has_more),
+      nextOffset: meta?.next_offset ?? null,
+      searchTruncated: Boolean(meta?.search_truncated),
+    };
+  } catch (err: any) {
+    console.warn('[fetchOrdersFromDatabase] Exception:', err);
+    return {
+      orders: [],
+      error: err?.message || 'Failed to fetch orders from database',
+      authExpired: classifySyncError(err?.message) === 'auth_expired',
+    };
   }
 }
 
@@ -293,107 +742,73 @@ export async function fetchSalesLedger(filter: {
  * joined with order items and payment records.
  */
 export async function fetchOrdersFromDatabase(): Promise<PosOrder[]> {
+  const res = await fetchOrdersFromDatabaseWithStatus();
+  return res.orders;
+}
+
+export interface PaymentCorrectionEvent {
+  id: string;
+  payment_id: string;
+  order_id: string;
+  previous_method: 'cash' | 'upi' | 'card';
+  new_method: 'cash' | 'upi' | 'card';
+  amount_paise: number;
+  reason: string;
+  corrected_by: string;
+  created_at: string;
+}
+
+/**
+ * Controlled Owner-only payment method correction via database RPC.
+ * Amount, order association, and creation timestamp remain strictly immutable;
+ * records an append-only event in public.payment_corrections.
+ */
+export async function correctPaymentMethodInDatabase(
+  paymentId: string,
+  newMethod: 'cash' | 'upi' | 'card',
+  reason: string
+): Promise<{ success: boolean; data?: PaymentCorrectionEvent; error?: string }> {
+  return correctPaymentMethodAction({
+    paymentId,
+    newMethod,
+    reason,
+  });
+}
+
+/**
+ * Fetches the append-only payment method correction history for an order (Owner only).
+ */
+export async function fetchPaymentCorrectionsForOrder(
+  orderId: string
+): Promise<PaymentCorrectionEvent[]> {
   try {
     const { data, error } = await supabase
-      .from('orders')
-      .select(
-        `
-        *,
-        order_items (*),
-        payments (*)
-      `
-      )
-      .eq('status', 'COMPLETED')
-      .order('client_completed_at', { ascending: false });
+      .from('payment_corrections')
+      .select('*')
+      .eq('order_id', orderId)
+      .order('created_at', { ascending: false });
 
     if (error || !data) {
-      console.warn('[fetchOrdersFromDatabase] Query error:', error);
       return [];
     }
 
-    return data.map(mapSupabaseOrderToPosOrder);
-  } catch (err) {
-    console.warn('[fetchOrdersFromDatabase] Exception:', err);
+    return data as PaymentCorrectionEvent[];
+  } catch {
     return [];
   }
 }
 
 /**
- * Updates an existing order in Supabase (Owner action).
- * Supports editing status, discount, notes, and payment tender.
+ * Cancels or voids an unpaid pre-completion draft order with a mandatory reason.
+ * Completed orders and orders with recorded payments are rejected by the database.
  */
-export async function updateOrderInDatabase(
+export async function cancelUnpaidOrderInDatabase(
   orderId: string,
-  updates: {
-    status?: 'COMPLETED' | 'VOID' | 'REFUNDED' | 'CANCELLED' | 'MODIFIED';
-    discount_paise?: number;
-    discount_reason?: string | null;
-    subtotal_paise?: number;
-    tax_paise?: number;
-    round_off_paise?: number;
-    total_paise?: number;
-    payment_method?: 'cash' | 'upi' | 'card';
-  }
+  status: 'CANCELLED' | 'VOID',
+  reason: string
 ): Promise<{ success: boolean; error?: string }> {
-  try {
-    const orderFields: Record<string, any> = {};
-    if (updates.status !== undefined) orderFields.status = updates.status;
-    if (updates.discount_paise !== undefined) orderFields.discount_paise = updates.discount_paise;
-    if (updates.discount_reason !== undefined) orderFields.discount_reason = updates.discount_reason;
-    if (updates.subtotal_paise !== undefined) orderFields.subtotal_paise = updates.subtotal_paise;
-    if (updates.tax_paise !== undefined) {
-      orderFields.tax_paise = updates.tax_paise;
-      orderFields.cgst_paise = Math.round(updates.tax_paise / 2);
-      orderFields.sgst_paise = updates.tax_paise - orderFields.cgst_paise;
-    }
-    if (updates.round_off_paise !== undefined) orderFields.round_off_paise = updates.round_off_paise;
-    if (updates.total_paise !== undefined) orderFields.total_paise = updates.total_paise;
-
-    if (Object.keys(orderFields).length > 0) {
-      const { error: ordErr } = await (supabase as any)
-        .from('orders')
-        .update(orderFields)
-        .eq('id', orderId);
-
-      if (ordErr) {
-        console.error('[updateOrderInDatabase] Error updating order:', ordErr);
-        return { success: false, error: ordErr.message };
-      }
-    }
-
-    if (updates.payment_method) {
-      const { error: payErr } = await (supabase as any)
-        .from('payments')
-        .update({ method: updates.payment_method })
-        .eq('order_id', orderId);
-
-      if (payErr) {
-        console.warn('[updateOrderInDatabase] Payment update warning:', payErr);
-      }
-    }
-
-    return { success: true };
-  } catch (err: any) {
-    console.error('[updateOrderInDatabase] Exception:', err);
-    return { success: false, error: err?.message || 'Failed to update order' };
-  }
-}
-
-/**
- * Permanently deletes an order and cascaded records from Supabase (Owner action).
- */
-export async function deleteOrderFromDatabase(
-  orderId: string
-): Promise<{ success: boolean; error?: string }> {
-  try {
-    const { error } = await supabase.from('orders').delete().eq('id', orderId);
-    if (error) {
-      console.error('[deleteOrderFromDatabase] Error deleting order:', error);
-      return { success: false, error: error.message };
-    }
-    return { success: true };
-  } catch (err: any) {
-    console.error('[deleteOrderFromDatabase] Exception:', err);
-    return { success: false, error: err?.message || 'Failed to delete order' };
-  }
+  return updateOrderAction(orderId, {
+    status,
+    cancelled_reason: reason,
+  });
 }

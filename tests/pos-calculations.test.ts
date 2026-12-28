@@ -6,15 +6,15 @@ import {
   calculateDiscountPaise,
   calculateTaxPreviewPaise,
   calculateFinalPayablePaise,
-  calculateRoundOffPaise,
-  calculateOrderFinancialBreakdown,
   calculateCashChangePaise,
   formatPaise,
-  formatSignedRoundOffPaise,
-  generateUpiQrString,
   paiseToRupees,
   rupeesToPaise,
   DEFAULT_TAX_CONFIG,
+  parseRupeeAmountInputToPaise,
+  parseCashTenderedInputToPaise,
+  calculateTaxComponentsPaise,
+  formatTaxRatePercent,
 } from '@/lib/pos/calculations';
 
 describe('Staff POS Calculations Unit Tests (Phase 1)', () => {
@@ -80,15 +80,28 @@ describe('Staff POS Calculations Unit Tests (Phase 1)', () => {
       expect(calculateDiscountPaise(33800, discount)).toBe(0);
     });
 
-    it('rejects discount percentages exceeding 100% and falls back safely', () => {
-      const res = validateDiscountPercent(150);
-      expect(res.isValid).toBe(false);
-      expect(res.error).toContain('cannot exceed 100%');
+    it('rejects discount percentages at or exceeding 100% and falls back safely', () => {
+      const resOver = validateDiscountPercent(150);
+      expect(resOver.isValid).toBe(false);
+      expect(resOver.error).toContain('cannot exceed 100%');
+
+      const resExact100 = validateDiscountPercent(100);
+      expect(resExact100.isValid).toBe(false);
+      expect(resExact100.error).toMatch(/100% discounts|less than 100%/i);
+
+      const resRounded100 = validateDiscountPercent(99.996);
+      expect(resRounded100.isValid).toBe(false);
+      expect(resRounded100.error).toMatch(/less than 100%/i);
+
+      expect(calculateDiscountPaise(33800, { type: 'custom', percent: 100 })).toBe(0);
+      expect(calculateDiscountPaise(33800, { type: 'custom', percent: 150 })).toBe(0);
     });
 
-    it('validates 0% and 100% boundary discounts', () => {
+    it('validates 0% and sub-100% (99.99%) boundary discounts', () => {
       expect(validateDiscountPercent(0).isValid).toBe(true);
-      expect(validateDiscountPercent(100).isValid).toBe(true);
+      expect(validateDiscountPercent(99).isValid).toBe(true);
+      expect(validateDiscountPercent(99.99).isValid).toBe(true);
+      expect(validateDiscountPercent(100).isValid).toBe(false);
     });
   });
 
@@ -104,91 +117,31 @@ describe('Staff POS Calculations Unit Tests (Phase 1)', () => {
       expect(calculateTaxPreviewPaise(10000, customTax)).toBe(1200);
     });
 
-    it('calculates final payable correctly with rupee round-half-up applied', () => {
+    it('calculates final payable correctly: (Subtotal - Discount) + Tax', () => {
       const subtotal = 33800;  // ₹338.00
       const discount = 3380;   // ₹33.80 (10%)
       const tax = 1521;        // ₹15.21 (5% of 30420)
-      // Gross: 33800 - 3380 + 1521 = 31941 paise
-      // Round-off: 31941 % 100 = 41 < 50 => -41 paise
-      // Final rounded: 31900 paise (₹319.00)
-      expect(calculateFinalPayablePaise(subtotal, discount, tax)).toBe(31900);
+      // Final: 33800 - 3380 + 1521 = 31941 paise
+      expect(calculateFinalPayablePaise(subtotal, discount, tax)).toBe(31941);
     });
 
     it('prevents negative final payable if discount exceeds subtotal', () => {
       expect(calculateFinalPayablePaise(1000, 2000, 0)).toBe(0);
     });
-  });
 
-  describe('Rupee Round-Off (Round-Half-Up, Integer-Only)', () => {
-    it('rounds 10395 -> 10400 with roundOff +5', () => {
-      const gross = 10395; // ₹103.95 (₹99 + 5% GST ₹4.95)
-      const roundOff = calculateRoundOffPaise(gross);
-      expect(roundOff).toBe(5);
-      expect(gross + roundOff).toBe(10400);
-    });
-
-    it('rounds 10349 -> 10300 with -49', () => {
-      const gross = 10349; // ₹103.49
-      const roundOff = calculateRoundOffPaise(gross);
-      expect(roundOff).toBe(-49);
-      expect(gross + roundOff).toBe(10300);
-    });
-
-    it('rounds 10350 -> 10400 (half-up) with +50', () => {
-      const gross = 10350; // ₹103.50
-      const roundOff = calculateRoundOffPaise(gross);
-      expect(roundOff).toBe(50);
-      expect(gross + roundOff).toBe(10400);
-    });
-
-    it('leaves exact rupees unadjusted: 10000 -> 10000 with 0', () => {
-      const gross = 10000; // ₹100.00
-      const roundOff = calculateRoundOffPaise(gross);
-      expect(roundOff).toBe(0);
-      expect(gross + roundOff).toBe(10000);
-    });
-
-    it('handles zero taxable / empty orders safely: 0 -> 0 with round-off 0', () => {
-      expect(calculateRoundOffPaise(0)).toBe(0);
-      expect(calculateRoundOffPaise(-500)).toBe(0);
-
-      const emptyBreakdown = calculateOrderFinancialBreakdown(0, 0, 0);
-      expect(emptyBreakdown.grossPayablePaise).toBe(0);
-      expect(emptyBreakdown.roundOffPaise).toBe(0);
-      expect(emptyBreakdown.finalPayablePaise).toBe(0);
-    });
-
-    it('rounds ONLY final payable: never rounds line items, subtotal, discount, or tax', () => {
-      // Scoop price ₹99 (9900 paise), 5% GST = 495 paise (₹4.95)
-      const breakdown = calculateOrderFinancialBreakdown(9900, 0, 495);
-      expect(breakdown.subtotalPaise).toBe(9900); // Unrounded
-      expect(breakdown.discountPaise).toBe(0);
-      expect(breakdown.taxPreviewPaise).toBe(495); // Unrounded tax: tax liability unaffected
-      expect(breakdown.grossPayablePaise).toBe(10395); // Unrounded gross
-      expect(breakdown.roundOffPaise).toBe(5); // +₹0.05 adjustment
-      expect(breakdown.finalPayablePaise).toBe(10400); // Only final payable rounded to ₹104.00
-    });
-
-    it('formats signed round-off for UI presentation correctly', () => {
-      expect(formatSignedRoundOffPaise(5)).toMatch(/\+₹\s?0\.05/);
-      expect(formatSignedRoundOffPaise(-49)).toMatch(/-₹\s?0\.49/);
-      expect(formatSignedRoundOffPaise(0)).toBe('₹0.00');
+    it('avoids IEEE-754 float drift so client discount/tax rounding matches Postgres NUMERIC', () => {
+      // 5000 * 1.13 / 100 = 56.5 -> Postgres round(numeric) = 57 (raw JS float gives 56.49999999999999 -> 56)
+      expect(calculateDiscountPaise(5000, { type: 'custom', percent: 1.13 })).toBe(57);
+      // 1990 * 5 / 100 = 99.5 -> 100
+      expect(calculateTaxPreviewPaise(1990, DEFAULT_TAX_CONFIG)).toBe(100);
     });
   });
 
-  describe('Cash Change Calculations with Rounded Total', () => {
+  describe('Cash Change Calculations', () => {
     it('calculates change due when tendered amount is greater than payable', () => {
       const payable = 33800;  // ₹338.00
       const tendered = 50000; // ₹500.00
       expect(calculateCashChangePaise(tendered, payable)).toBe(16200); // ₹162.00
-    });
-
-    it('calculates cash change using the rounded final payable', () => {
-      // ₹99 scoop + 5% GST = ₹103.95 gross -> ₹104 rounded (10400 paise)
-      const roundedPayable = 10400;
-      const tendered = 50000; // ₹500 note
-      // 50000 - 10400 = 39600 paise (₹396.00 change)
-      expect(calculateCashChangePaise(tendered, roundedPayable)).toBe(39600);
     });
 
     it('returns zero change when exact amount is tendered', () => {
@@ -197,29 +150,6 @@ describe('Staff POS Calculations Unit Tests (Phase 1)', () => {
 
     it('returns zero change when tendered amount is less than payable', () => {
       expect(calculateCashChangePaise(20000, 33800)).toBe(0);
-    });
-  });
-
-  describe('UPI QR String Generator', () => {
-    it('generates standard UPI intent with exact rounded rupees in am= parameter', () => {
-      const qrUrl = generateUpiQrString(
-        'everytimecreamery@okhdfcbank',
-        'Everytime Creamery',
-        10400,
-        '#001'
-      );
-      expect(qrUrl).toContain('upi://pay?');
-      expect(qrUrl).toContain('pa=everytimecreamery%40okhdfcbank');
-      expect(qrUrl).toContain('pn=Everytime+Creamery');
-      expect(qrUrl).toContain('am=104.00');
-      expect(qrUrl).toContain('cu=INR');
-      expect(qrUrl).toContain('tn=Order+%23001');
-    });
-
-    it('handles zero or unpadded token cleanly', () => {
-      const qrUrl = generateUpiQrString('merchant@upi', 'Creamery', 0);
-      expect(qrUrl).toContain('am=0.00');
-      expect(qrUrl).toContain('cu=INR');
     });
   });
 
@@ -239,6 +169,34 @@ describe('Staff POS Calculations Unit Tests (Phase 1)', () => {
     it('formats paise with decimals when requested', () => {
       const formatted = formatPaise(16900, true);
       expect(formatted).toMatch(/₹\s?169\.00/);
+    });
+  });
+
+  describe('Float-free rupee input parsing (Phase 1)', () => {
+    it('parses whole rupees, decimals, and one-paise values exactly', () => {
+      expect(parseRupeeAmountInputToPaise('0').paise).toBe(0);
+      expect(parseRupeeAmountInputToPaise('1').paise).toBe(100);
+      expect(parseRupeeAmountInputToPaise('156.45').paise).toBe(15645);
+      expect(parseRupeeAmountInputToPaise('0.01').paise).toBe(1);
+      expect(parseCashTenderedInputToPaise('200').paise).toBe(20000);
+    });
+
+    it('rejects empty, negative, malformed, and excessive-precision input', () => {
+      expect(parseRupeeAmountInputToPaise('').isValid).toBe(false);
+      expect(parseRupeeAmountInputToPaise('-1').isValid).toBe(false);
+      expect(parseRupeeAmountInputToPaise('abc').isValid).toBe(false);
+      expect(parseRupeeAmountInputToPaise('12.345').isValid).toBe(false);
+      expect(parseRupeeAmountInputToPaise('1e2').isValid).toBe(false);
+      expect(parseCashTenderedInputToPaise('156.456').isValid).toBe(false);
+      expect(parseCashTenderedInputToPaise('-5').isValid).toBe(false);
+    });
+
+    it('splits tax into balanced CGST/SGST components without changing the tax total', () => {
+      const split = calculateTaxComponentsPaise(745, 5);
+      expect(split.cgstPaise + split.sgstPaise).toBe(745);
+      expect(split.cgstRatePercent).toBe(2.5);
+      expect(split.sgstRatePercent).toBe(2.5);
+      expect(formatTaxRatePercent(2.5)).toBe('2.5');
     });
   });
 });

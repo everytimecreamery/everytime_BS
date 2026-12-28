@@ -3,6 +3,7 @@
 import React from 'react';
 import { CategoryId, MenuItem } from '@/lib/mock/menu';
 import { formatPaise } from '@/lib/pos/calculations';
+import { getSelectableVariantsForProduct } from '@/lib/pos/menuCatalog';
 import { Plus, SlidersHorizontal, Star } from 'lucide-react';
 
 interface ProductCardProps {
@@ -12,119 +13,141 @@ interface ProductCardProps {
 }
 
 export function ProductCard({ item, onSelect, activeCategoryId }: ProductCardProps) {
-  const isTubCategory = activeCategoryId === 'tubs';
-  const isGelatoItem = item.interactionType === 'gelato_sizes';
+  const selectableVariants = getSelectableVariantsForProduct(item, activeCategoryId);
+  const hasVariants = selectableVariants.length > 0;
+  const isTubContext = item.categoryId === 'tubs' || activeCategoryId === 'tubs';
+  const isSingleScoopGelato = item.categoryId === 'gelato' && !hasVariants;
+  const hasWaffleAddOns =
+    item.interactionType === 'waffle_scoop' ||
+    (item.categoryId === 'waffle' && (item.addOns?.length ?? 0) > 0);
 
-  // Format price preview depending on interaction type & active category
+  // Format price preview dynamically from valid product variants or base price
   const renderPriceInfo = () => {
-    if (isGelatoItem) {
-      if (isTubCategory) {
-        const p250 = item.variants?.find((v) => v.id === '250ml')?.pricePaise ?? item.basePricePaise;
-        const p500 = item.variants?.find((v) => v.id === '500ml')?.pricePaise;
+    if (hasVariants) {
+      if (selectableVariants.length === 1) {
+        const only = selectableVariants[0];
         return (
           <div>
-            <span className="text-[11px] text-[#777777] block font-medium">250ml / 500ml</span>
-            <span className="text-base font-extrabold text-[#222222] tabular-nums">
-              {formatPaise(p250)} / {p500 ? formatPaise(p500) : ''}
+            <span className="text-[11px] text-muted-foreground block font-medium">{only.label}</span>
+            <span className="text-base font-extrabold text-foreground tabular-nums">
+              {formatPaise(only.pricePaise)}
             </span>
           </div>
         );
       }
 
-      // Gelato category: counter cups are strictly single 85ml
+      if (selectableVariants.length === 2) {
+        const [first, second] = selectableVariants;
+        return (
+          <div>
+            <span className="text-[11px] text-muted-foreground block font-medium">
+              {first.label} / {second.label}
+            </span>
+            <span className="text-base font-extrabold text-foreground tabular-nums">
+              {formatPaise(first.pricePaise)} / {formatPaise(second.pricePaise)}
+            </span>
+          </div>
+        );
+      }
+
+      const prices = selectableVariants.map((v) => v.pricePaise);
+      const minPrice = Math.min(...prices);
+      const maxPrice = Math.max(...prices);
       return (
         <div>
-          <span className="text-[11px] text-[#777777] block font-medium">85ml</span>
-          <span className="text-base font-extrabold text-[#222222] tabular-nums">
+          <span className="text-[11px] text-muted-foreground block font-medium">
+            {selectableVariants.length} Options
+          </span>
+          <span className="text-base font-extrabold text-foreground tabular-nums">
+            {minPrice === maxPrice
+              ? formatPaise(minPrice)
+              : `${formatPaise(minPrice)} – ${formatPaise(maxPrice)}`}
+          </span>
+        </div>
+      );
+    }
+
+    if (isSingleScoopGelato) {
+      return (
+        <div>
+          <span className="text-[11px] text-muted-foreground block font-medium">85ml</span>
+          <span className="text-base font-extrabold text-foreground tabular-nums">
             {formatPaise(item.basePricePaise)}
           </span>
         </div>
       );
     }
 
-    if (item.interactionType === 'waffle_scoop') {
+    if (hasWaffleAddOns) {
       return (
         <div>
-          <span className="text-[11px] text-[#777777] block font-medium">Add-on scoop available</span>
-          <span className="text-base font-extrabold text-[#222222] tabular-nums">
+          <span className="text-[11px] text-muted-foreground block font-medium">Add-on scoop available</span>
+          <span className="text-base font-extrabold text-foreground tabular-nums">
             {formatPaise(item.basePricePaise)}
           </span>
         </div>
       );
     }
 
-    if (item.interactionType === 'hot_chocolate_options') {
-      return (
-        <div>
-          <span className="text-[11px] text-[#777777] block font-medium">2 Price Options</span>
-          <span className="text-base font-extrabold text-[#222222] tabular-nums">
-            ₹79 / ₹149
-          </span>
-        </div>
-      );
-    }
-
-    // Direct items
+    // Direct items with no variants
     return (
       <div>
-        <span className="text-[11px] text-[#777777] block font-medium">Price</span>
-        <span className="text-base font-extrabold text-[#222222] tabular-nums">
+        <span className="text-[11px] text-muted-foreground block font-medium">Price</span>
+        <span className="text-base font-extrabold text-foreground tabular-nums">
           {formatPaise(item.basePricePaise)}
         </span>
       </div>
     );
   };
 
-  // Only Takeaway Tubs pop up size selector for gelato; Gelato is direct 85ml single scoop
-  const isConfigurable =
-    (isGelatoItem && isTubCategory) ||
-    item.interactionType === 'waffle_scoop' ||
-    item.interactionType === 'hot_chocolate_options';
+  const isConfigurable = hasVariants || hasWaffleAddOns;
+
+  const badgeLabel = hasVariants
+    ? isTubContext
+      ? 'Sizes'
+      : 'Options'
+    : isSingleScoopGelato
+      ? '85ml'
+      : hasWaffleAddOns
+        ? 'Waffle'
+        : 'Direct';
 
   return (
     <div
       role="article"
       aria-label={item.name}
       onClick={() => onSelect(item)}
-      className="bg-white rounded-2xl border border-[#E8E3C3] p-4 flex flex-col justify-between shadow-2xs hover:shadow-md hover:border-[#C43C1E]/50 transition-all cursor-pointer select-none group min-h-[148px]"
+      className="bg-card rounded-2xl border border-border p-4 flex flex-col justify-between shadow-2xs hover:shadow-md hover:border-primary/50 transition-all cursor-pointer select-none group min-h-[148px]"
     >
       <div>
         {/* Top Badges */}
         <div className="flex items-center justify-between gap-1 mb-2">
           {item.isPremium ? (
-            <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200">
+            <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/45 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-700/70">
               <Star className="w-3 h-3 fill-amber-500 text-amber-500" />
               <span>Premium</span>
             </span>
           ) : (
-            <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-[#FAF8E8] text-[#777777] border border-[#E8E3C3]">
-              {isGelatoItem
-                ? isTubCategory
-                  ? 'Sizes'
-                  : '85ml'
-                : item.interactionType === 'waffle_scoop'
-                ? 'Waffle'
-                : item.interactionType === 'hot_chocolate_options'
-                ? 'Options'
-                : 'Direct'}
+            <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-elevated text-muted-foreground border border-border">
+              {badgeLabel}
             </span>
           )}
 
           {isConfigurable && (
-            <span className="text-[10px] font-semibold text-[#777777]">
+            <span className="text-[10px] font-semibold text-muted-foreground">
               Options
             </span>
           )}
         </div>
 
         {/* Product Name */}
-        <h4 className="text-base font-bold text-[#222222] group-hover:text-[#C43C1E] transition-colors leading-snug">
+        <h4 className="text-base font-bold text-foreground group-hover:text-brand transition-colors leading-snug">
           {item.name}
         </h4>
       </div>
 
       {/* Pricing & Add Action */}
-      <div className="pt-3 mt-3 border-t border-[#FAF8E8] flex items-center justify-between gap-2">
+      <div className="pt-3 mt-3 border-t border-border/70 flex items-center justify-between gap-2">
         {renderPriceInfo()}
 
         <button
@@ -136,8 +159,8 @@ export function ProductCard({ item, onSelect, activeCategoryId }: ProductCardPro
           aria-label={`Add ${item.name}`}
           className={`h-9 px-3 rounded-xl font-bold text-xs flex items-center gap-1.5 transition-all shadow-2xs shrink-0 cursor-pointer ${
             isConfigurable
-              ? 'bg-[#FAF8E8] text-[#C43C1E] border border-[#E8E3C3] hover:bg-[#C43C1E] hover:text-white'
-              : 'bg-[#C43C1E] text-white hover:bg-[#AB3419]'
+              ? 'bg-elevated text-brand border border-border hover:bg-primary hover:text-white'
+              : 'bg-primary text-white hover:bg-primary-hover'
           }`}
         >
           {isConfigurable ? (

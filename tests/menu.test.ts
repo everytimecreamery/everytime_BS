@@ -164,14 +164,36 @@ describe('Phase 1 Menu Catalog Tests', () => {
     expect(tubItems[0].id).toBe(GELATO_ITEMS[0].id);
   });
 
-  it('8. Hot Chocolate preserves both supplied price options without invented labels', () => {
-    expect(HOT_CHOCOLATE_ITEMS).toHaveLength(1);
-    const hotChoc = HOT_CHOCOLATE_ITEMS[0];
-    expect(hotChoc.variants).toHaveLength(2);
-    expect(hotChoc.variants?.[0].label).toBe('Option 1');
-    expect(hotChoc.variants?.[0].pricePaise).toBe(7900); // ₹79
-    expect(hotChoc.variants?.[1].label).toBe('Option 2');
-    expect(hotChoc.variants?.[1].pricePaise).toBe(14900); // ₹149
+  it('8. Hot Chocolate preserves both confirmed products (Classic Thick & Hazelnut) with Small (₹79) and Large (₹149) variants', () => {
+    expect(HOT_CHOCOLATE_ITEMS).toHaveLength(2);
+
+    const classic = HOT_CHOCOLATE_ITEMS.find((i) => i.id === 'hot-choc-classic');
+    const hazelnut = HOT_CHOCOLATE_ITEMS.find((i) => i.id === 'hot-choc-hazelnut');
+
+    expect(classic).toBeDefined();
+    expect(classic?.name).toBe('Classic Thick Hot Chocolate');
+    expect(classic?.categoryId).toBe('hot_chocolate');
+    expect(classic?.interactionType).toBe('hot_chocolate_options');
+    expect(classic?.basePricePaise).toBe(7900);
+    expect(classic?.isAvailable).toBe(true);
+    expect(classic?.isArchived).toBe(false);
+    expect(classic?.variants).toEqual([
+      { id: 'hot-choc-classic-small', label: 'Small', pricePaise: 7900 },
+      { id: 'hot-choc-classic-large', label: 'Large', pricePaise: 14900 },
+    ]);
+
+    expect(hazelnut).toBeDefined();
+    expect(hazelnut?.name).toBe('Hazelnut Hot Chocolate');
+    expect(hazelnut?.categoryId).toBe('hot_chocolate');
+    expect(hazelnut?.interactionType).toBe('hot_chocolate_options');
+    expect(hazelnut?.basePricePaise).toBe(7900);
+    expect(hazelnut?.isPremium).toBe(true);
+    expect(hazelnut?.isAvailable).toBe(true);
+    expect(hazelnut?.isArchived).toBe(false);
+    expect(hazelnut?.variants).toEqual([
+      { id: 'hot-choc-hazelnut-small', label: 'Small', pricePaise: 7900 },
+      { id: 'hot-choc-hazelnut-large', label: 'Large', pricePaise: 14900 },
+    ]);
   });
 
   it('9. Frequent category references existing product IDs instead of creating duplicate records', () => {

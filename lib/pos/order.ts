@@ -23,8 +23,10 @@ import {
   calculateTaxPreviewPaise,
   calculateFinalPayablePaise,
   calculateTaxSplitPaise,
-  calculateOrderFinancialBreakdown,
+  calculateCashChangePaise,
+  validateDiscountPercent,
 } from './calculations';
+import { resolveBusinessDate } from '@/lib/business-day';
 import { formatOrderToken, formatTerminalToken, generateUUID } from '@/lib/utils';
 
 export type OrderStatus = 'PROCESSING' | 'COMPLETED';
@@ -35,18 +37,23 @@ export type PaymentMethod = 'CASH' | 'UPI' | 'CARD';
 
 export type PaymentStatus = 'UNPAID' | 'PAID';
 
-export interface OrderModification {
-  id: string;
-  modifiedAt: string;
-  previousTotalPaise: number;
-  newTotalPaise: number;
-  differencePaise: number;
-  previousItems: POSCartItem[];
-  newItems: POSCartItem[];
-  previousDiscount: DiscountConfig;
-  newDiscount: DiscountConfig;
-  reason?: string;
-}
+export type OrderSyncStatus =
+  | 'LOCAL_ONLY'
+  | 'LEGACY_LOCAL_ONLY'
+  | 'PENDING_SYNC'
+  | 'SYNCED'
+  | 'SYNC_FAILED'
+  | 'PENDING_OWNER_REVIEW'
+  | 'REJECTED';
+
+export type OrderSyncErrorKind =
+  | 'network'
+  | 'auth_expired'
+  | 'validation'
+  | 'delayed_review'
+  | 'rejected'
+  | 'legacy_incompatible'
+  | 'unknown';
 
 export interface OriginalPaymentInfo {
   totalPaise: number;
@@ -54,6 +61,22 @@ export interface OriginalPaymentInfo {
   tenderedPaise?: number;
   changePaise?: number;
   paidAt: string;
+}
+
+/**
+ * Local diagnostic history entry for manual-review recovery actions.
+ * Stored in IndexedDB / localStorage for operator visibility only (not tamper-proof);
+ * authoritative audit logs remain append-only in PostgreSQL.
+ */
+export interface ManualReviewAuditEntry {
+  timestamp: string;
+  action: 'RECOVERY_ATTEMPT' | 'RECOVERY_RESOLVED' | 'RECOVERY_DENIED';
+  actorRole: 'staff' | 'owner' | null;
+  actorId: string | null;
+  staffMemberId: string | null;
+  reasonCode?: string | null;
+  previousError?: string | null;
+  outcome?: string | null;
 }
 
 export interface PosOrder {
@@ -68,8 +91,6 @@ export interface PosOrder {
   taxPreviewPaise: number;
   cgstPaise?: number;
   sgstPaise?: number;
-  roundOffPaise?: number;
-  grossPayablePaise?: number;
   totalPaise: number;
   totalPayablePaise: number; // Aliased for cart calculation compatibility
   totalQuantity: number;
@@ -81,17 +102,49 @@ export interface PosOrder {
   paymentMethod: PaymentMethod | null;
   tenderedPaise?: number;
   changePaise?: number;
+  upiUtr?: string | null;
+  payments?: Array<{
+    method: 'cash' | 'upi' | 'card';
+    amountPaise: number;
+    upiUtr?: string | null;
+  }>;
 
   createdAt: string;
   updatedAt: string;
   completedAt: string | null;
   businessDate?: string;
 
-  // Feature Enhancement: Edit Previous Orders & Audit Trail
+  // Operational Attribution Captured at Checkout
+  storeId?: string | null;
+  terminalId?: string | null;
+  billingSessionId?: string | null;
+  cashierId?: string | null;
+  staffMemberId?: string | null;
+  staffMemberName?: string | null;
+  /**
+   * Authoritative authentication mode of the attributed cashier, mirrored from
+   * the durable offline record. Optional for legacy orders that predate it.
+   */
+  cashierAuthType?: 'supabase' | 'staff_pin' | null;
+
+  // Cloud Synchronization Tracking
+  syncStatus?: OrderSyncStatus;
+  lifecycleState?: string;
+  syncRetryCount?: number;
+  nextRetryAt?: string | null;
+  lastTimeoutUncertain?: boolean;
+  requiresCashierSwitch?: boolean;
+  manualReviewAudit?: ManualReviewAuditEntry[];
+  syncError?: string | null;
+  syncErrorKind?: OrderSyncErrorKind;
+  syncRequiresAuth?: boolean;
+  syncedAt?: string | null;
+  lastSyncAttemptAt?: string | null;
+  delayedReviewStatus?: 'PENDING_REVIEW' | 'APPROVED' | 'REJECTED';
+  rejectionReason?: string | null;
+
+  // Immutable Original Payment Snapshot for Discrepancy Reporting
   originalPayment?: OriginalPaymentInfo;
-  modifications?: OrderModification[];
-  modificationCount?: number;
-  lastModifiedAt?: string;
 }
 
 /**
@@ -119,10 +172,108 @@ export interface CompletedOrder {
 let sessionTokenCounter = 1;
 
 /**
+ * `sync_metadata` key holding the highest token sequence issued by this device.
+ * Shared with the existing offline metadata store so token numbering never needs
+ * a second counter or a competing persistence mechanism.
+ */
+export const TOKEN_SEQ_WATERMARK_METADATA_KEY = 'token_seq_watermark';
+
+/**
+ * Raises the in-memory token counter to at least `seq`. Never decreases it, so a
+ * stale or concurrent watermark can never cause an already used token number to
+ * be issued again.
+ */
+export function applyTokenSeqWatermark(seq: number): void {
+  if (!Number.isFinite(seq)) return;
+  const normalized = Math.floor(seq);
+  if (normalized < 1) return;
+  if (normalized > sessionTokenCounter) {
+    sessionTokenCounter = normalized;
+  }
+}
+
+function offlineMetadataAvailable(): boolean {
+  return typeof window !== 'undefined' && typeof indexedDB !== 'undefined';
+}
+
+/**
+ * Persists the highest issued token sequence into the offline `sync_metadata`
+ * store so a reload cannot reissue a token even when the order mirror write
+ * failed. Best effort only: the in-memory counter stays authoritative for the
+ * current session, and a storage failure never blocks checkout.
+ */
+export async function persistTokenSeqWatermark(
+  seq: number = sessionTokenCounter - 1
+): Promise<boolean> {
+  if (!offlineMetadataAvailable() || !Number.isFinite(seq) || seq < 1) {
+    return false;
+  }
+  try {
+    const { isIndexedDBAvailable, saveSyncMetadataIfHigher } = await import(
+      '@/lib/offline/indexedDb'
+    );
+    if (!isIndexedDBAvailable()) return false;
+    const res = await saveSyncMetadataIfHigher(
+      TOKEN_SEQ_WATERMARK_METADATA_KEY,
+      Math.floor(seq)
+    );
+    return res.ok === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Restores the persisted token watermark on mount, so tokens issued before a
+ * reload are never reissued. Returns the applied watermark, or null when no
+ * usable watermark exists (or offline storage is unavailable).
+ */
+export async function restoreTokenSeqWatermark(): Promise<number | null> {
+  if (!offlineMetadataAvailable()) return null;
+  try {
+    const { isIndexedDBAvailable, loadSyncMetadata } = await import(
+      '@/lib/offline/indexedDb'
+    );
+    if (!isIndexedDBAvailable()) return null;
+    const res = await loadSyncMetadata(TOKEN_SEQ_WATERMARK_METADATA_KEY);
+    if (!res.ok) return null;
+    const value = res.data?.value;
+    if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+    const highestIssued = Math.floor(value);
+    // The watermark records the highest token already issued, so the restored
+    // counter must start one above it to avoid reissuing a used token.
+    applyTokenSeqWatermark(highestIssued + 1);
+    return highestIssued;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Resets the session token counter (primarily for test isolation).
  */
 export function resetSessionTokenCounter(startAt: number = 1): void {
   sessionTokenCounter = startAt;
+}
+
+/**
+ * Advances the in-memory session token counter past any existing local orders
+ * so browser reloads never collide on local token numbers.
+ */
+export function syncSessionTokenCounterFromOrders(orders: PosOrder[]): void {
+  let maxSeq = 0;
+  for (const order of orders) {
+    const match = (order.token || '').match(/(\d+)$/);
+    if (match) {
+      const seq = parseInt(match[1], 10);
+      if (Number.isFinite(seq) && seq > maxSeq) {
+        maxSeq = seq;
+      }
+    }
+  }
+  if (maxSeq >= sessionTokenCounter) {
+    sessionTokenCounter = maxSeq + 1;
+  }
 }
 
 /**
@@ -131,6 +282,9 @@ export function resetSessionTokenCounter(startAt: number = 1): void {
 export function getNextToken(): { tokenNumber: number; tokenDisplay: string } {
   const tokenNumber = sessionTokenCounter;
   sessionTokenCounter += 1;
+  // Fire-and-forget durable watermark: an issued token must never be reissued
+  // after a reload, even if its order record was never persisted.
+  void persistTokenSeqWatermark(tokenNumber);
   return {
     tokenNumber,
     tokenDisplay: formatOrderToken(tokenNumber),
@@ -140,7 +294,7 @@ export function getNextToken(): { tokenNumber: number; tokenDisplay: string } {
 /**
  * Generates a unique client-generated UUID suitable for idempotent database upserts.
  */
-export function generateUniqueOrderId(): string {
+function generateUniqueOrderId(): string {
   return generateUUID();
 }
 
@@ -157,8 +311,6 @@ export function recalculateOrderTotals(
   taxPreviewPaise: number;
   cgstPaise: number;
   sgstPaise: number;
-  roundOffPaise: number;
-  grossPayablePaise: number;
   totalPaise: number;
   totalPayablePaise: number;
   totalQuantity: number;
@@ -168,7 +320,7 @@ export function recalculateOrderTotals(
   const discountedSubtotalPaise = Math.max(0, subtotalPaise - discountPaise);
   const taxPreviewPaise = calculateTaxPreviewPaise(discountedSubtotalPaise, taxConfig);
   const { cgstPaise, sgstPaise } = calculateTaxSplitPaise(taxPreviewPaise);
-  const breakdown = calculateOrderFinancialBreakdown(subtotalPaise, discountPaise, taxPreviewPaise);
+  const totalPayablePaise = calculateFinalPayablePaise(subtotalPaise, discountPaise, taxPreviewPaise);
   const totalQuantity = items.reduce((sum, item) => sum + item.quantity, 0);
 
   return {
@@ -177,21 +329,20 @@ export function recalculateOrderTotals(
     taxPreviewPaise,
     cgstPaise,
     sgstPaise,
-    roundOffPaise: breakdown.roundOffPaise,
-    grossPayablePaise: breakdown.grossPayablePaise,
-    totalPaise: breakdown.finalPayablePaise,
-    totalPayablePaise: breakdown.finalPayablePaise,
+    totalPaise: totalPayablePaise,
+    totalPayablePaise,
     totalQuantity,
   };
 }
 
 /**
  * Creates a brand new empty working order in PROCESSING status.
+ * Draft tickets intentionally do NOT carry a businessDate; business date is
+ * resolved strictly at actual payment completion time (Midnight Asia/Kolkata rollover).
  */
 export function createNewPosOrder(customToken?: string, timestamp?: string): PosOrder {
   const token = customToken ?? getNextToken().tokenDisplay;
   const now = timestamp ?? new Date().toISOString();
-  const businessDate = now.split('T')[0];
 
   return {
     id: generateUniqueOrderId(),
@@ -203,8 +354,6 @@ export function createNewPosOrder(customToken?: string, timestamp?: string): Pos
     taxPreviewPaise: 0,
     cgstPaise: 0,
     sgstPaise: 0,
-    roundOffPaise: 0,
-    grossPayablePaise: 0,
     totalPaise: 0,
     totalPayablePaise: 0,
     totalQuantity: 0,
@@ -215,8 +364,25 @@ export function createNewPosOrder(customToken?: string, timestamp?: string): Pos
     createdAt: now,
     updatedAt: now,
     completedAt: null,
-    businessDate,
+    businessDate: undefined,
   };
+}
+
+/**
+ * Sanitizes restored PROCESSING draft tickets (e.g. from localStorage the next morning)
+ * so overnight drafts never preserve a stale businessDate from a previous business day.
+ */
+export function sanitizeRestoredDraftOrders(tickets: PosOrder[]): PosOrder[] {
+  return tickets.map((ticket) => {
+    if (ticket.status !== 'PROCESSING') {
+      return ticket;
+    }
+    return {
+      ...ticket,
+      completedAt: null,
+      businessDate: undefined,
+    };
+  });
 }
 
 /**
@@ -358,11 +524,20 @@ export function applyOrderDiscount(order: PosOrder, discount: DiscountConfig): P
     return order;
   }
 
-  const totals = recalculateOrderTotals(order.items, discount, order.taxConfig);
+  const validation = validateDiscountPercent(discount.percent);
+  if (!validation.isValid) {
+    throw new Error(validation.error || 'Discount must be between 0% and less than 100%.');
+  }
+
+  const sanitizedDiscount: DiscountConfig = {
+    ...discount,
+    percent: validation.sanitizedPercent,
+  };
+  const totals = recalculateOrderTotals(order.items, sanitizedDiscount, order.taxConfig);
 
   return {
     ...order,
-    discount,
+    discount: sanitizedDiscount,
     ...totals,
     updatedAt: new Date().toISOString(),
   };
@@ -389,7 +564,7 @@ export function purgeExpiredCompletedOrders(
 /**
  * Reopens an order back to PROCESSING status if needed.
  */
-export function transitionOrderToProcessing(order: PosOrder): PosOrder {
+function transitionOrderToProcessing(order: PosOrder): PosOrder {
   if (order.status === 'COMPLETED') {
     return order;
   }
@@ -404,22 +579,82 @@ export function transitionOrderToProcessing(order: PosOrder): PosOrder {
 /**
  * Completes payment for an order and transitions it to COMPLETED.
  * Requires order to have items and not be already completed.
+ * Business date is always computed at actual payment completion time using
+ * Asia/Kolkata midnight (00:00 IST) rollover (never from stale draft state).
  */
 export function completeOrderPayment(
   order: PosOrder,
   method: PaymentMethod,
   tenderedPaise?: number,
-  changePaise?: number
+  changePaise?: number,
+  completedAtOverride?: Date | string,
+  paymentMeta?: {
+    upiUtr?: string | null;
+    payments?: Array<{
+      method: 'cash' | 'upi' | 'card';
+      amountPaise: number;
+      upiUtr?: string | null;
+    }>;
+  }
 ): PosOrder {
   if (order.items.length === 0) {
     throw new Error('Cannot complete payment for an empty order');
+  }
+  if ((order.discount?.percent ?? 0) >= 100 || order.totalPaise <= 0) {
+    throw new Error(
+      'Complimentary (₹0) and 100% discounted orders are not supported. Discount must be less than 100%.'
+    );
   }
   if (order.status === 'COMPLETED') {
     return order;
   }
 
-  const now = new Date().toISOString();
-  const businessDate = order.businessDate || now.split('T')[0];
+  let validatedTenderedPaise: number | undefined = undefined;
+  let validatedChangePaise: number | undefined = undefined;
+
+  const hasExplicitPayments =
+    Array.isArray(paymentMeta?.payments) && paymentMeta.payments.length > 0;
+  const requiredCashPaise = hasExplicitPayments
+    ? paymentMeta!.payments!
+        .filter((p) => String(p.method).toLowerCase() === 'cash')
+        .reduce((sum, p) => sum + p.amountPaise, 0)
+    : method === 'CASH'
+      ? order.totalPaise
+      : 0;
+  const hasCashTender = requiredCashPaise > 0;
+
+  if (hasCashTender) {
+    if (tenderedPaise !== undefined) {
+      if (
+        typeof tenderedPaise !== 'number' ||
+        !Number.isInteger(tenderedPaise) ||
+        tenderedPaise < 0
+      ) {
+        throw new Error('Cash tendered amount must be a valid non-negative integer in paise.');
+      }
+      if (tenderedPaise < requiredCashPaise) {
+        throw new Error(
+          `Insufficient cash tendered: received ${tenderedPaise} paise for payable total ${requiredCashPaise} paise.`
+        );
+      }
+      validatedTenderedPaise = tenderedPaise;
+      validatedChangePaise = calculateCashChangePaise(tenderedPaise, requiredCashPaise);
+    } else if (changePaise !== undefined) {
+      validatedChangePaise = changePaise;
+    }
+  }
+
+  const completedDate =
+    completedAtOverride !== undefined
+      ? completedAtOverride instanceof Date
+        ? completedAtOverride
+        : new Date(completedAtOverride)
+      : new Date();
+  const safeCompletedDate = Number.isFinite(completedDate.getTime())
+    ? completedDate
+    : new Date();
+  const now = safeCompletedDate.toISOString();
+  const businessDate = resolveBusinessDate(safeCompletedDate);
   const { cgstPaise, sgstPaise } = calculateTaxSplitPaise(order.taxPreviewPaise);
 
   return {
@@ -427,23 +662,22 @@ export function completeOrderPayment(
     status: 'COMPLETED',
     paymentStatus: 'PAID',
     paymentMethod: method,
-    tenderedPaise: method === 'CASH' ? tenderedPaise : undefined,
-    changePaise: method === 'CASH' ? changePaise : undefined,
+    tenderedPaise: hasCashTender ? validatedTenderedPaise : undefined,
+    changePaise: hasCashTender ? validatedChangePaise : undefined,
+    ...(paymentMeta?.upiUtr !== undefined ? { upiUtr: paymentMeta.upiUtr } : {}),
+    ...(paymentMeta?.payments ? { payments: paymentMeta.payments } : {}),
     completedAt: now,
     updatedAt: now,
     cgstPaise,
     sgstPaise,
     businessDate,
-    roundOffPaise: order.roundOffPaise ?? 0,
     originalPayment: {
       totalPaise: order.totalPaise,
       method,
-      tenderedPaise: method === 'CASH' ? tenderedPaise : undefined,
-      changePaise: method === 'CASH' ? changePaise : undefined,
+      tenderedPaise: hasCashTender ? validatedTenderedPaise : undefined,
+      changePaise: hasCashTender ? validatedChangePaise : undefined,
       paidAt: now,
     },
-    modifications: order.modifications ?? [],
-    modificationCount: order.modificationCount ?? 0,
   };
 }
 

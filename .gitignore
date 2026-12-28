@@ -38,6 +38,9 @@ yarn-error.log*
 .env
 !.env.example
 
+# database backups (never commit SQL dumps)
+supabase-backup-*.sql
+
 # vercel
 .vercel
 

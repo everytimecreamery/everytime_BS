@@ -12,16 +12,16 @@ export function StatusBadge({
   className = '',
 }: StatusBadgeProps) {
   const variantStyles = {
-    brand: 'bg-[#C43C1E]/10 text-[#C43C1E] border-[#C43C1E]/25',
-    neutral: 'bg-white text-[#222222] border-[#E8E3C3]',
-    subtle: 'bg-[#FAF8E8] text-[#777777] border-[#E8E3C3]',
+    brand: 'bg-primary/10 dark:bg-primary/20 text-brand border-primary/25 dark:border-primary/40',
+    neutral: 'bg-card text-foreground border-border',
+    subtle: 'bg-elevated text-muted-foreground border-border',
   }[variant];
 
   return (
     <span
       className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium border shadow-xs tracking-wide ${variantStyles} ${className}`}
     >
-      <span className="w-1.5 h-1.5 rounded-full bg-[#C43C1E]" aria-hidden="true" />
+      <span className="w-1.5 h-1.5 rounded-full bg-brand" aria-hidden="true" />
       {label}
     </span>
   );

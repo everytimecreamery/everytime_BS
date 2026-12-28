@@ -1,12 +1,126 @@
 import React from 'react';
-import { describe, it, expect, beforeEach } from 'vitest';
-import { render, screen, fireEvent, within } from '@testing-library/react';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { render, screen, fireEvent, within, waitFor } from '@testing-library/react';
+
+const mockPushOrderToDatabase = vi.fn();
+
+vi.mock('@/lib/supabase/client', () => {
+  const mockChannel = {
+    on: vi.fn().mockReturnThis(),
+    subscribe: vi.fn().mockReturnThis(),
+  };
+  return {
+    supabase: {
+      from: vi.fn(() => ({
+        select: vi.fn().mockReturnValue({
+          eq: vi.fn().mockReturnValue({
+            order: vi.fn().mockResolvedValue({ data: null, error: { message: 'offline in test' } }),
+          }),
+        }),
+      })),
+      channel: vi.fn(() => mockChannel),
+      removeChannel: vi.fn(),
+    },
+  };
+});
+
+vi.mock('@/lib/supabase/orders', async () => {
+  const actual = await vi.importActual<typeof import('@/lib/supabase/orders')>(
+    '@/lib/supabase/orders'
+  );
+  return {
+    ...actual,
+    prepareLiveCheckout: vi.fn(async () => ({
+      success: true,
+      token: 'test-live-checkout-token',
+      payloadHash: 'test-payload-hash',
+      expiresAt: new Date(Date.now() + 120_000).toISOString(),
+    })),
+    pushOrderToDatabase: (...args: any[]) => mockPushOrderToDatabase(...args),
+    syncOfflineOrderToDatabase: (...args: unknown[]) => mockPushOrderToDatabase(...args),
+    fetchOrdersFromDatabaseWithStatus: vi.fn(async () => ({ orders: [] })),
+  };
+});
+
+vi.mock('@/app/actions/billing-sessions', () => ({
+  getCurrentBillingSessionAction: vi.fn(async () => ({
+    success: true,
+    data: {
+      server_now: '2026-11-28T12:00:00.000Z',
+      store: {
+        id: '00000000-0000-0000-0000-000000000001',
+        name: 'Everytime Creamery',
+      },
+      terminal: {
+        id: '00000000-0000-0000-0000-000000000002',
+        store_id: '00000000-0000-0000-0000-000000000001',
+        terminal_number: '01',
+        device_name: 'Counter Terminal #01',
+      },
+      actor: {
+        id: '22222222-2222-2222-2222-222222222222',
+        full_name: 'Rohan Sharma',
+        role: 'staff',
+        cashier_code: 'ROHAN-01',
+      },
+      active: true,
+      active_session: {
+        session_id: '55555555-5555-5555-5555-555555555551',
+        store_id: '00000000-0000-0000-0000-000000000001',
+        terminal_id: '00000000-0000-0000-0000-000000000002',
+        staff_member_id: '44444444-4444-4444-4444-444444444441',
+        staff_member_name: 'Rohan Sharma',
+        cashier_code: 'ROHAN-01',
+        started_at: '2026-11-28T11:00:00.000Z',
+        started_by: '22222222-2222-2222-2222-222222222222',
+        started_by_name: 'Rohan Sharma',
+        status: 'ACTIVE',
+        order_count: 0,
+        sales_total_paise: 0,
+      },
+      previous_session: null,
+      active_cashiers: [
+        {
+          id: '44444444-4444-4444-4444-444444444441',
+          full_name: 'Rohan Sharma',
+          cashier_code: 'ROHAN-01',
+          store_id: '00000000-0000-0000-0000-000000000001',
+          is_active: true,
+        },
+      ],
+    },
+  })),
+  startBillingSessionAction: vi.fn(),
+  stopBillingSessionAction: vi.fn(),
+}));
+
 import { StaffPOS } from '@/components/staff/StaffPOS';
-import { resetSessionTokenCounter } from '@/lib/pos/order';
+import { resetSessionTokenCounter, type PosOrder } from '@/lib/pos/order';
+import { clearOrderHistory } from '@/lib/pos/orderHistory';
 
   describe('Staff POS Component Interaction Tests (Phase 1 & 1.1)', () => {
     beforeEach(() => {
+      vi.clearAllMocks();
+      clearOrderHistory();
+      localStorage.clear();
       resetSessionTokenCounter(1);
+      let seq = 1;
+      mockPushOrderToDatabase.mockImplementation(async (order: PosOrder) => ({
+        success: true,
+        orderId: order.id,
+        data: {
+          order_id: order.id,
+          token_terminal: 'T1',
+          token_seq: seq++,
+          subtotal_paise: order.subtotalPaise,
+          discount_paise: order.discountPaise,
+          tax_paise: order.taxPreviewPaise,
+          cgst_paise: order.cgstPaise ?? 0,
+          sgst_paise: order.sgstPaise ?? 0,
+          total_paise: order.totalPaise,
+          idempotent: false,
+        },
+      }));
     });
 
     it('1. Category switching changes the displayed products and updates selected category state', () => {
@@ -252,8 +366,12 @@ import { resetSessionTokenCounter } from '@/lib/pos/order';
         expect(within(cart).getByText(/Discount \(10% applied\)/i)).toBeInTheDocument();
       });
 
-        it('11. Payment preview displays breakdown, method selection, and complete order completes order (Phase 1.1)', () => {
+        it('11. Payment preview displays breakdown, method selection, and complete order completes order (Phase 1.1)', async () => {
           render(<StaffPOS />);
+
+          await waitFor(() => {
+            expect(screen.getByText('BILLING ON')).toBeInTheDocument();
+          });
 
           // Add Oreo Sundae (₹149)
           fireEvent.click(screen.getByRole('button', { name: /Sundaes/i }));
@@ -278,8 +396,10 @@ import { resetSessionTokenCounter } from '@/lib/pos/order';
           const completeBtn = within(payDialog).getByRole('button', { name: /Confirm Payment Received|Complete Order/i });
           fireEvent.click(completeBtn);
 
-          // Payment dialog closes
-          expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+          // Wait for server confirmation before dialog closes and cart resets
+          await waitFor(() => {
+            expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+          });
 
           // Automatically advances to a brand new order for the next customer
           expect(within(cart).getByText('Your cart is empty')).toBeInTheDocument();
@@ -289,10 +409,10 @@ import { resetSessionTokenCounter } from '@/lib/pos/order';
           expect(screen.queryByRole('button', { name: /Order #001 COMPLETED/i })).not.toBeInTheDocument();
           expect(screen.queryByText('Completed')).not.toBeInTheDocument();
 
-          // Open Order History to view Order #001 receipt
+          // Open Order History to view server-confirmed Order T1-001 receipt
           fireEvent.click(screen.getByRole('button', { name: /Order History/i }));
           const historyDialog = screen.getByRole('dialog', { name: /Order History/i });
-          fireEvent.click(within(historyDialog).getByRole('button', { name: /View receipt for order #001/i }));
+          fireEvent.click(within(historyDialog).getByRole('button', { name: /View receipt for order T1-001/i }));
           expect(within(historyDialog).getByText(/ORDER CONFIRMED & PAID/i)).toBeInTheDocument();
           expect(within(historyDialog).getByText(/Oreo Cookie Monster/i)).toBeInTheDocument();
         });
@@ -302,7 +422,7 @@ import { resetSessionTokenCounter } from '@/lib/pos/order';
 
           // Initial order is #001 (empty)
           expect(screen.getAllByText(/#001/).length).toBeGreaterThanOrEqual(1);
-          const newOrderBtn = screen.getByRole('button', { name: /New Order/i });
+          const newOrderBtn = screen.getByRole('button', { name: /\+ New Order/i });
 
           // Clicking New Order on empty order does not duplicate empty orders
           fireEvent.click(newOrderBtn);
@@ -347,15 +467,19 @@ import { resetSessionTokenCounter } from '@/lib/pos/order';
           expect(within(cart).queryByText('Classic Vanilla')).not.toBeInTheDocument();
         });
 
-        it('13. Order status lifecycle and per-order payment isolation', () => {
+        it('13. Order status lifecycle and per-order payment isolation', async () => {
           render(<StaffPOS />);
+
+          await waitFor(() => {
+            expect(screen.getByText('BILLING ON')).toBeInTheDocument();
+          });
 
           // Order #001: Add Classic Vanilla (85ml direct add)
           fireEvent.click(screen.getByRole('button', { name: /Gelato/i }));
           fireEvent.click(screen.getByRole('article', { name: /Classic Vanilla/i }));
 
           const cart = screen.getByLabelText('Order Cart');
-          const newOrderBtn = screen.getByRole('button', { name: /New Order/i });
+          const newOrderBtn = screen.getByRole('button', { name: /\+ New Order/i });
 
           // Create Order #002: Add Nutella Bliss
           fireEvent.click(newOrderBtn);
@@ -378,7 +502,9 @@ import { resetSessionTokenCounter } from '@/lib/pos/order';
 
           // Confirm Payment
           fireEvent.click(within(dialog).getByRole('button', { name: /Confirm Payment Received/i }));
-          expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+          await waitFor(() => {
+            expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+          });
 
           // Order #001 is finalized to history; Order #002 is active in Processing queue
           expect(screen.queryByText('Completed')).not.toBeInTheDocument();
@@ -394,9 +520,12 @@ import { resetSessionTokenCounter } from '@/lib/pos/order';
           fireEvent.click(within(dialog2).getByRole('button', { name: /UPI/i }));
           fireEvent.click(within(dialog2).getByRole('button', { name: /Confirm Payment Received/i }));
 
-          // Order #002 is completed and saved to history as well
+          // Order #002 is completed and saved to history after server confirmation
+          await waitFor(() => {
+            expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+            expect(within(cart).getByText('Your cart is empty')).toBeInTheDocument();
+          });
           expect(screen.queryByText('Completed')).not.toBeInTheDocument();
-          expect(within(cart).getByText('Your cart is empty')).toBeInTheDocument();
         });
 
         it('15. Order queue has only Processing section (Completed and Awaiting Payment removed)', () => {
@@ -410,5 +539,33 @@ import { resetSessionTokenCounter } from '@/lib/pos/order';
           expect(screen.queryByText('Awaiting Payment')).not.toBeInTheDocument();
           expect(screen.queryByText('None awaiting')).not.toBeInTheDocument();
           expect(screen.queryByText(/Refreshes in 1m/i)).not.toBeInTheDocument();
+        });
+
+        it('16. Staff Portal header does not render Switch Portal / Portals button and keeps Sign Out', () => {
+          render(<StaffPOS />);
+
+          const header = screen.getByRole('banner');
+          expect(within(header).queryByTitle(/Switch Portal/i)).not.toBeInTheDocument();
+          expect(within(header).queryByText(/Portals/i)).not.toBeInTheDocument();
+          expect(
+            within(header).queryByRole('link', { name: /Portals|Switch Portal/i })
+          ).not.toBeInTheDocument();
+          expect(
+            within(header).getByRole('button', { name: /Sign out of Staff POS/i })
+          ).toBeInTheDocument();
+        });
+
+        it('17. StaffPOS workspace uses semantic dark-mode theme tokens without hardcoded light-only hex classes', () => {
+          const { container } = render(<StaffPOS />);
+          const catalogSection = screen.getByLabelText('Direct Menu Catalog');
+
+          expect(catalogSection.className).toContain('bg-elevated');
+          expect(catalogSection.className).toContain('border-border');
+          expect(catalogSection.className).not.toContain('bg-[#FAF8E8]');
+          expect(catalogSection.className).not.toContain('border-[#E8E3C3]');
+          expect(container.innerHTML).not.toContain('#E8E3C3');
+          expect(container.innerHTML).not.toContain('#FAF8E8');
+          expect(container.innerHTML).not.toContain('#222222');
+          expect(container.innerHTML).not.toContain('#777777');
         });
       });
