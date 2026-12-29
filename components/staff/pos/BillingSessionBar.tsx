@@ -16,6 +16,7 @@ import {
   History,
   RefreshCw,
 } from 'lucide-react';
+import { Button } from '@/components/ui/button';
 
 function formatDurationHms(totalSeconds: number): string {
   const safe = Math.max(0, Math.floor(totalSeconds));
@@ -240,18 +241,20 @@ export function BillingSessionBar({
           </div>
 
           {!isActive && onRefreshStatus && (
-            <button
+            <Button
               type="button"
+              variant="outline"
+              size="xs"
               onClick={() => void onRefreshStatus()}
               disabled={isLoading}
               aria-label="Refresh Billing Status"
-              className="h-8 px-3 rounded-lg bg-card hover:bg-amber-100 dark:hover:bg-amber-950/75 border border-amber-300 dark:border-amber-700/70 text-amber-950 dark:text-amber-100 text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60"
+              className="h-8 px-3 rounded-lg bg-card hover:bg-amber-100 dark:hover:bg-amber-950/75 border-amber-300 dark:border-amber-700/70 text-amber-950 dark:text-amber-100 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
             >
               <RefreshCw
-                className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`}
+                className={`size-3.5 ${isLoading ? 'animate-spin' : ''}`}
               />
               <span>Refresh Status</span>
-            </button>
+            </Button>
           )}
         </div>
       </div>

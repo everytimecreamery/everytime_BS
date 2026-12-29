@@ -3,6 +3,7 @@
 import React from 'react';
 import { POSCartItem } from '@/lib/pos/cart';
 import { formatPaise } from '@/lib/pos/calculations';
+import { CartItemEntrance } from '@/components/shared/MotionPrimitives';
 import { Plus, Minus, Trash2 } from 'lucide-react';
 
 interface CartItemProps {
@@ -14,10 +15,11 @@ interface CartItemProps {
 
 export function CartItem({ item, onIncrease, onDecrease, onRemove }: CartItemProps) {
   return (
+    <CartItemEntrance>
     <div
       role="listitem"
       aria-label={`${item.quantity}x ${item.productName}`}
-      className="p-3.5 bg-card rounded-xl border border-border shadow-2xs hover:border-muted-foreground/40 transition-all space-y-2.5"
+      className="p-3.5 bg-card rounded-xl border border-border shadow-2xs hover:border-muted-foreground/40 transition-colors duration-150 space-y-2.5"
     >
       {/* Top row: Name, variant badges & Remove */}
       <div className="flex items-start justify-between gap-2">
@@ -60,17 +62,17 @@ export function CartItem({ item, onIncrease, onDecrease, onRemove }: CartItemPro
 
         <div className="flex items-center gap-3">
           {/* Stepper */}
-          <div className="flex items-center gap-1 bg-elevated border border-border rounded-lg p-0.5">
+          <div className="flex items-center gap-1 bg-elevated border border-border rounded-xl p-0.5">
             <button
               type="button"
               onClick={() => onDecrease(item.lineId)}
               aria-label={`Decrease quantity of ${item.productName}`}
-              className="w-7 h-7 rounded-md bg-card border border-border flex items-center justify-center text-foreground hover:bg-elevated transition-colors cursor-pointer"
+              className="size-8 rounded-lg bg-card border border-border flex items-center justify-center text-foreground hover:bg-elevated active:scale-95 transition-all cursor-pointer"
             >
-              <Minus className="w-3 h-3" />
+              <Minus className="size-3.5" />
             </button>
 
-            <span className="w-7 text-center text-xs font-bold tabular-nums text-foreground">
+            <span className="w-7 text-center text-xs font-extrabold tabular-nums text-foreground">
               {item.quantity}
             </span>
 
@@ -78,9 +80,9 @@ export function CartItem({ item, onIncrease, onDecrease, onRemove }: CartItemPro
               type="button"
               onClick={() => onIncrease(item.lineId)}
               aria-label={`Increase quantity of ${item.productName}`}
-              className="w-7 h-7 rounded-md bg-card border border-border flex items-center justify-center text-foreground hover:bg-elevated transition-colors cursor-pointer"
+              className="size-8 rounded-lg bg-card border border-border flex items-center justify-center text-foreground hover:bg-elevated active:scale-95 transition-all cursor-pointer"
             >
-              <Plus className="w-3 h-3" />
+              <Plus className="size-3.5" />
             </button>
           </div>
 
@@ -91,6 +93,7 @@ export function CartItem({ item, onIncrease, onDecrease, onRemove }: CartItemPro
         </div>
       </div>
     </div>
+    </CartItemEntrance>
   );
 }
 

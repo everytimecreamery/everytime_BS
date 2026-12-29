@@ -30,6 +30,8 @@ import {
   Activity,
   Receipt,
 } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
 
 function formatDurationSeconds(totalSeconds: number): string {
   const safe = Math.max(0, Math.floor(totalSeconds));
@@ -745,22 +747,23 @@ export function BillingMonitoringView({
                       </div>
                     </div>
 
-                    <span
-                      className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-black uppercase tracking-wider border ${
+                    <Badge
+                      variant={term.billing_active ? 'success' : 'destructive'}
+                      className={`h-auto inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-black uppercase tracking-wider border ${
                         term.billing_active
-                          ? 'bg-emerald-600 text-white border-emerald-700'
-                          : 'bg-rose-700 text-white border-rose-800'
+                          ? 'bg-emerald-600 text-white border-emerald-700 dark:bg-emerald-600 dark:text-white'
+                          : 'bg-rose-700 text-white border-rose-800 dark:bg-rose-700 dark:text-white'
                       }`}
                     >
                       <span
-                        className={`w-2 h-2 rounded-full ${
+                        className={`size-2 rounded-full ${
                           term.billing_active
                             ? 'bg-white animate-pulse'
                             : 'bg-rose-200'
                         }`}
                       />
                       <span>BILLING {term.status}</span>
-                    </span>
+                    </Badge>
                   </div>
 
                   {/* Card Body: Active or Stopped Session Metrics */}
@@ -830,17 +833,18 @@ export function BillingMonitoringView({
                           {formatPaise(activeSess.upi_paise)} · Card{' '}
                           {formatPaise(activeSess.card_paise)}
                         </div>
-                        <button
+                        <Button
                           type="button"
+                          size="xs"
                           onClick={() =>
                             handleOpenSessionDetails(activeSess.session_id)
                           }
                           aria-label={`Inspect active session for Terminal #${term.terminal_number}`}
-                          className="px-3 py-1.5 rounded-lg bg-primary hover:bg-primary-hover text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                          className="h-8 px-3 rounded-lg bg-primary hover:bg-primary-hover text-primary-foreground text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                         >
-                          <Eye className="w-3.5 h-3.5" />
+                          <Eye className="size-3.5" />
                           <span>Inspect Active Session</span>
-                        </button>
+                        </Button>
                       </div>
                     </div>
                   ) : (
@@ -885,17 +889,19 @@ export function BillingMonitoringView({
 
                       {lastSess && (
                         <div className="flex justify-end">
-                          <button
+                          <Button
                             type="button"
+                            variant="outline"
+                            size="xs"
                             onClick={() =>
                               handleOpenSessionDetails(lastSess.session_id)
                             }
                             aria-label={`Inspect last session for Terminal #${term.terminal_number}`}
-                            className="px-3 py-1.5 rounded-lg bg-card hover:bg-elevated border border-border text-foreground text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                            className="h-8 px-3 rounded-lg bg-card hover:bg-elevated border-border text-foreground text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                           >
-                            <Eye className="w-3.5 h-3.5 text-brand" />
+                            <Eye className="size-3.5 text-brand" />
                             <span>Inspect Last Session</span>
-                          </button>
+                          </Button>
                         </div>
                       )}
                     </div>

@@ -6,6 +6,9 @@ import Link from 'next/link';
 import { BrandLogo } from '@/components/shared/BrandLogo';
 import { ThemeToggle } from '@/components/theme/ThemeToggle';
 import { StatusBadge } from '@/components/shared/StatusBadge';
+import { Card } from '@/components/ui/card';
+import { Button } from '@/components/ui/button';
+import { Alert, AlertDescription } from '@/components/ui/alert';
 import {
   loginOwnerAction,
   loginStaffPinAction,
@@ -354,7 +357,7 @@ export function LoginPortal({ defaultMode = 'owner' }: LoginPortalProps) {
       </div>
 
       {/* Login Card */}
-      <div className="w-full max-w-md bg-card rounded-2xl border border-border shadow-sm p-6 sm:p-8 flex flex-col relative overflow-hidden">
+      <Card className="w-full max-w-md bg-card rounded-2xl border-border/90 shadow-md p-6 sm:p-8 flex flex-col relative overflow-hidden gap-0">
         <div
           className={`absolute top-0 right-0 w-24 h-24 rounded-bl-full pointer-events-none transition-colors ${isOwner ? 'bg-foreground/5' : 'bg-primary/10 dark:bg-primary/15'
             }`}
@@ -373,7 +376,7 @@ export function LoginPortal({ defaultMode = 'owner' }: LoginPortalProps) {
             onClick={() => handleSwitchMode('staff')}
             disabled={isPending || Boolean(successMessage)}
             className={`h-9 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer disabled:opacity-60 ${!isOwner
-              ? 'bg-primary text-white shadow-xs'
+              ? 'bg-primary text-primary-foreground shadow-xs'
               : 'text-foreground/80 hover:text-foreground'
               }`}
           >
@@ -388,7 +391,7 @@ export function LoginPortal({ defaultMode = 'owner' }: LoginPortalProps) {
             onClick={() => handleSwitchMode('owner')}
             disabled={isPending || Boolean(successMessage)}
             className={`h-9 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer disabled:opacity-60 ${isOwner
-              ? 'bg-[#222222] dark:bg-elevated dark:border dark:border-border text-white shadow-xs'
+              ? 'bg-foreground text-background dark:bg-elevated dark:text-foreground dark:border dark:border-border shadow-xs'
               : 'text-foreground/80 hover:text-foreground'
               }`}
           >
@@ -400,13 +403,15 @@ export function LoginPortal({ defaultMode = 'owner' }: LoginPortalProps) {
         {/* Header */}
         <div className="flex items-center justify-between mb-4">
           <div
-            className={`w-11 h-11 rounded-xl text-white flex items-center justify-center shadow-xs transition-colors ${isOwner ? 'bg-[#222222] dark:bg-elevated dark:border dark:border-border' : 'bg-primary'
+            className={`w-11 h-11 rounded-xl flex items-center justify-center shadow-xs transition-colors ${isOwner
+              ? 'bg-foreground text-background dark:bg-elevated dark:text-foreground dark:border dark:border-border'
+              : 'bg-primary text-primary-foreground'
               }`}
           >
             {isOwner ? (
-              <Lock className="w-5 h-5 text-white" />
+              <Lock className="w-5 h-5" />
             ) : (
-              <KeyRound className="w-5 h-5 text-white" />
+              <KeyRound className="w-5 h-5" />
             )}
           </div>
           <StatusBadge
@@ -428,13 +433,12 @@ export function LoginPortal({ defaultMode = 'owner' }: LoginPortalProps) {
 
         {/* Error Alert Box */}
         {activeError && (
-          <div
-            role="alert"
-            className="mt-5 p-3.5 rounded-xl bg-red-50 dark:bg-red-950/45 border border-red-200 dark:border-red-800/70 text-red-700 dark:text-red-300 text-xs flex items-start gap-2.5 animate-fadeIn"
-          >
-            <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
-            <div className="flex-1 font-medium leading-relaxed">{activeError}</div>
-          </div>
+          <Alert variant="destructive" role="alert" className="mt-5 rounded-xl">
+            <AlertCircle className="size-4 shrink-0" />
+            <AlertDescription className="text-xs font-medium leading-relaxed">
+              {activeError}
+            </AlertDescription>
+          </Alert>
         )}
 
         {/* Success Alert Box */}
@@ -536,10 +540,10 @@ export function LoginPortal({ defaultMode = 'owner' }: LoginPortalProps) {
             </div>
 
             <div className="pt-2">
-              <button
+              <Button
                 type="submit"
                 disabled={isPending || Boolean(successMessage)}
-                className="w-full h-11 rounded-xl bg-[#222222] dark:bg-elevated dark:border dark:border-border text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 hover:bg-[#333333] dark:hover:bg-[#383838] transition-colors shadow-xs disabled:opacity-60 cursor-pointer"
+                className="w-full h-11 rounded-xl bg-foreground text-background hover:bg-foreground/90 dark:bg-elevated dark:text-foreground dark:border dark:border-border dark:hover:bg-muted font-bold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-xs cursor-pointer"
               >
                 {isPending ? (
                   <>
@@ -557,7 +561,7 @@ export function LoginPortal({ defaultMode = 'owner' }: LoginPortalProps) {
                     <ArrowRight className="w-4 h-4" />
                   </>
                 )}
-              </button>
+              </Button>
             </div>
           </form>
         ) : (
@@ -640,10 +644,10 @@ export function LoginPortal({ defaultMode = 'owner' }: LoginPortalProps) {
             </div>
 
             <div className="pt-2">
-              <button
+              <Button
                 type="submit"
                 disabled={isPending || Boolean(successMessage)}
-                className="w-full h-11 rounded-xl bg-primary text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 hover:bg-primary-hover transition-colors shadow-xs disabled:opacity-60 cursor-pointer"
+                className="w-full h-11 rounded-xl bg-primary text-primary-foreground hover:bg-primary-hover font-bold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-xs cursor-pointer"
               >
                 {isPending ? (
                   <>
@@ -661,7 +665,7 @@ export function LoginPortal({ defaultMode = 'owner' }: LoginPortalProps) {
                     <ArrowRight className="w-4 h-4" />
                   </>
                 )}
-              </button>
+              </Button>
             </div>
           </form>
         )}
@@ -703,7 +707,7 @@ export function LoginPortal({ defaultMode = 'owner' }: LoginPortalProps) {
             </span>
           </div>
         </div>
-      </div>
+      </Card>
     </div>
   );
 }

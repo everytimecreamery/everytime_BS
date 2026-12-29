@@ -27,6 +27,7 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { BrandLogo } from '@/components/shared/BrandLogo';
+import { Button } from '@/components/ui/button';
 
 interface OrderReceiptViewProps {
   order: PosOrder;
@@ -113,17 +114,19 @@ export function OrderReceiptView({
     >
       {/* 1. Header Bar with Back, Print, and Close */}
       <div className="px-4 sm:px-5 py-3 border-b border-border bg-elevated flex items-center justify-between shrink-0">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2.5">
           {onBack && (
-            <button
+            <Button
               type="button"
+              variant="outline"
+              size="xs"
               onClick={onBack}
               aria-label="Back to Order History"
-              className="h-8 px-2.5 rounded-lg border border-border bg-card hover:bg-elevated text-xs font-bold text-foreground flex items-center gap-1.5 transition-colors cursor-pointer"
+              className="h-9 px-3 rounded-xl border-border bg-card hover:bg-elevated text-xs font-bold text-foreground flex items-center gap-1.5 cursor-pointer"
             >
-              <ArrowLeft className="w-3.5 h-3.5" />
+              <ArrowLeft className="size-3.5" />
               <span>Back to History</span>
-            </button>
+            </Button>
           )}
           <span className="text-xs font-bold text-muted-foreground hidden sm:inline">
             Official Receipt Preview (Read-Only)
@@ -131,25 +134,29 @@ export function OrderReceiptView({
         </div>
 
         <div className="flex items-center gap-2">
-          <button
+          <Button
             type="button"
+            variant="outline"
+            size="xs"
             onClick={() => window.print()}
             aria-label="Print Receipt"
             data-print-hide="true"
-            className="no-print h-8 px-2.5 rounded-lg border border-border bg-card hover:bg-elevated text-xs font-bold text-muted-foreground hover:text-foreground flex items-center gap-1.5 transition-colors cursor-pointer"
+            className="no-print h-9 px-3 rounded-xl border-border bg-card hover:bg-elevated text-xs font-bold text-foreground flex items-center gap-1.5 cursor-pointer"
           >
-            <Printer className="w-3.5 h-3.5 text-brand" />
+            <Printer className="size-3.5 text-brand" />
             <span className="hidden sm:inline">Print</span>
-          </button>
+          </Button>
           {onClose && (
-            <button
+            <Button
               type="button"
+              variant="ghost"
+              size="icon"
               onClick={onClose}
               aria-label="Close Receipt View"
-              className="w-8 h-8 rounded-lg flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted transition-colors cursor-pointer"
+              className="size-9 rounded-xl text-muted-foreground hover:text-foreground hover:bg-muted cursor-pointer"
             >
-              <X className="w-4 h-4" />
-            </button>
+              <X className="size-4" />
+            </Button>
           )}
         </div>
       </div>

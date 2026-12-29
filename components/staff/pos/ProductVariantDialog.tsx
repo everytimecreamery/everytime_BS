@@ -4,6 +4,7 @@ import React, { useEffect } from 'react';
 import { CategoryId, MenuItem } from '@/lib/mock/menu';
 import { formatPaise } from '@/lib/pos/calculations';
 import { getSelectableVariantsForProduct } from '@/lib/pos/menuCatalog';
+import { Button } from '@/components/ui/button';
 import { Coffee, IceCream, SlidersHorizontal } from 'lucide-react';
 
 export interface ProductVariantDialogProps {
@@ -97,13 +98,15 @@ export function ProductVariantDialog({
           </div>
         )}
 
-        <button
+        <Button
           type="button"
+          variant="outline"
+          size="touch"
           onClick={onClose}
-          className="w-full mt-4 h-11 rounded-xl border border-border bg-card hover:bg-elevated text-xs font-bold text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+          className="w-full mt-4 rounded-xl border-border bg-card hover:bg-elevated text-xs font-bold text-muted-foreground hover:text-foreground cursor-pointer"
         >
           CANCEL
-        </button>
+        </Button>
       </div>
     </div>
   );

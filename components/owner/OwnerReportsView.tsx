@@ -22,6 +22,19 @@ import {
 } from '@/lib/reporting/aggregate';
 import { OwnerDailyClosureView } from './OwnerDailyClosureView';
 import { OwnerSalesTrendChart } from './OwnerSalesTrendChart';
+import { FadeInSection } from '@/components/shared/MotionPrimitives';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Button } from '@/components/ui/button';
+import { Skeleton } from '@/components/ui/skeleton';
+import { Alert, AlertDescription } from '@/components/ui/alert';
+import { DatePicker } from '@/components/ui/date-picker';
+import {
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from '@/components/ui/empty';
 import {
   AlertCircle,
   Banknote,
@@ -74,22 +87,24 @@ function MetricCard({
   icon?: React.ReactNode;
 }) {
   return (
-    <div className="bg-card p-4 rounded-xl border border-border shadow-xs">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] font-bold uppercase tracking-wide text-muted-foreground">
-          {label}
-        </span>
-        {icon && (
-          <span className="w-7 h-7 rounded-lg bg-elevated flex items-center justify-center text-brand shrink-0">
-            {icon}
+    <Card className="rounded-2xl border-border/90 shadow-xs hover:shadow-sm transition-shadow py-0">
+      <CardContent className="p-5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] font-bold uppercase tracking-wide text-muted-foreground">
+            {label}
           </span>
-        )}
-      </div>
-      <div className="text-xl font-black text-foreground tabular-nums tracking-tight mt-2">
-        {value}
-      </div>
-      {hint && <div className="text-[11px] text-muted-foreground mt-1">{hint}</div>}
-    </div>
+          {icon && (
+            <span className="size-8 rounded-xl bg-elevated border border-border/70 flex items-center justify-center text-brand shrink-0">
+              {icon}
+            </span>
+          )}
+        </div>
+        <div className="text-xl sm:text-2xl font-black text-foreground tabular-nums tracking-tight mt-2.5">
+          {value}
+        </div>
+        {hint && <div className="text-[11px] text-muted-foreground mt-1">{hint}</div>}
+      </CardContent>
+    </Card>
   );
 }
 
@@ -103,20 +118,21 @@ function ReportLoadingSkeleton() {
     >
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         {[0, 1, 2, 3].map((index) => (
-          <div
-            key={index}
-            className="bg-card p-4 rounded-xl border border-border shadow-xs animate-pulse"
-          >
-            <div className="h-3 w-24 rounded bg-elevated" />
-            <div className="h-6 w-32 rounded bg-elevated mt-3" />
-            <div className="h-2.5 w-20 rounded bg-elevated mt-2" />
-          </div>
+          <Card key={index} className="rounded-2xl border-border/90 shadow-xs py-0">
+            <CardContent className="p-5 space-y-3">
+              <Skeleton className="h-3 w-24" />
+              <Skeleton className="h-7 w-32" />
+              <Skeleton className="h-2.5 w-20" />
+            </CardContent>
+          </Card>
         ))}
       </div>
-      <div className="bg-card rounded-xl border border-border p-4 shadow-xs animate-pulse">
-        <div className="h-3 w-40 rounded bg-elevated" />
-        <div className="h-40 w-full rounded bg-elevated mt-3" />
-      </div>
+      <Card className="rounded-2xl border-border/90 shadow-xs py-0">
+        <CardContent className="p-5 space-y-3">
+          <Skeleton className="h-3.5 w-40" />
+          <Skeleton className="h-44 w-full rounded-xl" />
+        </CardContent>
+      </Card>
     </div>
   );
 }
@@ -129,29 +145,30 @@ function ReportErrorState({
   onRetry: () => void;
 }) {
   return (
-    <div
-      role="alert"
-      className="p-4 rounded-xl bg-red-50 dark:bg-red-950/45 border border-red-200 dark:border-red-800/60 text-red-800 dark:text-red-200 text-xs flex flex-wrap items-center justify-between gap-3"
-    >
-      <span className="flex items-center gap-2">
-        <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
-        <span>Unable to load report: {message}</span>
-      </span>
-      <button
+    <Alert variant="destructive" role="alert" className="rounded-2xl flex flex-wrap items-center justify-between gap-3">
+      <div className="flex items-center gap-2">
+        <AlertCircle className="size-4 shrink-0" />
+        <AlertDescription className="text-xs">
+          Unable to load report: {message}
+        </AlertDescription>
+      </div>
+      <Button
         type="button"
+        variant="outline"
+        size="xs"
         onClick={onRetry}
-        className="h-7 px-3 rounded-lg border border-red-300 dark:border-red-700 bg-card text-[11px] font-bold text-red-700 dark:text-red-200 hover:bg-red-50 dark:hover:bg-red-950/60 cursor-pointer"
+        className="h-7 px-3 rounded-lg border-destructive/40 bg-card text-[11px] font-bold text-destructive hover:bg-destructive/10 cursor-pointer"
       >
         Retry
-      </button>
-    </div>
+      </Button>
+    </Alert>
   );
 }
 
 function InfoNote({ children }: { children: React.ReactNode }) {
   return (
-    <div className="p-3 rounded-xl bg-elevated/70 border border-border text-[11px] text-muted-foreground flex items-start gap-2 leading-relaxed">
-      <Info className="w-3.5 h-3.5 text-muted-foreground shrink-0 mt-0.5" />
+    <div className="p-3.5 rounded-xl bg-elevated/70 border border-border/80 text-[11px] text-muted-foreground flex items-start gap-2.5 leading-relaxed">
+      <Info className="size-3.5 text-brand shrink-0 mt-0.5" />
       <div>{children}</div>
     </div>
   );
@@ -167,28 +184,34 @@ function SectionCard({
   children: React.ReactNode;
 }) {
   return (
-    <section className="bg-card rounded-xl border border-border p-4 sm:p-5 shadow-xs space-y-3">
-      <div>
-        <h3 className="text-sm font-bold text-foreground">{title}</h3>
-        {description && (
-          <p className="text-[11px] text-muted-foreground mt-0.5">{description}</p>
-        )}
-      </div>
-      {children}
-    </section>
+    <Card className="rounded-2xl border-border/90 shadow-xs py-0">
+      <section>
+        <CardHeader className="px-5 pt-5 pb-3 border-b border-border/70">
+          <CardTitle className="text-sm font-bold text-foreground">{title}</CardTitle>
+          {description && (
+            <CardDescription className="text-[11px]">{description}</CardDescription>
+          )}
+        </CardHeader>
+        <CardContent className="p-5 space-y-3">{children}</CardContent>
+      </section>
+    </Card>
   );
 }
 
 function EmptyPeriodState({ message }: { message: string }) {
   return (
-    <div className="text-center py-10 px-4 rounded-xl border border-dashed border-border bg-elevated/40">
-      <FileSpreadsheet className="w-6 h-6 text-muted-foreground mx-auto mb-2" />
-      <p className="text-xs font-semibold text-foreground">{message}</p>
-      <p className="text-[11px] text-muted-foreground mt-1">
-        Only finalized, server-confirmed orders are counted. Pending and rejected
-        offline orders stay excluded until Owner approval.
-      </p>
-    </div>
+    <Empty className="py-10 px-4 rounded-2xl border border-dashed border-border bg-elevated/40">
+      <EmptyHeader>
+        <EmptyMedia variant="icon">
+          <FileSpreadsheet className="size-5 text-brand" />
+        </EmptyMedia>
+        <EmptyTitle className="text-xs font-bold text-foreground">{message}</EmptyTitle>
+        <EmptyDescription className="text-[11px]">
+          Only finalized, server-confirmed orders are counted. Pending and rejected
+          offline orders stay excluded until Owner approval.
+        </EmptyDescription>
+      </EmptyHeader>
+    </Empty>
   );
 }
 
@@ -1311,164 +1334,184 @@ export function OwnerReportsView({ storeId }: OwnerReportsViewProps) {
   };
 
   return (
-    <div className="space-y-4">
-      <div className="bg-card rounded-xl border border-border p-4 sm:p-5 shadow-xs space-y-3">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h2 className="text-base font-black text-foreground tracking-tight">
-              Sales &amp; Business Reports
-            </h2>
-            <p className="text-[11px] text-muted-foreground mt-0.5">
-              Authoritative figures from finalized, server-confirmed orders. Business
-              dates use Asia/Kolkata (IST).
-            </p>
+    <div className="space-y-5">
+      <Card className="rounded-2xl border-border/90 shadow-xs py-0">
+        <CardContent className="p-4 sm:p-5 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 className="text-base font-black text-foreground tracking-tight">
+                Sales &amp; Business Reports
+              </h2>
+              <p className="text-xs text-muted-foreground mt-0.5">
+                Authoritative figures from finalized, server-confirmed orders. Business
+                dates use Asia/Kolkata (IST).
+              </p>
+            </div>
+            {needsReport && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setRequestError(null);
+                  setReloadNonce((n) => n + 1);
+                }}
+                disabled={loading || !serverBusinessDate}
+                aria-label="Refresh sales report"
+                className="h-8 px-3 rounded-lg bg-elevated hover:bg-card text-xs font-bold cursor-pointer"
+              >
+                <RefreshCw
+                  className={`size-3.5 ${loading ? 'animate-spin text-brand' : ''}`}
+                />
+                Refresh
+              </Button>
+            )}
           </div>
-          {needsReport && (
-            <button
-              type="button"
-              onClick={() => {
-                setRequestError(null);
-                setReloadNonce((n) => n + 1);
-              }}
-              disabled={loading || !serverBusinessDate}
-              aria-label="Refresh sales report"
-              className="h-8 px-3 rounded-lg border border-border bg-elevated hover:bg-card text-[11px] font-bold text-foreground flex items-center gap-1.5 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
-            >
-              <RefreshCw
-                className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-brand' : ''}`}
+
+          <div
+            role="tablist"
+            aria-label="Owner reporting sections"
+            className="flex flex-wrap gap-1.5 p-1 rounded-xl bg-elevated/80 border border-border/80"
+          >
+            {REPORT_TABS.map((tab, index) => {
+              const isActive = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  id={`owner-report-tab-${tab.id}`}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  aria-controls="owner-report-panel"
+                  tabIndex={isActive ? 0 : -1}
+                  onClick={() => setActiveTab(tab.id)}
+                  onKeyDown={(event) => handleTabKeyDown(event, index)}
+                  className={`h-8 px-3 rounded-lg text-xs font-bold cursor-pointer transition-all ${
+                    isActive
+                      ? 'bg-primary text-primary-foreground shadow-xs'
+                      : 'text-muted-foreground hover:text-foreground hover:bg-card/80'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {activeTab === 'daily' && (
+            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+              <label
+                htmlFor="owner-report-daily-date"
+                className="text-xs font-bold text-muted-foreground"
+              >
+                Business Date (IST):
+              </label>
+              <input
+                id="owner-report-daily-date"
+                type="date"
+                value={selectedDate}
+                disabled={!serverBusinessDate}
+                onChange={(e) => {
+                  if (e.target.value) setSelectedDate(e.target.value);
+                }}
+                className="h-8 px-2.5 rounded-lg border border-border bg-elevated text-xs font-bold text-foreground tabular-nums"
               />
-              Refresh
-            </button>
+              <DatePicker
+                value={selectedDate}
+                disabled={!serverBusinessDate}
+                todayDate={serverBusinessDate || undefined}
+                onChange={(next) => {
+                  if (next) setSelectedDate(next);
+                }}
+                ariaLabel="Open daily report calendar picker"
+                className="h-8 text-xs"
+              />
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                disabled={!serverBusinessDate}
+                onClick={() => {
+                  if (serverBusinessDate) setSelectedDate(serverBusinessDate);
+                }}
+                className="h-8 px-3 rounded-lg bg-elevated hover:bg-card text-xs font-bold cursor-pointer"
+              >
+                Today
+              </Button>
+            </div>
           )}
-        </div>
 
-        <div
-          role="tablist"
-          aria-label="Owner reporting sections"
-          className="flex flex-wrap gap-1.5"
-        >
-          {REPORT_TABS.map((tab, index) => {
-            const isActive = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                id={`owner-report-tab-${tab.id}`}
-                type="button"
-                role="tab"
-                aria-selected={isActive}
-                aria-controls="owner-report-panel"
-                tabIndex={isActive ? 0 : -1}
-                onClick={() => setActiveTab(tab.id)}
-                onKeyDown={(event) => handleTabKeyDown(event, index)}
-                className={`h-8 px-3 rounded-lg text-[11px] font-bold border cursor-pointer transition-colors ${
-                  isActive
-                    ? 'bg-primary text-primary-foreground border-primary'
-                    : 'bg-elevated text-muted-foreground border-border hover:text-foreground hover:bg-card'
-                }`}
+          {needsReport && activeTab !== 'daily' && (
+            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+              <span className="text-xs font-bold text-muted-foreground">
+                Period:
+              </span>
+              {RANGE_PRESETS.map((preset) => (
+                <Button
+                  key={preset.id}
+                  type="button"
+                  variant={rangePreset === preset.id ? 'default' : 'outline'}
+                  size="xs"
+                  onClick={() => applyPreset(preset.id)}
+                  aria-pressed={rangePreset === preset.id}
+                  className={`h-8 px-3 rounded-lg text-xs font-bold cursor-pointer ${
+                    rangePreset === preset.id
+                      ? 'bg-primary text-primary-foreground'
+                      : 'bg-elevated text-muted-foreground hover:text-foreground hover:bg-card'
+                  }`}
+                >
+                  {preset.label}
+                </Button>
+              ))}
+              <label
+                htmlFor="owner-report-range-start"
+                className="text-xs font-bold text-muted-foreground ml-1"
               >
-                {tab.label}
-              </button>
-            );
-          })}
-        </div>
-
-        {activeTab === 'daily' && (
-          <div className="flex flex-wrap items-center gap-2">
-            <label
-              htmlFor="owner-report-daily-date"
-              className="text-[11px] font-bold text-muted-foreground"
-            >
-              Business Date (IST):
-            </label>
-            <input
-              id="owner-report-daily-date"
-              type="date"
-              value={selectedDate}
-              disabled={!serverBusinessDate}
-              onChange={(e) => {
-                if (e.target.value) setSelectedDate(e.target.value);
-              }}
-              className="h-8 px-2 rounded-lg border border-border bg-elevated text-xs font-bold text-foreground"
-            />
-            <button
-              type="button"
-              disabled={!serverBusinessDate}
-              onClick={() => {
-                if (serverBusinessDate) setSelectedDate(serverBusinessDate);
-              }}
-              className="h-8 px-2.5 rounded-lg border border-border bg-elevated hover:bg-card text-[11px] font-bold text-foreground cursor-pointer transition-colors"
-            >
-              Today
-            </button>
-          </div>
-        )}
-
-        {needsReport && activeTab !== 'daily' && (
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-[11px] font-bold text-muted-foreground">
-              Period:
-            </span>
-            {RANGE_PRESETS.map((preset) => (
-              <button
-                key={preset.id}
-                type="button"
-                onClick={() => applyPreset(preset.id)}
-                aria-pressed={rangePreset === preset.id}
-                className={`h-8 px-2.5 rounded-lg border text-[11px] font-bold cursor-pointer transition-colors ${
-                  rangePreset === preset.id
-                    ? 'bg-primary text-primary-foreground border-primary'
-                    : 'bg-elevated text-muted-foreground border-border hover:text-foreground hover:bg-card'
-                }`}
+                From:
+              </label>
+              <input
+                id="owner-report-range-start"
+                type="date"
+                value={rangeStart}
+                onChange={(e) => {
+                  setRangePreset('custom');
+                  setRangeStart(e.target.value);
+                }}
+                className="h-8 px-2.5 rounded-lg border border-border bg-elevated text-xs font-bold text-foreground tabular-nums"
+              />
+              <label
+                htmlFor="owner-report-range-end"
+                className="text-xs font-bold text-muted-foreground"
               >
-                {preset.label}
-              </button>
-            ))}
-            <label
-              htmlFor="owner-report-range-start"
-              className="text-[11px] font-bold text-muted-foreground ml-1"
-            >
-              From:
-            </label>
-            <input
-              id="owner-report-range-start"
-              type="date"
-              value={rangeStart}
-              onChange={(e) => {
-                setRangePreset('custom');
-                setRangeStart(e.target.value);
-              }}
-              className="h-8 px-2 rounded-lg border border-border bg-elevated text-xs font-bold text-foreground"
-            />
-            <label
-              htmlFor="owner-report-range-end"
-              className="text-[11px] font-bold text-muted-foreground"
-            >
-              To:
-            </label>
-            <input
-              id="owner-report-range-end"
-              type="date"
-              value={rangeEnd}
-              onChange={(e) => {
-                setRangePreset('custom');
-                setRangeEnd(e.target.value);
-              }}
-              className="h-8 px-2 rounded-lg border border-border bg-elevated text-xs font-bold text-foreground"
-            />
-          </div>
-        )}
-      </div>
+                To:
+              </label>
+              <input
+                id="owner-report-range-end"
+                type="date"
+                value={rangeEnd}
+                onChange={(e) => {
+                  setRangePreset('custom');
+                  setRangeEnd(e.target.value);
+                }}
+                className="h-8 px-2.5 rounded-lg border border-border bg-elevated text-xs font-bold text-foreground tabular-nums"
+              />
+            </div>
+          )}
+        </CardContent>
+      </Card>
 
       <div
         id="owner-report-panel"
         role="tabpanel"
         aria-labelledby={`owner-report-tab-${activeTab}`}
       >
-        {activeTab === 'closure' ? (
-          <OwnerDailyClosureView storeId={storeId} />
-        ) : (
-          renderReportBody()
-        )}
+        <FadeInSection key={activeTab}>
+          {activeTab === 'closure' ? (
+            <OwnerDailyClosureView storeId={storeId} />
+          ) : (
+            renderReportBody()
+          )}
+        </FadeInSection>
       </div>
     </div>
   );

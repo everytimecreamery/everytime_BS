@@ -3,6 +3,7 @@
 import React from 'react';
 import { CompletedOrder } from '@/lib/pos/order';
 import { formatPaise } from '@/lib/pos/calculations';
+import { Button } from '@/components/ui/button';
 import { CheckCircle, PlusCircle } from 'lucide-react';
 
 interface OrderConfirmationDialogProps {
@@ -105,14 +106,15 @@ export function OrderConfirmationDialog({
         </div>
 
         {/* New Order Button */}
-        <button
+        <Button
           type="button"
+          size="touch-lg"
           onClick={onNewOrder}
-          className="w-full h-13 rounded-2xl bg-primary hover:bg-primary-hover text-white font-extrabold text-sm transition-all shadow-md flex items-center justify-center gap-2 cursor-pointer"
+          className="w-full h-13 rounded-2xl bg-primary hover:bg-primary-hover text-primary-foreground font-extrabold text-sm shadow-md flex items-center justify-center gap-2 cursor-pointer"
         >
-          <PlusCircle className="w-4 h-4" />
+          <PlusCircle className="size-4" />
           <span>START NEW ORDER</span>
-        </button>
+        </Button>
       </div>
     </div>
   );

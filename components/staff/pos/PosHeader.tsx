@@ -5,6 +5,8 @@ import { useFormStatus } from 'react-dom';
 import { BrandLogo } from '@/components/shared/BrandLogo';
 import { StatusBadge } from '@/components/shared/StatusBadge';
 import { ThemeToggle } from '@/components/theme/ThemeToggle';
+import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
 import { OrderStatus } from '@/lib/pos/order';
 import { logoutStaffAction } from '@/app/owner/login/actions';
 import { StaffPinSignOutButton } from './StaffPinSignOutButton';
@@ -28,23 +30,24 @@ interface PosHeaderProps {
 function StaffSignOutButton() {
   const { pending } = useFormStatus();
   return (
-    <button
+    <Button
       type="submit"
+      variant="outline"
       disabled={pending}
       aria-disabled={pending}
       aria-label="Sign out of Staff POS"
       title="Sign Out"
-      className="h-9 px-3 rounded-xl bg-card hover:bg-red-50 dark:hover:bg-red-950/50 border border-border hover:border-red-200 dark:hover:border-red-800/70 text-red-700 dark:text-red-400 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500 shrink-0 disabled:opacity-60 disabled:cursor-not-allowed"
+      className="h-10 px-3 rounded-xl bg-card hover:bg-destructive/10 border-border hover:border-destructive/40 text-destructive text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
     >
       {pending ? (
-        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+        <Loader2 className="size-3.5 animate-spin" />
       ) : (
-        <LogOut className="w-3.5 h-3.5" />
+        <LogOut className="size-3.5" />
       )}
       <span className="hidden md:inline">
         {pending ? 'Signing Out...' : 'Sign Out'}
       </span>
-    </button>
+    </Button>
   );
 }
 
@@ -76,65 +79,67 @@ export function PosHeader({
   };
 
   return (
-      <header className="h-13 sm:h-14 bg-card border-b border-border px-3 sm:px-5 flex items-center justify-between gap-2 sm:gap-4 shadow-2xs shrink-0 select-none">
+      <header className="min-h-14 py-1.5 bg-card border-b border-border px-3 sm:px-5 flex items-center justify-between gap-2 sm:gap-3 shadow-2xs shrink-0 select-none">
         {/* 1. Left: Brand & Terminal Identification */}
-        <div className="flex items-center gap-3">
-              <BrandLogo size="md" href="" />
-              <div className="hidden xl:block h-5 w-px bg-border" />
-              {/* Terminal identity is xl+ only: at the iPad 7 landscape width (1080px)
-                  it pushed the remaining header controls past the right edge. */}
-              <div className="hidden xl:flex items-center gap-2">
-                <StatusBadge label="Staff Counter Terminal" variant="brand" />
-                <span className="text-xs text-muted-foreground font-semibold">
+        <div className="flex items-center gap-2.5 min-w-0 shrink-0">
+              <BrandLogo size="sm" showTagline={false} href="" className="whitespace-nowrap" />
+              <div className="hidden xl:block h-5 w-px bg-border shrink-0" />
+              {/* Status badge stays visible at xl (1280px); verbose terminal+staff text is 2xl+
+                  so Sign Out never overflows at 1280px tablet/laptop landscape. */}
+              <div className="hidden xl:flex items-center gap-2 min-w-0">
+                <StatusBadge label="Staff Counter Terminal" variant="brand" className="whitespace-nowrap" />
+                <span className="hidden 2xl:inline text-xs text-muted-foreground font-semibold truncate">
                   Terminal #{terminalNumber} · {staffName}
                 </span>
               </div>
           </div>
 
             {/* 2. Center: Active Order Indicator & Status */}
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 shrink-0">
               <div
                 role="status"
                 aria-label={`Active Order ${activeOrderToken} ${statusConfig.label}`}
-                className="flex items-center gap-2 px-3 py-1 rounded-xl bg-elevated border border-border"
+                className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-elevated border border-border/90 shadow-2xs whitespace-nowrap"
               >
-                <span className="hidden sm:inline text-xs font-bold text-muted-foreground uppercase tracking-wider">
+                <span className="hidden sm:inline text-[11px] font-bold text-muted-foreground uppercase tracking-wider">
                   ACTIVE ORDER —
                 </span>
-                <span className="text-xs sm:text-sm font-black text-foreground tracking-tight">
+                <span className="font-mono text-xs sm:text-sm font-black text-foreground tracking-tight">
                   {activeOrderToken}
                 </span>
-                <span
-                  className={`inline-flex items-center gap-1.5 text-[10px] font-black uppercase px-2 py-0.5 rounded-md border ${statusConfig.classes}`}
+                <Badge
+                  variant={activeOrderStatus === 'COMPLETED' ? 'success' : 'warning'}
+                  className={`h-5 px-2 text-[10px] font-black uppercase ${statusConfig.classes}`}
                 >
-                  <span className={`w-1.5 h-1.5 rounded-full ${statusConfig.dotClass}`} />
+                  <span className={`size-1.5 rounded-full ${statusConfig.dotClass}`} />
                   <span>{statusConfig.label}</span>
-                </span>
+                </Badge>
               </div>
             </div>
 
               {/* 3. Right: New Order, Order History, Theme Toggle, Sign Out */}
               <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
-                <button
+                <Button
                   type="button"
                   onClick={onNewOrder}
                   aria-label="+ New Order"
-                  className="h-9 px-3.5 rounded-xl bg-primary hover:bg-primary-hover text-primary-foreground text-xs font-black tracking-wide flex items-center gap-1.5 transition-all shadow-xs cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-ring active:scale-95 shrink-0"
+                  className="h-10 px-4 rounded-xl bg-primary hover:bg-primary-hover text-primary-foreground text-xs font-black tracking-wide flex items-center gap-1.5 shadow-xs ring-1 ring-primary/20 cursor-pointer active:scale-[0.98] shrink-0"
                 >
-                  <Plus className="w-4 h-4 stroke-[3]" />
-                  <span>+ New Order</span>
-                </button>
+                  <Plus className="size-4 stroke-[2.75]" aria-hidden="true" />
+                  <span>New Order</span>
+                </Button>
 
-                <button
+                <Button
                   type="button"
+                  variant="outline"
                   onClick={onOpenOrderHistory}
                   aria-label="Order History"
-                  className="h-9 px-3 rounded-xl bg-card hover:bg-elevated border border-border hover:border-primary/50 text-foreground text-xs font-bold flex items-center gap-1.5 transition-all shadow-2xs cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-ring active:scale-95 shrink-0"
+                  className="h-10 px-3.5 rounded-xl bg-card hover:bg-elevated border-border hover:border-primary/40 text-foreground text-xs font-bold flex items-center gap-1.5 shadow-2xs cursor-pointer active:scale-[0.98] shrink-0"
                 >
-                  <History className="w-4 h-4 text-brand" />
+                  <History className="size-4 text-brand" />
                   <span className="hidden sm:inline">Order History</span>
                   <span className="sm:hidden">History</span>
-                </button>
+                </Button>
 
                 <ThemeToggle compact />
 

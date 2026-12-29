@@ -3,6 +3,7 @@ import { cookies } from 'next/headers';
 import { Geist, Geist_Mono } from 'next/font/google';
 import { ThemeProvider } from '@/components/theme/ThemeProvider';
 import { DevServiceWorkerReset } from '@/components/pwa/DevServiceWorkerReset';
+import { TooltipProvider } from '@/components/ui/tooltip';
 import {
   DEFAULT_THEME,
   THEME_COOKIE_NAME,
@@ -44,8 +45,8 @@ export const metadata: Metadata = {
 
 export const viewport: Viewport = {
   themeColor: [
-    { media: '(prefers-color-scheme: light)', color: '#C43C1E' },
-    { media: '(prefers-color-scheme: dark)', color: '#151515' },
+    { media: '(prefers-color-scheme: light)', color: '#7A1C32' },
+    { media: '(prefers-color-scheme: dark)', color: '#161312' },
   ],
 };
 
@@ -68,10 +69,12 @@ export default async function RootLayout({
           initialTheme={initialTheme}
           hasServerPreference={parsedCookieTheme !== null}
         >
-          {process.env.NODE_ENV === 'development' ? (
-            <DevServiceWorkerReset />
-          ) : null}
-          {children}
+          <TooltipProvider>
+            {process.env.NODE_ENV === 'development' ? (
+              <DevServiceWorkerReset />
+            ) : null}
+            {children}
+          </TooltipProvider>
         </ThemeProvider>
       </body>
     </html>

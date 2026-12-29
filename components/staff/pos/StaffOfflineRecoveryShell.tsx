@@ -54,6 +54,7 @@ import {
   WifiOff,
   CheckCircle2,
 } from 'lucide-react';
+import { Button } from '@/components/ui/button';
 
 export type OfflineAuthRecoveryState =
   | 'UNVERIFIED_OFFLINE'
@@ -593,14 +594,16 @@ export function StaffOfflineRecoveryShell({
             </span>
           </span>
           {!isRecoveringLocal && localRecoveryError && (
-            <button
+            <Button
               type="button"
+              variant="outline"
+              size="xs"
               onClick={handleRetryLocalRecovery}
-              className="px-2.5 py-1 rounded-lg bg-card hover:bg-muted border border-border text-foreground font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+              className="h-8 px-2.5 rounded-lg bg-card hover:bg-muted border-border text-foreground font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
             >
-              <RefreshCw className="w-3.5 h-3.5 text-brand" />
+              <RefreshCw className="size-3.5 text-brand" />
               <span>Retry Local Read</span>
-            </button>
+            </Button>
           )}
         </div>
       </section>

@@ -2,6 +2,7 @@
 
 import React, { useCallback, useRef, useState } from 'react';
 import { LogOut, Loader2 } from 'lucide-react';
+import { Button } from '@/components/ui/button';
 import { performStaffLogoutWithCacheClear } from '@/lib/auth/staffLogoutClient';
 
 const SIGNED_OUT_REDIRECT = '/owner/login?mode=staff';
@@ -44,26 +45,27 @@ export function StaffPinSignOutButton() {
 
   return (
     <div className="flex flex-col items-end gap-1">
-      <button
+      <Button
         type="button"
+        variant="outline"
         onClick={() => void handleSignOut()}
         disabled={pending}
         aria-disabled={pending}
         aria-label="Sign out of Staff POS"
         title="Sign Out"
-        className="h-9 px-3 rounded-xl bg-card hover:bg-red-50 dark:hover:bg-red-950/50 border border-border hover:border-red-200 dark:hover:border-red-800/70 text-red-700 dark:text-red-400 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500 shrink-0 disabled:opacity-60 disabled:cursor-not-allowed"
+        className="h-10 px-3 rounded-xl bg-card hover:bg-destructive/10 border-border hover:border-destructive/40 text-destructive text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
       >
         {pending ? (
-          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+          <Loader2 className="size-3.5 animate-spin" />
         ) : (
-          <LogOut className="w-3.5 h-3.5" />
+          <LogOut className="size-3.5" />
         )}
         <span className="hidden md:inline">
           {pending ? 'Signing Out...' : 'Sign Out'}
         </span>
-      </button>
+      </Button>
       {error ? (
-        <p role="alert" className="max-w-[220px] text-[10px] font-semibold text-red-600 dark:text-red-400 text-right">
+        <p role="alert" className="max-w-[220px] text-[10px] font-semibold text-destructive text-right">
           {error}
         </p>
       ) : null}

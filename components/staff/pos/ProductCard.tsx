@@ -4,6 +4,8 @@ import React from 'react';
 import { CategoryId, MenuItem } from '@/lib/mock/menu';
 import { formatPaise } from '@/lib/pos/calculations';
 import { getSelectableVariantsForProduct } from '@/lib/pos/menuCatalog';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { Plus, SlidersHorizontal, Star } from 'lucide-react';
 
 interface ProductCardProps {
@@ -117,20 +119,20 @@ export function ProductCard({ item, onSelect, activeCategoryId }: ProductCardPro
       role="article"
       aria-label={item.name}
       onClick={() => onSelect(item)}
-      className="bg-card rounded-2xl border border-border p-4 flex flex-col justify-between shadow-2xs hover:shadow-md hover:border-primary/50 transition-all cursor-pointer select-none group min-h-[148px]"
+      className="bg-card rounded-2xl border border-border/90 p-4 flex flex-col justify-between shadow-2xs hover:shadow-md hover:-translate-y-0.5 hover:border-primary/45 active:translate-y-0 active:scale-[0.985] transition-all duration-150 cursor-pointer select-none group min-h-[154px]"
     >
       <div>
         {/* Top Badges */}
-        <div className="flex items-center justify-between gap-1 mb-2">
+        <div className="flex items-center justify-between gap-1.5 mb-2.5">
           {item.isPremium ? (
-            <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/45 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-700/70">
-              <Star className="w-3 h-3 fill-amber-500 text-amber-500" />
+            <Badge variant="warning" className="gap-1 text-[11px] font-bold px-2 py-0.5">
+              <Star className="size-3 fill-amber-500 text-amber-500" />
               <span>Premium</span>
-            </span>
+            </Badge>
           ) : (
-            <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-elevated text-muted-foreground border border-border">
+            <Badge variant="subtle" className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5">
               {badgeLabel}
-            </span>
+            </Badge>
           )}
 
           {isConfigurable && (
@@ -150,31 +152,32 @@ export function ProductCard({ item, onSelect, activeCategoryId }: ProductCardPro
       <div className="pt-3 mt-3 border-t border-border/70 flex items-center justify-between gap-2">
         {renderPriceInfo()}
 
-        <button
+        <Button
           type="button"
+          variant={isConfigurable ? 'outline' : 'default'}
           onClick={(e) => {
             e.stopPropagation();
             onSelect(item);
           }}
           aria-label={`Add ${item.name}`}
-          className={`h-9 px-3 rounded-xl font-bold text-xs flex items-center gap-1.5 transition-all shadow-2xs shrink-0 cursor-pointer ${
+          className={`h-10 px-3.5 rounded-xl font-bold text-xs flex items-center gap-1.5 shadow-2xs shrink-0 cursor-pointer ${
             isConfigurable
-              ? 'bg-elevated text-brand border border-border hover:bg-primary hover:text-white'
-              : 'bg-primary text-white hover:bg-primary-hover'
+              ? 'bg-elevated text-brand border-border hover:bg-primary hover:text-primary-foreground hover:border-primary'
+              : 'bg-primary text-primary-foreground hover:bg-primary-hover'
           }`}
         >
           {isConfigurable ? (
             <>
-              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <SlidersHorizontal className="size-3.5" />
               <span>Select</span>
             </>
           ) : (
             <>
-              <Plus className="w-3.5 h-3.5" />
+              <Plus className="size-3.5" />
               <span>Add</span>
             </>
           )}
-        </button>
+        </Button>
       </div>
     </div>
   );

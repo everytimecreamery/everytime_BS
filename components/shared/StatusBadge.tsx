@@ -1,4 +1,6 @@
 import React from 'react';
+import { Badge } from '@/components/ui/badge';
+import { cn } from 'cn';
 
 interface StatusBadgeProps {
   label: string;
@@ -11,19 +13,25 @@ export function StatusBadge({
   variant = 'neutral',
   className = '',
 }: StatusBadgeProps) {
-  const variantStyles = {
-    brand: 'bg-primary/10 dark:bg-primary/20 text-brand border-primary/25 dark:border-primary/40',
-    neutral: 'bg-card text-foreground border-border',
-    subtle: 'bg-elevated text-muted-foreground border-border',
-  }[variant];
+  const badgeVariant =
+    variant === 'brand'
+      ? 'brand'
+      : variant === 'subtle'
+        ? 'subtle'
+        : 'outline';
 
   return (
-    <span
-      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium border shadow-xs tracking-wide ${variantStyles} ${className}`}
+    <Badge
+      variant={badgeVariant}
+      className={cn(
+        'h-auto gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium shadow-2xs tracking-wide',
+        variant === 'neutral' && 'bg-card text-foreground border-border',
+        className
+      )}
     >
-      <span className="w-1.5 h-1.5 rounded-full bg-brand" aria-hidden="true" />
+      <span className="w-1.5 h-1.5 rounded-full bg-brand shrink-0" aria-hidden="true" />
       {label}
-    </span>
+    </Badge>
   );
 }
 

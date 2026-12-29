@@ -4,6 +4,7 @@ import React, { useEffect, useState } from 'react';
 import { CategoryId, MenuItem, MenuItemVariant } from '@/lib/mock/menu';
 import { formatPaise } from '@/lib/pos/calculations';
 import { getSelectableVariantsForProduct } from '@/lib/pos/menuCatalog';
+import { Button } from '@/components/ui/button';
 import { UtensilsCrossed } from 'lucide-react';
 
 interface WaffleOptionsDialogProps {
@@ -147,13 +148,15 @@ export function WaffleOptionsDialog({
         </div>
 
         {/* Cancel Button */}
-        <button
+        <Button
           type="button"
+          variant="outline"
+          size="touch"
           onClick={onClose}
-          className="w-full mt-4 h-11 rounded-xl border border-border bg-card hover:bg-elevated text-xs font-bold text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+          className="w-full mt-4 rounded-xl border-border bg-card hover:bg-elevated text-xs font-bold text-muted-foreground hover:text-foreground cursor-pointer"
         >
           CANCEL
-        </button>
+        </Button>
       </div>
     </div>
   );

@@ -26,6 +26,32 @@ import {
   Eye,
   EyeOff,
 } from 'lucide-react';
+import { Card, CardContent } from '@/components/ui/card';
+import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
+import { Avatar, AvatarFallback } from '@/components/ui/avatar';
+import { Alert, AlertDescription } from '@/components/ui/alert';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
+import {
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from '@/components/ui/empty';
+
+function getStaffInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  return name.trim().slice(0, 2).toUpperCase() || 'ST';
+}
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const CASHIER_CODE_REGEX = /^[A-Za-z0-9_-]{1,20}$/;
@@ -306,13 +332,10 @@ export function StaffManagementView() {
   return (
     <div className="space-y-6">
       {errorMessage && (
-        <div
-          role="alert"
-          className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/45 border border-red-200 dark:border-red-800/70 text-red-800 dark:text-red-200 text-xs flex items-center gap-2"
-        >
-          <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
-          <span>{errorMessage}</span>
-        </div>
+        <Alert variant="destructive" role="alert" className="rounded-xl">
+          <AlertCircle className="size-4 shrink-0" />
+          <AlertDescription className="text-xs">{errorMessage}</AlertDescription>
+        </Alert>
       )}
 
       {successMessage && (
@@ -320,95 +343,101 @@ export function StaffManagementView() {
           role="status"
           className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/45 border border-emerald-200 dark:border-emerald-800/70 text-emerald-800 dark:text-emerald-200 text-xs flex items-center gap-2"
         >
-          <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+          <CheckCircle2 className="size-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
           <span>{successMessage}</span>
         </div>
       )}
 
       {/* Header Card */}
-      <div className="bg-card rounded-2xl border border-border p-5 shadow-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div className="flex items-start gap-3">
-          <div className="w-9 h-9 rounded-xl bg-elevated border border-border flex items-center justify-center text-brand shrink-0">
-            <Users className="w-4 h-4" />
+      <Card className="rounded-2xl border-border/90 shadow-xs py-0">
+        <CardContent className="p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <div className="size-10 rounded-xl bg-elevated border border-border flex items-center justify-center text-brand shrink-0">
+              <Users className="size-4" />
+            </div>
+            <div>
+              <h2 className="text-base font-black text-foreground tracking-tight">
+                Employees
+              </h2>
+              <p className="text-xs text-muted-foreground mt-0.5">
+                {employees.length === 0
+                  ? 'Maintain your store employee directory, cashier codes, and POS PINs.'
+                  : `${activeCount} active · ${employees.length} total employee${employees.length === 1 ? '' : 's'}`}
+              </p>
+            </div>
           </div>
-          <div>
-            <h2 className="text-base font-black text-foreground tracking-tight">
-              Employees
-            </h2>
-            <p className="text-xs text-muted-foreground mt-0.5">
-              {employees.length === 0
-                ? 'Maintain your store employee directory, cashier codes, and POS PINs.'
-                : `${activeCount} active · ${employees.length} total employee${employees.length === 1 ? '' : 's'}`}
-            </p>
+
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={loadData}
+              disabled={loading}
+              aria-label="Refresh Employees"
+              className="h-9 px-3 rounded-xl bg-card hover:bg-elevated text-xs font-bold cursor-pointer"
+            >
+              <RefreshCw className={`size-3.5 ${loading ? 'animate-spin text-brand' : ''}`} />
+              <span>Refresh</span>
+            </Button>
+
+            <Button
+              type="button"
+              size="sm"
+              onClick={openAddModal}
+              className="h-9 px-4 rounded-xl bg-primary hover:bg-primary-hover text-primary-foreground text-xs font-bold shadow-xs cursor-pointer"
+            >
+              <UserPlus className="size-3.5" />
+              <span>Add Employee</span>
+            </Button>
           </div>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={loadData}
-            disabled={loading}
-            aria-label="Refresh Employees"
-            className="h-9 px-3 rounded-xl border border-border bg-card hover:bg-elevated text-xs font-bold text-muted-foreground hover:text-foreground flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-brand' : ''}`} />
-            <span>Refresh</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={openAddModal}
-            className="h-9 px-4 rounded-xl bg-primary hover:bg-primary-hover text-white text-xs font-bold flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer"
-          >
-            <UserPlus className="w-3.5 h-3.5" />
-            <span>Add Employee</span>
-          </button>
-        </div>
-      </div>
+        </CardContent>
+      </Card>
 
       {/* Employee Table / Empty State */}
-      <div className="bg-card rounded-2xl border border-border shadow-xs overflow-hidden">
+      <Card className="rounded-2xl border-border/90 shadow-xs overflow-hidden py-0">
         {loading && employees.length === 0 ? (
           <div className="py-12 text-center text-xs text-muted-foreground flex items-center justify-center gap-2">
-            <Loader2 className="w-4 h-4 animate-spin text-brand" />
+            <Loader2 className="size-4 animate-spin text-brand" />
             <span>Loading employees...</span>
           </div>
         ) : employees.length === 0 ? (
-          <div className="py-12 px-6 text-center space-y-3">
-            <div className="w-12 h-12 rounded-2xl bg-elevated border border-border flex items-center justify-center text-brand mx-auto">
-              <Users className="w-6 h-6" />
-            </div>
-            <div>
-              <h3 className="text-sm font-bold text-foreground">No employees added yet</h3>
-              <p className="text-xs text-muted-foreground max-w-sm mx-auto mt-1">
+          <Empty className="py-12 px-6 border-0">
+            <EmptyHeader>
+              <EmptyMedia variant="icon">
+                <Users className="size-5 text-brand" />
+              </EmptyMedia>
+              <EmptyTitle className="text-sm font-bold">No employees added yet</EmptyTitle>
+              <EmptyDescription className="text-xs max-w-sm">
                 Add your store employees with their unique cashier code and POS login PIN.
-              </p>
-            </div>
-            <button
+              </EmptyDescription>
+            </EmptyHeader>
+            <Button
               type="button"
+              size="sm"
               onClick={openAddModal}
-              className="inline-flex items-center gap-1.5 h-9 px-4 rounded-xl bg-primary hover:bg-primary-hover text-white text-xs font-bold transition-colors cursor-pointer"
+              className="mt-2 h-9 px-4 rounded-xl bg-primary hover:bg-primary-hover text-primary-foreground text-xs font-bold cursor-pointer"
             >
-              <UserPlus className="w-3.5 h-3.5" />
+              <UserPlus className="size-3.5" />
               <span>Add Employee</span>
-            </button>
-          </div>
+            </Button>
+          </Empty>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-elevated text-muted-foreground font-bold border-b border-border">
-                <tr>
-                  <th className="py-3 px-4">Employee Name</th>
-                  <th className="py-3 px-4">Email</th>
-                  <th className="py-3 px-4">Contact Number</th>
-                  <th className="py-3 px-4">Assigned Store</th>
-                  <th className="py-3 px-4">Cashier Code</th>
-                  <th className="py-3 px-4">POS PIN</th>
-                  <th className="py-3 px-4">Status</th>
-                  <th className="py-3 px-4 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border">
+            <Table className="text-xs">
+              <TableHeader className="bg-elevated/80">
+                <TableRow className="border-border hover:bg-transparent">
+                  <TableHead className="py-3 px-4 font-bold text-muted-foreground">Employee Name</TableHead>
+                  <TableHead className="py-3 px-4 font-bold text-muted-foreground">Email</TableHead>
+                  <TableHead className="py-3 px-4 font-bold text-muted-foreground">Contact Number</TableHead>
+                  <TableHead className="py-3 px-4 font-bold text-muted-foreground">Assigned Store</TableHead>
+                  <TableHead className="py-3 px-4 font-bold text-muted-foreground">Cashier Code</TableHead>
+                  <TableHead className="py-3 px-4 font-bold text-muted-foreground">POS PIN</TableHead>
+                  <TableHead className="py-3 px-4 font-bold text-muted-foreground">Status</TableHead>
+                  <TableHead className="py-3 px-4 text-right font-bold text-muted-foreground">Actions</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody className="divide-y divide-border/70">
                 {employees.map((employee) => {
                   const isActive = employee.is_active;
                   const hasPin = Boolean(employee.has_pin || employee.pin_updated_at);
@@ -416,116 +445,131 @@ export function StaffManagementView() {
                   const isBusy = busyStatusId === employee.id;
 
                   return (
-                    <tr
+                    <TableRow
                       key={employee.id}
                       data-status={isActive ? 'active' : 'inactive'}
                       className={
                         isActive
-                          ? 'bg-card hover:bg-elevated transition-colors'
-                          : 'bg-subtle text-muted-foreground transition-colors'
+                          ? 'bg-card hover:bg-elevated/60 transition-colors border-border/60'
+                          : 'bg-subtle/70 text-muted-foreground transition-colors border-border/60'
                       }
                     >
-                      <td className="py-3 px-4 font-bold text-foreground">
-                        <span className={isActive ? '' : 'text-muted-foreground'}>
-                          {employee.full_name}
-                        </span>
-                      </td>
-                      <td className="py-3 px-4 text-foreground/80">
+                      <TableCell className="py-3 px-4 font-bold text-foreground">
+                        <div className="flex items-center gap-2.5">
+                          <Avatar className="size-7 border border-border shrink-0">
+                            <AvatarFallback
+                              className={
+                                isActive
+                                  ? 'bg-primary/10 text-brand text-[10px] font-bold'
+                                  : 'bg-muted text-muted-foreground text-[10px] font-bold'
+                              }
+                            >
+                              {getStaffInitials(employee.full_name)}
+                            </AvatarFallback>
+                          </Avatar>
+                          <span className={isActive ? '' : 'text-muted-foreground'}>
+                            {employee.full_name}
+                          </span>
+                        </div>
+                      </TableCell>
+                      <TableCell className="py-3 px-4 text-foreground/80">
                         {employee.email || <span className="text-muted-foreground/70">—</span>}
-                      </td>
-                      <td className="py-3 px-4 text-foreground/80 tabular-nums">
+                      </TableCell>
+                      <TableCell className="py-3 px-4 text-foreground/80 tabular-nums">
                         {employee.phone || <span className="text-muted-foreground/70">—</span>}
-                      </td>
-                      <td className="py-3 px-4 text-foreground/80">{storeName}</td>
-                      <td className="py-3 px-4">
-                        <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-elevated border border-border font-bold text-brand tabular-nums">
+                      </TableCell>
+                      <TableCell className="py-3 px-4 text-foreground/80">{storeName}</TableCell>
+                      <TableCell className="py-3 px-4">
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-elevated border border-border font-mono font-bold text-brand tabular-nums">
                           {employee.cashier_code}
                         </span>
-                      </td>
-                      <td className="py-3 px-4">
-                        <span
-                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
-                            hasPin
-                              ? 'bg-emerald-50 dark:bg-emerald-950/45 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/70'
-                              : 'bg-amber-50 dark:bg-amber-950/45 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-700/70'
-                          }`}
+                      </TableCell>
+                      <TableCell className="py-3 px-4">
+                        <Badge
+                          variant={hasPin ? 'success' : 'warning'}
+                          className="text-[10px] font-bold gap-1"
                         >
-                          <KeyRound className="w-2.5 h-2.5" />
+                          <KeyRound className="size-2.5" />
                           <span>{hasPin ? 'PIN Set' : 'Not Set'}</span>
-                        </span>
-                      </td>
-                      <td className="py-3 px-4">
-                        <span
-                          className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
-                            isActive
-                              ? 'bg-emerald-50 dark:bg-emerald-950/45 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/70'
-                              : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 border-zinc-300 dark:border-zinc-700'
-                          }`}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="py-3 px-4">
+                        <Badge
+                          variant={isActive ? 'success' : 'subtle'}
+                          className="text-[10px] font-bold"
                         >
                           {isActive ? 'Active' : 'Inactive'}
-                        </span>
-                      </td>
-                      <td className="py-3 px-4 text-right">
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="py-3 px-4 text-right">
                         <div className="inline-flex items-center justify-end gap-1.5">
-                          <button
+                          <Button
                             type="button"
+                            variant="outline"
+                            size="xs"
                             onClick={() => openPinModal(employee)}
                             disabled={isBusy}
                             aria-label={`${hasPin ? 'Change PIN' : 'Set PIN'} for ${employee.full_name}`}
-                            className="px-2.5 py-1.5 rounded-lg border border-border bg-card hover:bg-elevated text-foreground text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50"
+                            className="h-7 px-2.5 rounded-lg bg-card hover:bg-elevated text-foreground text-[11px] font-bold cursor-pointer"
                           >
-                            <KeyRound className="w-3 h-3 text-brand" />
+                            <KeyRound className="size-3 text-brand" />
                             <span>{hasPin ? 'Change PIN' : 'Set PIN'}</span>
-                          </button>
+                          </Button>
 
-                          <button
+                          <Button
                             type="button"
+                            variant="outline"
+                            size="xs"
                             onClick={() => openEditModal(employee)}
                             disabled={isBusy}
                             aria-label={`Edit ${employee.full_name}`}
-                            className="px-2.5 py-1.5 rounded-lg border border-border bg-card hover:bg-elevated text-foreground text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50"
+                            className="h-7 px-2.5 rounded-lg bg-card hover:bg-elevated text-foreground text-[11px] font-bold cursor-pointer"
                           >
-                            <Pencil className="w-3 h-3 text-muted-foreground" />
+                            <Pencil className="size-3 text-muted-foreground" />
                             <span>Edit</span>
-                          </button>
+                          </Button>
 
                           {isActive ? (
-                            <button
+                            <Button
                               type="button"
+                              variant="outline"
+                              size="xs"
                               onClick={() => setDeactivateTarget(employee)}
                               disabled={isBusy}
                               aria-label={`Deactivate ${employee.full_name}`}
-                              className="px-2.5 py-1.5 rounded-lg border border-red-200 dark:border-red-800/70 bg-card hover:bg-red-50 dark:hover:bg-red-950/50 text-red-700 dark:text-red-300 text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50"
+                              className="h-7 px-2.5 rounded-lg border-destructive/30 bg-card hover:bg-destructive/10 text-destructive text-[11px] font-bold cursor-pointer"
                             >
-                              <Ban className="w-3 h-3" />
+                              <Ban className="size-3" />
                               <span>Deactivate</span>
-                            </button>
+                            </Button>
                           ) : (
-                            <button
+                            <Button
                               type="button"
+                              variant="outline"
+                              size="xs"
                               onClick={() => handleToggleActive(employee, true)}
                               disabled={isBusy}
                               aria-label={`Activate ${employee.full_name}`}
-                              className="px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50 dark:bg-emerald-950/45 hover:bg-emerald-100 dark:hover:bg-emerald-950/75 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50"
+                              className="h-7 px-2.5 rounded-lg border-emerald-200 dark:border-emerald-800/70 bg-emerald-50 dark:bg-emerald-950/45 hover:bg-emerald-100 dark:hover:bg-emerald-950/75 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold cursor-pointer"
                             >
                               {isBusy ? (
-                                <Loader2 className="w-3 h-3 animate-spin" />
+                                <Loader2 className="size-3 animate-spin" />
                               ) : (
-                                <RotateCcw className="w-3 h-3" />
+                                <RotateCcw className="size-3" />
                               )}
                               <span>{isBusy ? 'Activating...' : 'Activate'}</span>
-                            </button>
+                            </Button>
                           )}
                         </div>
-                      </td>
-                    </tr>
+                      </TableCell>
+                    </TableRow>
                   );
                 })}
-              </tbody>
-            </table>
+              </TableBody>
+            </Table>
           </div>
         )}
-      </div>
+      </Card>
 
       {/* Add / Edit Employee Dialog */}
       {formModalOpen && (

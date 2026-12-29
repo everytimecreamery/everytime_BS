@@ -2,6 +2,8 @@
 
 import React, { useState, useEffect } from 'react';
 import { DiscountConfig, validateDiscountPercent } from '@/lib/pos/calculations';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { Tag, Info } from 'lucide-react';
 
 interface DiscountDialogProps {
@@ -154,7 +156,7 @@ function DiscountDialogModal({
               Enter Percentage (0 to below 100):
             </label>
             <div className="relative">
-              <input
+              <Input
                 id="custom-discount-input"
                 type="number"
                 min="0"
@@ -166,7 +168,7 @@ function DiscountDialogModal({
                   setErrorMessage(null);
                 }}
                 placeholder="e.g. 15"
-                className="w-full h-11 px-3 pr-8 rounded-xl border border-border bg-card text-sm text-foreground focus:outline-none focus:border-primary focus:ring-2 focus:ring-ring/20"
+                className="w-full h-11 px-3 pr-8 rounded-xl border-border bg-card text-sm text-foreground"
               />
               <span className="absolute inset-y-0 right-3 flex items-center text-sm font-bold text-muted-foreground">
                 %
@@ -182,20 +184,23 @@ function DiscountDialogModal({
 
         {/* Action Buttons */}
         <div className="flex items-center gap-3 mt-4">
-          <button
+          <Button
             type="button"
+            variant="outline"
+            size="touch"
             onClick={onClose}
-            className="flex-1 h-11 rounded-xl border border-border bg-card hover:bg-elevated text-xs font-bold text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+            className="flex-1 rounded-xl border-border bg-card hover:bg-elevated text-xs font-bold text-muted-foreground hover:text-foreground cursor-pointer"
           >
             Cancel
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
+            size="touch"
             onClick={handleApply}
-            className="flex-1 h-11 rounded-xl bg-primary hover:bg-primary-hover text-white text-xs font-bold transition-colors shadow-xs cursor-pointer"
+            className="flex-1 rounded-xl bg-primary hover:bg-primary-hover text-primary-foreground text-xs font-bold shadow-xs cursor-pointer"
           >
             Apply Discount
-          </button>
+          </Button>
         </div>
       </div>
     </div>

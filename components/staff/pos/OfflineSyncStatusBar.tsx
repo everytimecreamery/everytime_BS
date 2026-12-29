@@ -14,6 +14,7 @@ import {
   Lock,
   ArrowUpCircle,
 } from 'lucide-react';
+import { Button } from '@/components/ui/button';
 
 interface OfflineSyncStatusBarProps {
   connectivity: ConnectivitySnapshot;
@@ -106,13 +107,13 @@ export function OfflineSyncStatusBar({
   return (
     <section
       aria-label="Connectivity and Synchronization Status"
-      className="mx-3 sm:mx-5 rounded-xl border border-border bg-card px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] shrink-0"
+      className="mx-3 sm:mx-5 rounded-xl border border-border bg-card px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] shrink-0 transition-colors duration-200"
     >
       <div className="flex flex-wrap items-center gap-2">
         <span
           role="status"
           aria-label={`Connectivity: ${statusPill.label}`}
-          className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border font-bold ${statusPill.classes}`}
+          className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border font-bold transition-colors duration-200 ${statusPill.classes}`}
         >
           <StatusIcon className="w-3 h-3 shrink-0" />
           <span>{statusPill.label}</span>
@@ -251,24 +252,27 @@ export function OfflineSyncStatusBar({
         )}
 
         {!isOnline && onCheckConnection && (
-          <button
+          <Button
             type="button"
+            variant="outline"
+            size="xs"
             onClick={onCheckConnection}
-            className="px-2 py-0.5 rounded-md border border-border bg-elevated hover:bg-muted text-foreground font-bold cursor-pointer"
+            className="h-7 px-2.5 rounded-lg border-border bg-elevated hover:bg-muted text-foreground text-[11px] font-bold cursor-pointer"
           >
             Check Connection
-          </button>
+          </Button>
         )}
 
         {pendingCount > 0 && onSyncNow && (
-          <button
+          <Button
             type="button"
+            size="xs"
             disabled={isSyncing}
             onClick={onSyncNow}
-            className="px-2.5 py-0.5 rounded-md bg-primary hover:bg-primary-hover text-white font-bold cursor-pointer disabled:opacity-50"
+            className="h-7 px-2.5 rounded-lg bg-primary hover:bg-primary-hover text-primary-foreground text-[11px] font-bold cursor-pointer"
           >
             {isSyncing ? 'Syncing...' : 'Sync Now'}
-          </button>
+          </Button>
         )}
       </div>
 

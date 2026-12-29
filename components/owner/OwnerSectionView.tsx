@@ -13,12 +13,6 @@ import {
   TrendingUp,
   CreditCard,
   ShoppingBag,
-  Users,
-  Layers,
-  Settings2,
-  Clock,
-  Sparkles,
-  CheckCircle2,
   AlertCircle,
   RefreshCw,
   Banknote,
@@ -27,8 +21,37 @@ import {
   Wifi,
   WifiOff,
   Pencil,
+  Search,
+  Printer,
+  CalendarClock,
+  ReceiptText,
+  Info,
 } from 'lucide-react';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { DatePicker } from '@/components/ui/date-picker';
+import { Skeleton } from '@/components/ui/skeleton';
+import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Separator } from '@/components/ui/separator';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
+import {
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from '@/components/ui/empty';
 import { OwnerOrderEditModal } from './OwnerOrderActionModal';
+import { SubtleCardEntrance } from '@/components/shared/MotionPrimitives';
 import { OwnerMenuManagementView } from './menu/OwnerMenuManagementView';
 import { StaffManagementView } from './StaffManagementView';
 import { BillingMonitoringView } from './BillingMonitoringView';
@@ -346,269 +369,362 @@ function DashboardView({ storeId }: { storeId?: string | null }) {
   return (
     <div className="space-y-6">
       {fetchError && (
-        <div
-          role="alert"
-          className="p-3 rounded-xl bg-red-50 dark:bg-red-950/45 border border-red-200 dark:border-red-800/60 text-red-800 dark:text-red-200 text-xs flex items-center gap-2"
-        >
-          <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
-          <span>Unable to load live dashboard records: {fetchError}</span>
-        </div>
+        <Alert variant="destructive" role="alert" className="rounded-xl">
+          <AlertCircle className="size-4 shrink-0" />
+          <AlertDescription className="text-xs">
+            Unable to load live dashboard records: {fetchError}
+          </AlertDescription>
+        </Alert>
       )}
 
       {/* Staleness / Terminal Status Bar */}
-      <div className="bg-card p-3 sm:px-4 sm:py-3 rounded-xl border border-border shadow-xs flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
-          <Store className="w-4 h-4 text-brand" />
-          <span className="text-xs font-bold text-foreground">Terminal Sync Monitoring:</span>
-        </div>
+      <Card className="rounded-2xl border-border/90 shadow-xs py-0">
+        <CardContent className="p-3.5 sm:px-5 sm:py-3.5 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="size-8 rounded-lg bg-elevated border border-border/80 flex items-center justify-center text-brand shrink-0">
+              <Store className="size-4" />
+            </div>
+            <div>
+              <span className="text-xs font-bold text-foreground block leading-tight">
+                Terminal Sync Monitoring
+              </span>
+              <span className="text-[11px] text-muted-foreground">
+                Live counter heartbeat & billing state
+              </span>
+            </div>
+          </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          {displayTerminals.length === 0 ? (
-            <span className="text-xs text-muted-foreground italic">No terminals registered</span>
-          ) : (
-            displayTerminals.map((term) => {
-              const diffMs =
-                term.last_synced_at && nowMs !== null
-                  ? nowMs - new Date(term.last_synced_at).getTime()
-                  : Infinity;
-              const isOnline = diffMs < 120_000; // online if synced in last 2 mins
+          <div className="flex flex-wrap items-center gap-2.5">
+            {displayTerminals.length === 0 ? (
+              <span className="text-xs text-muted-foreground italic">
+                No terminals registered
+              </span>
+            ) : (
+              displayTerminals.map((term) => {
+                const diffMs =
+                  term.last_synced_at && nowMs !== null
+                    ? nowMs - new Date(term.last_synced_at).getTime()
+                    : Infinity;
+                const isOnline = diffMs < 120_000; // online if synced in last 2 mins
 
-              return (
-                <div
-                  key={term.terminal_id}
-                  aria-label={`Terminal #${term.terminal_number} sync status`}
-                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold border ${
-                    isOnline
-                      ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-200 border-emerald-200 dark:border-emerald-800/70'
-                      : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 border-zinc-300 dark:border-zinc-700'
-                  }`}
-                >
-                  {isOnline ? (
-                    <Wifi className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                  ) : (
-                    <WifiOff className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400" />
-                  )}
-                  <span>
-                    Terminal #{term.terminal_number} ({isOnline ? 'Online' : 'Offline'}):
-                  </span>
-                  <span className="font-normal">
-                    {formatRelativeTime(term.last_synced_at, nowMs)}
-                  </span>
-                  <span
-                    className={`ml-1 px-1.5 py-0.2 rounded text-[10px] font-black uppercase ${
-                      term.billing_active
-                        ? 'bg-emerald-600 text-white'
-                        : 'bg-rose-700 text-white'
+                return (
+                  <div
+                    key={term.terminal_id}
+                    aria-label={`Terminal #${term.terminal_number} sync status`}
+                    className={`flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold border ${
+                      isOnline
+                        ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-200 border-emerald-200 dark:border-emerald-800/70'
+                        : 'bg-elevated text-muted-foreground border-border'
                     }`}
                   >
-                    Billing {term.status}
-                  </span>
-                </div>
-              );
-            })
-          )}
+                    {isOnline ? (
+                      <Wifi className="size-3.5 text-emerald-600 dark:text-emerald-400" />
+                    ) : (
+                      <WifiOff className="size-3.5 text-muted-foreground" />
+                    )}
+                    <span>
+                      Terminal #{term.terminal_number} ({isOnline ? 'Online' : 'Offline'}):
+                    </span>
+                    <span className="font-normal">
+                      {formatRelativeTime(term.last_synced_at, nowMs)}
+                    </span>
+                    <Badge
+                      variant={term.billing_active ? 'success' : 'destructive'}
+                      className={`ml-1 h-4.5 px-1.5 text-[10px] font-black uppercase ${
+                        term.billing_active
+                          ? 'bg-emerald-600 text-white border-emerald-700 dark:bg-emerald-600 dark:text-white'
+                          : 'bg-rose-700 text-white border-rose-800 dark:bg-rose-700 dark:text-white'
+                      }`}
+                    >
+                      Billing {term.status}
+                    </Badge>
+                  </div>
+                );
+              })
+            )}
 
-          <div className="flex items-center gap-1.5">
-            <label
-              htmlFor="owner-dashboard-business-date"
-              className="text-[11px] font-bold text-muted-foreground"
+            <div className="flex items-center gap-1.5">
+              <label
+                htmlFor="owner-dashboard-business-date"
+                className="text-[11px] font-bold text-muted-foreground whitespace-nowrap"
+              >
+                Business Date (IST):
+              </label>
+              <DatePicker
+                value={selectedBusinessDate}
+                onChange={(next) => {
+                  if (next) setSelectedBusinessDate(next);
+                }}
+                ariaLabel="Open dashboard calendar picker"
+                className="h-8 text-xs"
+              />
+              <input
+                id="owner-dashboard-business-date"
+                type="date"
+                value={selectedBusinessDate}
+                onChange={(e) => {
+                  if (e.target.value) setSelectedBusinessDate(e.target.value);
+                }}
+                className="sr-only"
+              />
+            </div>
+
+            <Button
+              type="button"
+              variant="outline"
+              size="icon"
+              onClick={fetchData}
+              aria-label="Refresh Dashboard"
+              className="size-8 rounded-lg border-border bg-card text-muted-foreground hover:text-foreground hover:bg-elevated cursor-pointer"
             >
-              Business Date (IST):
-            </label>
-            <input
-              id="owner-dashboard-business-date"
-              type="date"
-              value={selectedBusinessDate}
-              onChange={(e) => {
-                if (e.target.value) setSelectedBusinessDate(e.target.value);
-              }}
-              className="h-7 px-2 rounded-lg border border-border bg-elevated text-xs font-bold text-foreground"
-            />
+              <RefreshCw className={`size-3.5 ${loading ? 'animate-spin text-brand' : ''}`} />
+            </Button>
           </div>
-
-          <button
-            type="button"
-            onClick={fetchData}
-            aria-label="Refresh Dashboard"
-            className="w-7 h-7 rounded-lg border border-border bg-card flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-elevated transition-colors"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-brand' : ''}`} />
-          </button>
-        </div>
-      </div>
+        </CardContent>
+      </Card>
 
       {/* Metric Cards Row */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <div className="bg-card p-5 rounded-xl border border-border shadow-xs flex flex-col justify-between">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-muted-foreground">
-              Gross Sales ({isViewingToday ? 'Today' : selectedBusinessDate})
-            </span>
-            <div className="w-8 h-8 rounded-lg bg-elevated flex items-center justify-center text-brand">
-              <TrendingUp className="w-4 h-4" />
-            </div>
-          </div>
-          <div className="mt-4">
-            <div className="text-2xl font-black text-foreground tabular-nums tracking-tight">
-              {formatPaise(grossRevenuePaise)}
-            </div>
-            <div className="text-[11px] text-muted-foreground mt-1">
-              Finalized Orders Only
-              {(finalizedSummary?.pending_offline_review_count ?? 0) > 0 && (
-                <span className="ml-1 text-amber-800 dark:text-amber-300 font-semibold">
-                  ({finalizedSummary?.pending_offline_review_count} pending review excluded)
+      {loading && orders.length === 0 && !monitoring ? (
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4" aria-label="Loading dashboard metrics">
+          {[0, 1, 2, 3].map((idx) => (
+            <Card key={idx} className="rounded-2xl border-border/90 shadow-xs py-0">
+              <CardContent className="p-5 space-y-3">
+                <Skeleton className="h-3.5 w-28" />
+                <Skeleton className="h-7 w-32" />
+                <Skeleton className="h-3 w-24" />
+              </CardContent>
+            </Card>
+          ))}
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+          <SubtleCardEntrance index={0} className="h-full">
+          <Card className="rounded-2xl border-border/90 shadow-xs hover:shadow-sm transition-shadow duration-150 py-0 h-full">
+            <CardContent className="p-5 flex flex-col justify-between h-full">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-muted-foreground">
+                  Gross Sales ({isViewingToday ? 'Today' : selectedBusinessDate})
                 </span>
-              )}
-            </div>
-          </div>
-        </div>
-
-        <div className="bg-card p-5 rounded-xl border border-border shadow-xs flex flex-col justify-between">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-muted-foreground">Completed Orders</span>
-            <div className="w-8 h-8 rounded-lg bg-elevated flex items-center justify-center text-brand">
-              <ShoppingBag className="w-4 h-4" />
-            </div>
-          </div>
-          <div className="mt-4">
-            <div className="text-2xl font-black text-foreground tabular-nums tracking-tight">
-              {completedOrderCount}
-            </div>
-            <div className="text-[11px] text-muted-foreground mt-1">Finalized counter tickets</div>
-          </div>
-        </div>
-
-        <div className="bg-card p-5 rounded-xl border border-border shadow-xs flex flex-col justify-between">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-muted-foreground">Average Ticket Size</span>
-            <div className="w-8 h-8 rounded-lg bg-elevated flex items-center justify-center text-brand">
-              <CreditCard className="w-4 h-4" />
-            </div>
-          </div>
-          <div className="mt-4">
-            <div className="text-2xl font-black text-foreground tabular-nums tracking-tight">
-              {formatPaise(avgTicketPaise)}
-            </div>
-            <div className="text-[11px] text-muted-foreground mt-1">Per transaction</div>
-          </div>
-        </div>
-
-        <div
-          aria-label="Live Terminal Billing and Session Attribution"
-          className="bg-card p-5 rounded-xl border border-border shadow-xs flex flex-col justify-between"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-muted-foreground">
-              Billing & Session Attribution
-            </span>
-            <span
-              className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase border ${
-                activeBillingTerminal
-                  ? 'bg-emerald-600 text-white border-emerald-700'
-                  : 'bg-rose-700 text-white border-rose-800'
-              }`}
-            >
-              {activeBillingTerminal ? 'Billing ON' : 'Billing OFF'}
-            </span>
-          </div>
-          <div className="mt-3 space-y-1">
-            {activeBillingTerminal && activeSession ? (
-              <>
-                <div className="text-sm font-black text-foreground tracking-tight">
-                  Terminal #{activeBillingTerminal.terminal_number}
-                  {activeBillingTerminal.device_name
-                    ? ` · ${activeBillingTerminal.device_name}`
-                    : ''}
-                </div>
-                <div className="text-xs text-foreground">
-                  <span className="font-semibold text-muted-foreground">
-                    Session Starter:
-                  </span>{' '}
-                  <span className="font-bold">{sessionStarterLabel}</span>
-                </div>
-                <div className="text-xs text-foreground">
-                  <span className="font-semibold text-muted-foreground">
-                    Order Cashier:
-                  </span>{' '}
-                  <span className="font-bold">
-                    {latestOrderCashierLabel || 'No orders in session yet'}
-                  </span>
-                </div>
-              </>
-            ) : (
-              <>
-                <div className="text-base font-black text-foreground tracking-tight">
-                  {primaryTerminal
-                    ? `Terminal #${primaryTerminal.terminal_number} (${primaryTerminal.device_name})`
-                    : 'No Terminals Registered'}
-                </div>
-                <div className="text-[11px] text-rose-700 dark:text-rose-400 font-bold">
-                  Billing OFF — Counter checkout disabled
-                </div>
-                {primaryTerminal?.last_session && (
-                  <div className="text-[11px] text-muted-foreground">
-                    Last Session Starter:{' '}
-                    {primaryTerminal.last_session.staff_member_name ||
-                      primaryTerminal.last_session.started_by_name ||
-                      '—'}
-                  </div>
-                )}
-              </>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* Recent Synced Transactions Feed */}
-      <div className="bg-card rounded-xl border border-border p-5 shadow-xs">
-        <h3 className="text-sm font-bold text-foreground mb-3">
-          Live Synced Orders Feed ({isViewingToday ? 'Today' : selectedBusinessDate})
-        </h3>
-        {orders.length === 0 ? (
-          <div className="text-center py-8 text-xs text-muted-foreground">
-            No orders recorded in Supabase {isViewingToday ? 'yet today' : `for ${selectedBusinessDate}`}. Completed orders sync automatically from the counter.
-          </div>
-        ) : (
-          <div className="divide-y divide-border/60">
-            {orders.slice(0, 10).map((order) => (
-              <div key={order.id} className="py-2.5 flex items-center justify-between text-xs">
-                <div className="flex items-center gap-2.5">
-                  <span className="font-bold text-brand bg-elevated px-2 py-0.5 rounded border border-border">
-                    {order.token_terminal ? `${order.token_terminal}-${order.token_seq.toString().padStart(3, '0')}` : `#${order.token_seq}`}
-                  </span>
-                  <span className="text-muted-foreground">
-                    {new Date(order.client_completed_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                  </span>
-                </div>
-                <div className="flex items-center gap-3">
-                  <span className="font-black text-foreground tabular-nums">
-                    {formatPaise(order.total_paise)}
-                  </span>
-                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
-                    order.status === 'COMPLETED'
-                      ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/70'
-                      : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 border-zinc-200 dark:border-zinc-700'
-                  }`}>
-                    {order.status}
-                  </span>
-
-                  <div className="flex items-center gap-1 pl-1 border-l border-border">
-                    <button
-                      type="button"
-                      onClick={() => setEditingOrder(order)}
-                      aria-label="Inspect Order & Correct Tender"
-                      className="p-1 rounded-md border border-border bg-card hover:bg-elevated text-muted-foreground hover:text-brand transition-colors cursor-pointer"
-                      title="Inspect Order & Correct Tender"
-                    >
-                      <Pencil className="w-3 h-3" />
-                    </button>
-                  </div>
+                <div className="size-9 rounded-xl bg-elevated border border-border/70 flex items-center justify-center text-brand shrink-0">
+                  <TrendingUp className="size-4" />
                 </div>
               </div>
-            ))}
+              <div className="mt-4">
+                <div className="text-2xl font-black text-foreground tabular-nums tracking-tight">
+                  {formatPaise(grossRevenuePaise)}
+                </div>
+                <div className="text-[11px] text-muted-foreground mt-1">
+                  Finalized Orders Only
+                  {(finalizedSummary?.pending_offline_review_count ?? 0) > 0 && (
+                    <span className="ml-1 text-amber-800 dark:text-amber-300 font-semibold">
+                      ({finalizedSummary?.pending_offline_review_count} pending review excluded)
+                    </span>
+                  )}
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+          </SubtleCardEntrance>
+
+          <SubtleCardEntrance index={1} className="h-full">
+          <Card className="rounded-2xl border-border/90 shadow-xs hover:shadow-sm transition-shadow duration-150 py-0 h-full">
+            <CardContent className="p-5 flex flex-col justify-between h-full">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-muted-foreground">
+                  Completed Orders
+                </span>
+                <div className="size-9 rounded-xl bg-elevated border border-border/70 flex items-center justify-center text-brand shrink-0">
+                  <ShoppingBag className="size-4" />
+                </div>
+              </div>
+              <div className="mt-4">
+                <div className="text-2xl font-black text-foreground tabular-nums tracking-tight">
+                  {completedOrderCount}
+                </div>
+                <div className="text-[11px] text-muted-foreground mt-1">
+                  Finalized counter tickets
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+          </SubtleCardEntrance>
+
+          <SubtleCardEntrance index={2} className="h-full">
+          <Card className="rounded-2xl border-border/90 shadow-xs hover:shadow-sm transition-shadow duration-150 py-0 h-full">
+            <CardContent className="p-5 flex flex-col justify-between h-full">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-muted-foreground">
+                  Average Ticket Size
+                </span>
+                <div className="size-9 rounded-xl bg-elevated border border-border/70 flex items-center justify-center text-brand shrink-0">
+                  <CreditCard className="size-4" />
+                </div>
+              </div>
+              <div className="mt-4">
+                <div className="text-2xl font-black text-foreground tabular-nums tracking-tight">
+                  {formatPaise(avgTicketPaise)}
+                </div>
+                <div className="text-[11px] text-muted-foreground mt-1">
+                  Per transaction
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+          </SubtleCardEntrance>
+
+          <SubtleCardEntrance index={3} className="h-full">
+          <Card
+            aria-label="Live Terminal Billing and Session Attribution"
+            className="rounded-2xl border-border/90 shadow-xs hover:shadow-sm transition-shadow duration-150 py-0 h-full"
+          >
+            <CardContent className="p-5 flex flex-col justify-between h-full">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-muted-foreground">
+                  Billing & Session Attribution
+                </span>
+                <Badge
+                  variant={activeBillingTerminal ? 'success' : 'destructive'}
+                  className={`h-5 px-2 text-[10px] font-black uppercase ${
+                    activeBillingTerminal
+                      ? 'bg-emerald-600 text-white border-emerald-700 dark:bg-emerald-600 dark:text-white'
+                      : 'bg-rose-700 text-white border-rose-800 dark:bg-rose-700 dark:text-white'
+                  }`}
+                >
+                  {activeBillingTerminal ? 'Billing ON' : 'Billing OFF'}
+                </Badge>
+              </div>
+              <div className="mt-3 space-y-1">
+                {activeBillingTerminal && activeSession ? (
+                  <>
+                    <div className="text-sm font-black text-foreground tracking-tight">
+                      Terminal #{activeBillingTerminal.terminal_number}
+                      {activeBillingTerminal.device_name
+                        ? ` · ${activeBillingTerminal.device_name}`
+                        : ''}
+                    </div>
+                    <div className="text-xs text-foreground">
+                      <span className="font-semibold text-muted-foreground">
+                        Session Starter:
+                      </span>{' '}
+                      <span className="font-bold">{sessionStarterLabel}</span>
+                    </div>
+                    <div className="text-xs text-foreground">
+                      <span className="font-semibold text-muted-foreground">
+                        Order Cashier:
+                      </span>{' '}
+                      <span className="font-bold">
+                        {latestOrderCashierLabel || 'No orders in session yet'}
+                      </span>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="text-base font-black text-foreground tracking-tight">
+                      {primaryTerminal
+                        ? `Terminal #${primaryTerminal.terminal_number} (${primaryTerminal.device_name})`
+                        : 'No Terminals Registered'}
+                    </div>
+                    <div className="text-[11px] text-rose-700 dark:text-rose-400 font-bold">
+                      Billing OFF — Counter checkout disabled
+                    </div>
+                    {primaryTerminal?.last_session && (
+                      <div className="text-[11px] text-muted-foreground">
+                        Last Session Starter:{' '}
+                        {primaryTerminal.last_session.staff_member_name ||
+                          primaryTerminal.last_session.started_by_name ||
+                          '—'}
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            </CardContent>
+          </Card>
+          </SubtleCardEntrance>
+        </div>
+      )}
+
+      {/* Recent Synced Transactions Feed */}
+      <Card className="rounded-2xl border-border/90 shadow-xs py-0">
+        <CardHeader className="px-5 pt-5 pb-3 border-b border-border/70 flex flex-row items-center justify-between gap-2">
+          <div>
+            <CardTitle className="text-sm font-bold text-foreground">
+              Live Synced Orders Feed ({isViewingToday ? 'Today' : selectedBusinessDate})
+            </CardTitle>
+            <CardDescription className="text-xs">
+              Latest finalized transactions synced in real time from the counter.
+            </CardDescription>
           </div>
-        )}
-      </div>
+          {orders.length > 0 && (
+            <Badge variant="subtle" className="tabular-nums">
+              Showing {Math.min(orders.length, 10)} of {orders.length}
+            </Badge>
+          )}
+        </CardHeader>
+        <CardContent className="p-5 pt-3">
+          {orders.length === 0 ? (
+            <Empty className="py-8 border-0">
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <ShoppingBag className="size-5 text-brand" />
+                </EmptyMedia>
+                <EmptyTitle className="text-sm font-bold">No finalized orders yet</EmptyTitle>
+                <EmptyDescription className="text-xs">
+                  No orders recorded in Supabase {isViewingToday ? 'yet today' : `for ${selectedBusinessDate}`}. Completed orders sync automatically from the counter.
+                </EmptyDescription>
+              </EmptyHeader>
+            </Empty>
+          ) : (
+            <div className="divide-y divide-border/60">
+              {orders.slice(0, 10).map((order) => (
+                <div
+                  key={order.id}
+                  className="py-3 flex items-center justify-between gap-3 text-xs hover:bg-elevated/40 -mx-2 px-2 rounded-lg transition-colors"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span className="font-mono font-bold text-brand bg-elevated px-2.5 py-1 rounded-lg border border-border/80 shrink-0">
+                      {order.token_terminal
+                        ? `${order.token_terminal}-${order.token_seq.toString().padStart(3, '0')}`
+                        : `#${order.token_seq}`}
+                    </span>
+                    <span className="text-muted-foreground tabular-nums">
+                      {new Date(order.client_completed_at).toLocaleTimeString([], {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-3 shrink-0">
+                    <span className="font-black text-foreground tabular-nums text-sm">
+                      {formatPaise(order.total_paise)}
+                    </span>
+                    <Badge
+                      variant={order.status === 'COMPLETED' ? 'success' : 'subtle'}
+                      className="text-[10px] font-bold uppercase"
+                    >
+                      {order.status}
+                    </Badge>
+
+                    <div className="flex items-center gap-1 pl-2 border-l border-border">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="icon-xs"
+                        onClick={() => setEditingOrder(order)}
+                        aria-label="Inspect Order & Correct Tender"
+                        className="size-7 rounded-lg border-border bg-card hover:bg-elevated text-muted-foreground hover:text-brand cursor-pointer"
+                        title="Inspect Order & Correct Tender"
+                      >
+                        <Pencil className="size-3.5" />
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </CardContent>
+      </Card>
 
       <OwnerOrderEditModal
         isOpen={Boolean(editingOrder)}
@@ -676,6 +792,8 @@ function applySalesOrderRealtimeEvent(
 function SalesView({ storeId }: { storeId?: string | null }) {
   const supabase = useMemo(() => createClient(), []);
   const [selectedBusinessDate, setSelectedBusinessDate] = useState<string>('');
+  const [searchTerm, setSearchTerm] = useState<string>('');
+  const [page, setPage] = useState<number>(1);
   const [orders, setOrders] = useState<any[]>([]);
   const [payments, setPayments] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -892,150 +1010,300 @@ function SalesView({ storeId }: { storeId?: string | null }) {
   const upiTotal = payments.filter((p) => p.method === 'upi').reduce((sum, p) => sum + p.amount_paise, 0);
   const cardTotal = payments.filter((p) => p.method === 'card').reduce((sum, p) => sum + p.amount_paise, 0);
 
+  const filteredOrders = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    if (!q) return orders;
+    return orders.filter((o) => {
+      const tokenStr = o.token_terminal
+        ? `${o.token_terminal}-${String(o.token_seq).padStart(3, '0')}`
+        : `#${o.token_seq}`;
+      return (
+        tokenStr.toLowerCase().includes(q) ||
+        String(o.id || '').toLowerCase().includes(q) ||
+        String(o.status || '').toLowerCase().includes(q)
+      );
+    });
+  }, [orders, searchTerm]);
+
+  const PAGE_SIZE = 15;
+  const totalPages = Math.max(1, Math.ceil(filteredOrders.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const paginatedOrders = filteredOrders.slice(
+    (safePage - 1) * PAGE_SIZE,
+    safePage * PAGE_SIZE
+  );
+
   return (
     <div className="space-y-6">
       {fetchError && (
-        <div
-          role="alert"
-          className="p-3 rounded-xl bg-red-50 dark:bg-red-950/45 border border-red-200 dark:border-red-800/60 text-red-800 dark:text-red-200 text-xs flex items-center gap-2"
-        >
-          <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
-          <span>Unable to load sales records: {fetchError}</span>
-        </div>
+        <Alert variant="destructive" role="alert" className="rounded-xl">
+          <AlertCircle className="size-4 shrink-0" />
+          <AlertDescription className="text-xs">
+            Unable to load sales records: {fetchError}
+          </AlertDescription>
+        </Alert>
       )}
 
       {/* Payment Tender Split Summary */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div className="bg-card p-4 rounded-xl border border-border flex items-center justify-between">
-          <div>
-            <div className="text-xs font-bold text-muted-foreground">Cash Tendered</div>
-            <div className="text-xl font-black text-foreground tabular-nums mt-1">{formatPaise(cashTotal)}</div>
-          </div>
-          <div className="w-10 h-10 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 flex items-center justify-center">
-            <Banknote className="w-5 h-5" />
-          </div>
-        </div>
+        <Card className="rounded-2xl border-border/90 shadow-xs py-0">
+          <CardContent className="p-5 flex items-center justify-between gap-3">
+            <div>
+              <div className="text-xs font-semibold text-muted-foreground">Cash Tendered</div>
+              <div className="text-2xl font-black text-foreground tabular-nums mt-1.5">
+                {formatPaise(cashTotal)}
+              </div>
+            </div>
+            <div className="size-11 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200/70 dark:border-emerald-800/60 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0">
+              <Banknote className="size-5" />
+            </div>
+          </CardContent>
+        </Card>
 
-        <div className="bg-card p-4 rounded-xl border border-border flex items-center justify-between">
-          <div>
-            <div className="text-xs font-bold text-muted-foreground">UPI / QR Digital</div>
-            <div className="text-xl font-black text-foreground tabular-nums mt-1">{formatPaise(upiTotal)}</div>
-          </div>
-          <div className="w-10 h-10 rounded-xl bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 flex items-center justify-center">
-            <QrCode className="w-5 h-5" />
-          </div>
-        </div>
+        <Card className="rounded-2xl border-border/90 shadow-xs py-0">
+          <CardContent className="p-5 flex items-center justify-between gap-3">
+            <div>
+              <div className="text-xs font-semibold text-muted-foreground">UPI / QR Digital</div>
+              <div className="text-2xl font-black text-foreground tabular-nums mt-1.5">
+                {formatPaise(upiTotal)}
+              </div>
+            </div>
+            <div className="size-11 rounded-xl bg-blue-50 dark:bg-blue-950/50 border border-blue-200/70 dark:border-blue-800/60 text-blue-700 dark:text-blue-300 flex items-center justify-center shrink-0">
+              <QrCode className="size-5" />
+            </div>
+          </CardContent>
+        </Card>
 
-        <div className="bg-card p-4 rounded-xl border border-border flex items-center justify-between">
-          <div>
-            <div className="text-xs font-bold text-muted-foreground">Card / EDC Machine</div>
-            <div className="text-xl font-black text-foreground tabular-nums mt-1">{formatPaise(cardTotal)}</div>
-          </div>
-          <div className="w-10 h-10 rounded-xl bg-purple-50 dark:bg-purple-950/50 text-purple-700 dark:text-purple-300 flex items-center justify-center">
-            <CreditCard className="w-5 h-5" />
-          </div>
-        </div>
+        <Card className="rounded-2xl border-border/90 shadow-xs py-0">
+          <CardContent className="p-5 flex items-center justify-between gap-3">
+            <div>
+              <div className="text-xs font-semibold text-muted-foreground">Card / EDC Machine</div>
+              <div className="text-2xl font-black text-foreground tabular-nums mt-1.5">
+                {formatPaise(cardTotal)}
+              </div>
+            </div>
+            <div className="size-11 rounded-xl bg-purple-50 dark:bg-purple-950/50 border border-purple-200/70 dark:border-purple-800/60 text-purple-700 dark:text-purple-300 flex items-center justify-center shrink-0">
+              <CreditCard className="size-5" />
+            </div>
+          </CardContent>
+        </Card>
       </div>
 
       {/* Orders Table */}
-      <div className="bg-card rounded-xl border border-border p-5 shadow-xs">
-        <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
-          <h3 className="text-sm font-bold text-foreground">
-            All Finalized Orders ({selectedBusinessDate || 'All Business Dates'})
-          </h3>
-          <div className="flex items-center gap-2">
-            <label
-              htmlFor="owner-sales-business-date"
-              className="text-[11px] font-bold text-muted-foreground"
-            >
-              Business Date:
-            </label>
-            <input
-              id="owner-sales-business-date"
-              type="date"
-              value={selectedBusinessDate}
-              onChange={(e) => setSelectedBusinessDate(e.target.value)}
-              className="h-7 px-2 rounded-lg border border-border bg-card text-xs font-semibold text-foreground"
-            />
-            <button
+      <Card className="rounded-2xl border-border/90 shadow-xs py-0">
+        <CardHeader className="px-5 pt-5 pb-4 border-b border-border/70 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <CardTitle className="text-sm font-bold text-foreground">
+              All Finalized Orders ({selectedBusinessDate || 'All Business Dates'})
+            </CardTitle>
+            <CardDescription className="text-xs">
+              Audited sales ledger with tender inspection and payment correction.
+            </CardDescription>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative w-44 sm:w-52">
+              <Search className="size-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Input
+                type="text"
+                value={searchTerm}
+                onChange={(e) => {
+                  setSearchTerm(e.target.value);
+                  setPage(1);
+                }}
+                placeholder="Search token..."
+                aria-label="Search sales orders"
+                className="h-8 pl-8 text-xs bg-card border-border rounded-lg"
+              />
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <label
+                htmlFor="owner-sales-business-date"
+                className="text-[11px] font-bold text-muted-foreground whitespace-nowrap"
+              >
+                Business Date:
+              </label>
+              <DatePicker
+                value={selectedBusinessDate}
+                onChange={(next) => {
+                  setSelectedBusinessDate(next);
+                  setPage(1);
+                }}
+                allowClear
+                placeholder="All dates"
+                ariaLabel="Open sales calendar picker"
+                className="h-8 text-xs"
+              />
+              <input
+                id="owner-sales-business-date"
+                type="date"
+                value={selectedBusinessDate}
+                onChange={(e) => {
+                  setSelectedBusinessDate(e.target.value);
+                  setPage(1);
+                }}
+                className="sr-only"
+              />
+            </div>
+
+            <Button
               type="button"
-              onClick={() => setSelectedBusinessDate(resolveBusinessDate())}
-              className="h-7 px-2.5 rounded-lg border border-border bg-elevated hover:bg-card text-[11px] font-bold text-foreground cursor-pointer transition-colors"
+              variant="outline"
+              size="xs"
+              onClick={() => {
+                setSelectedBusinessDate(resolveBusinessDate());
+                setPage(1);
+              }}
+              className="h-8 px-2.5 rounded-lg bg-elevated hover:bg-card text-[11px] font-bold cursor-pointer"
             >
               Today
-            </button>
+            </Button>
             {selectedBusinessDate && (
-              <button
+              <Button
                 type="button"
-                onClick={() => setSelectedBusinessDate('')}
-                className="h-7 px-2.5 rounded-lg border border-border bg-card hover:bg-elevated text-[11px] font-bold text-muted-foreground cursor-pointer transition-colors"
+                variant="ghost"
+                size="xs"
+                onClick={() => {
+                  setSelectedBusinessDate('');
+                  setPage(1);
+                }}
+                className="h-8 px-2.5 rounded-lg text-[11px] font-bold text-muted-foreground cursor-pointer"
               >
                 All Dates
-              </button>
+              </Button>
             )}
           </div>
-        </div>
-        {loading ? (
-          <div className="text-center py-8 text-xs text-muted-foreground">Loading sales ledger...</div>
-        ) : orders.length === 0 ? (
-          <div className="text-center py-8 text-xs text-muted-foreground">No finalized sales found.</div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-elevated text-muted-foreground font-bold border-b border-border">
-                <tr>
-                  <th className="p-2.5">Token</th>
-                  <th className="p-2.5">Date & Time</th>
-                  <th className="p-2.5">Subtotal</th>
-                  <th className="p-2.5">Discount</th>
-                  <th className="p-2.5">Tax (GST)</th>
-                  <th className="p-2.5">Final Total</th>
-                  <th className="p-2.5">Status</th>
-                  <th className="p-2.5 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border/50">
-                {orders.map((o) => (
-                  <tr key={o.id} className="hover:bg-elevated/50">
-                    <td className="p-2.5 font-bold text-brand">
-                      {o.token_terminal ? `${o.token_terminal}-${o.token_seq.toString().padStart(3, '0')}` : `#${o.token_seq}`}
-                    </td>
-                    <td className="p-2.5 text-muted-foreground">{new Date(o.client_completed_at).toLocaleString('en-IN')}</td>
-                    <td className="p-2.5 tabular-nums text-foreground">{formatPaise(o.subtotal_paise)}</td>
-                    <td className="p-2.5 tabular-nums text-amber-700 dark:text-amber-300">{formatPaise(o.discount_paise)}</td>
-                    <td className="p-2.5 tabular-nums text-foreground">{formatPaise(o.tax_paise)}</td>
-                    <td className="p-2.5 font-black text-foreground tabular-nums">{formatPaise(o.total_paise)}</td>
-                    <td className="p-2.5">
-                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
-                        o.status === 'COMPLETED'
-                          ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/70'
-                          : o.status === 'VOID'
-                          ? 'bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 border-zinc-200 dark:border-zinc-700'
-                          : 'bg-red-50 dark:bg-red-950/50 text-red-700 dark:text-red-300 border-red-200 dark:border-red-800/70'
-                      }`}>
-                        {o.status}
-                      </span>
-                    </td>
-                    <td className="p-2.5 text-right">
-                      <div className="flex items-center justify-end gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => setEditingOrder(o)}
-                          aria-label={`Inspect Order ${o.token_seq}`}
-                          className="p-1.5 rounded-lg border border-border bg-card hover:bg-elevated text-muted-foreground hover:text-brand transition-colors cursor-pointer"
-                          title="Inspect Order & Correct Tender"
-                        >
-                          <Pencil className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
+        </CardHeader>
+
+        <CardContent className="p-0">
+          {loading ? (
+            <div className="p-5 space-y-2.5" aria-label="Loading sales ledger">
+              <Skeleton className="h-8 w-full" />
+              <Skeleton className="h-10 w-full" />
+              <Skeleton className="h-10 w-full" />
+              <Skeleton className="h-10 w-full" />
+            </div>
+          ) : filteredOrders.length === 0 ? (
+            <Empty className="py-10 border-0">
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <ReceiptText className="size-5 text-brand" />
+                </EmptyMedia>
+                <EmptyTitle className="text-sm font-bold">No finalized sales found</EmptyTitle>
+                <EmptyDescription className="text-xs">
+                  {searchTerm
+                    ? `No finalized orders match "${searchTerm}".`
+                    : 'No finalized sales records exist for the selected date filter.'}
+                </EmptyDescription>
+              </EmptyHeader>
+            </Empty>
+          ) : (
+            <>
+              <div className="overflow-x-auto">
+                <Table className="text-xs">
+                  <TableHeader className="bg-elevated/80">
+                    <TableRow className="border-border hover:bg-transparent">
+                      <TableHead className="px-4 py-2.5 font-bold text-muted-foreground">Token</TableHead>
+                      <TableHead className="px-4 py-2.5 font-bold text-muted-foreground">Date & Time</TableHead>
+                      <TableHead className="px-4 py-2.5 font-bold text-muted-foreground">Subtotal</TableHead>
+                      <TableHead className="px-4 py-2.5 font-bold text-muted-foreground">Discount</TableHead>
+                      <TableHead className="px-4 py-2.5 font-bold text-muted-foreground">Tax (GST)</TableHead>
+                      <TableHead className="px-4 py-2.5 font-bold text-muted-foreground">Final Total</TableHead>
+                      <TableHead className="px-4 py-2.5 font-bold text-muted-foreground">Status</TableHead>
+                      <TableHead className="px-4 py-2.5 text-right font-bold text-muted-foreground">Actions</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody className="divide-y divide-border/50">
+                    {paginatedOrders.map((o) => (
+                      <TableRow key={o.id} className="hover:bg-elevated/50 border-border/50">
+                        <TableCell className="px-4 py-2.5 font-mono font-bold text-brand">
+                          {o.token_terminal
+                            ? `${o.token_terminal}-${o.token_seq.toString().padStart(3, '0')}`
+                            : `#${o.token_seq}`}
+                        </TableCell>
+                        <TableCell className="px-4 py-2.5 text-muted-foreground tabular-nums">
+                          {new Date(o.client_completed_at).toLocaleString('en-IN')}
+                        </TableCell>
+                        <TableCell className="px-4 py-2.5 tabular-nums text-foreground">
+                          {formatPaise(o.subtotal_paise)}
+                        </TableCell>
+                        <TableCell className="px-4 py-2.5 tabular-nums text-amber-700 dark:text-amber-300">
+                          {formatPaise(o.discount_paise)}
+                        </TableCell>
+                        <TableCell className="px-4 py-2.5 tabular-nums text-foreground">
+                          {formatPaise(o.tax_paise)}
+                        </TableCell>
+                        <TableCell className="px-4 py-2.5 font-black text-foreground tabular-nums">
+                          {formatPaise(o.total_paise)}
+                        </TableCell>
+                        <TableCell className="px-4 py-2.5">
+                          <Badge
+                            variant={
+                              o.status === 'COMPLETED'
+                                ? 'success'
+                                : o.status === 'VOID'
+                                  ? 'subtle'
+                                  : 'destructive'
+                            }
+                            className="text-[10px] font-bold uppercase"
+                          >
+                            {o.status}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="px-4 py-2.5 text-right">
+                          <div className="flex items-center justify-end gap-1.5">
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="icon-xs"
+                              onClick={() => setEditingOrder(o)}
+                              aria-label={`Inspect Order ${o.token_seq}`}
+                              className="size-7 rounded-lg border-border bg-card hover:bg-elevated text-muted-foreground hover:text-brand cursor-pointer"
+                              title="Inspect Order & Correct Tender"
+                            >
+                              <Pencil className="size-3.5" />
+                            </Button>
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+
+              {totalPages > 1 && (
+                <div className="px-5 py-3 border-t border-border/70 bg-elevated/40 flex items-center justify-between text-xs">
+                  <span className="text-muted-foreground tabular-nums">
+                    Page {safePage} of {totalPages} ({filteredOrders.length} orders)
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      disabled={safePage <= 1}
+                      onClick={() => setPage((p) => Math.max(1, p - 1))}
+                      className="cursor-pointer"
+                    >
+                      Previous
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      disabled={safePage >= totalPages}
+                      onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                      className="cursor-pointer"
+                    >
+                      Next
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </CardContent>
+      </Card>
 
       <OwnerOrderEditModal
         isOpen={Boolean(editingOrder)}
@@ -1052,26 +1320,89 @@ function SalesView({ storeId }: { storeId?: string | null }) {
 // -----------------------------------------------------------------------------
 function SettingsView() {
   return (
-    <div className="bg-card rounded-xl border border-border p-6 shadow-xs max-w-2xl space-y-4">
-      <h3 className="text-sm font-bold text-foreground">Store Settings & Hardware Parameters</h3>
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-        <div className="p-3 bg-elevated rounded-xl border border-border">
-          <span className="text-muted-foreground block text-[10px] font-bold uppercase">Store Name</span>
-          <span className="font-bold text-foreground text-sm">Everytime Creamery</span>
-        </div>
-        <div className="p-3 bg-elevated rounded-xl border border-border">
-          <span className="text-muted-foreground block text-[10px] font-bold uppercase">Tax Configuration</span>
-          <span className="font-bold text-foreground text-sm">5% GST (2.5% CGST + 2.5% SGST)</span>
-        </div>
-        <div className="p-3 bg-elevated rounded-xl border border-border">
-          <span className="text-muted-foreground block text-[10px] font-bold uppercase">Business Day Rollover</span>
-          <span className="font-bold text-foreground text-sm">12:00 AM IST (Midnight Daily)</span>
-        </div>
-        <div className="p-3 bg-elevated rounded-xl border border-border">
-          <span className="text-muted-foreground block text-[10px] font-bold uppercase">Thermal Printer Width</span>
-          <span className="font-bold text-foreground text-sm">80mm ESC/POS Roll</span>
-        </div>
-      </div>
+    <div className="max-w-3xl space-y-5">
+      <Card className="rounded-2xl border-border/90 shadow-xs py-0">
+        <CardHeader className="px-6 pt-5 pb-4 border-b border-border/70 flex flex-row items-center justify-between gap-2">
+          <div>
+            <CardTitle className="text-base font-bold text-foreground">
+              Store Settings & Hardware Parameters
+            </CardTitle>
+            <CardDescription className="text-xs">
+              Authoritative tax, business-day rollover, and thermal receipt configuration.
+            </CardDescription>
+          </div>
+          <Badge variant="brand">Active Policy</Badge>
+        </CardHeader>
+
+        <CardContent className="p-6 space-y-5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+            <div className="p-4 bg-elevated/80 rounded-xl border border-border/80 flex items-start gap-3">
+              <div className="size-8 rounded-lg bg-card border border-border flex items-center justify-center text-brand shrink-0">
+                <Store className="size-4" />
+              </div>
+              <div>
+                <span className="text-muted-foreground block text-[10px] font-bold uppercase tracking-wider">
+                  Store Name
+                </span>
+                <span className="font-bold text-foreground text-sm mt-0.5 block">
+                  Everytime Creamery
+                </span>
+              </div>
+            </div>
+
+            <div className="p-4 bg-elevated/80 rounded-xl border border-border/80 flex items-start gap-3">
+              <div className="size-8 rounded-lg bg-card border border-border flex items-center justify-center text-brand shrink-0">
+                <ReceiptText className="size-4" />
+              </div>
+              <div>
+                <span className="text-muted-foreground block text-[10px] font-bold uppercase tracking-wider">
+                  Tax Configuration
+                </span>
+                <span className="font-bold text-foreground text-sm mt-0.5 block">
+                  5% GST (2.5% CGST + 2.5% SGST)
+                </span>
+              </div>
+            </div>
+
+            <div className="p-4 bg-elevated/80 rounded-xl border border-border/80 flex items-start gap-3">
+              <div className="size-8 rounded-lg bg-card border border-border flex items-center justify-center text-brand shrink-0">
+                <CalendarClock className="size-4" />
+              </div>
+              <div>
+                <span className="text-muted-foreground block text-[10px] font-bold uppercase tracking-wider">
+                  Business Day Rollover
+                </span>
+                <span className="font-bold text-foreground text-sm mt-0.5 block">
+                  12:00 AM IST (Midnight Daily)
+                </span>
+              </div>
+            </div>
+
+            <div className="p-4 bg-elevated/80 rounded-xl border border-border/80 flex items-start gap-3">
+              <div className="size-8 rounded-lg bg-card border border-border flex items-center justify-center text-brand shrink-0">
+                <Printer className="size-4" />
+              </div>
+              <div>
+                <span className="text-muted-foreground block text-[10px] font-bold uppercase tracking-wider">
+                  Thermal Printer Width
+                </span>
+                <span className="font-bold text-foreground text-sm mt-0.5 block">
+                  80mm ESC/POS Roll
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <Separator />
+
+          <Alert className="rounded-xl bg-elevated/60 border-border">
+            <Info className="size-4 text-brand shrink-0" />
+            <AlertDescription className="text-xs text-muted-foreground">
+              Financial tax rates, midnight IST business-date rollover, and no-refund accounting rules are enforced server-side in PostgreSQL to preserve audit integrity.
+            </AlertDescription>
+          </Alert>
+        </CardContent>
+      </Card>
     </div>
   );
 }

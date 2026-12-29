@@ -573,4 +573,41 @@ import { clearOrderHistory } from '@/lib/pos/orderHistory';
           expect(container.innerHTML).not.toContain('#222222');
           expect(container.innerHTML).not.toContain('#777777');
         });
+
+        it('18. PosHeader avoids duplicate plus sign and OrderManagementBar displays active orders cleanly', () => {
+          render(<StaffPOS />);
+
+          // Single primary New Order button with one Plus icon and clean "New Order" text (no "+ New Order" duplicate)
+          const header = screen.getByRole('banner');
+          const newOrderBtn = within(header).getByRole('button', { name: /\+ New Order/i });
+          expect(newOrderBtn.textContent?.trim()).toBe('New Order');
+          expect(newOrderBtn.querySelectorAll('svg')).toHaveLength(1);
+
+          // OrderManagementBar renders ACTIVE ORDERS header, synchronized count, and single real order card
+          const queue = screen.getByRole('region', { name: 'Active Customer Orders Queue' });
+          expect(within(queue).getByText('ACTIVE ORDERS')).toBeInTheDocument();
+          expect(within(queue).getByText('Processing')).toBeInTheDocument();
+          expect(within(queue).getByLabelText('1 active order')).toHaveTextContent('1');
+          expect(within(queue).getAllByRole('button')).toHaveLength(1);
+          expect(within(queue).getByRole('button', { name: /Order #001/i })).toHaveAttribute(
+            'aria-pressed',
+            'true'
+          );
+
+          // Add an item and create a second order -> count updates to 2 and switching updates aria-pressed
+          fireEvent.click(screen.getByRole('button', { name: /Gelato/i }));
+          fireEvent.click(screen.getByRole('article', { name: /Classic Vanilla/i }));
+          fireEvent.click(newOrderBtn);
+
+          expect(within(queue).getByLabelText('2 active orders')).toHaveTextContent('2');
+          expect(within(queue).getAllByRole('button')).toHaveLength(2);
+          const order1Btn = within(queue).getByRole('button', { name: /Order #001/i });
+          const order2Btn = within(queue).getByRole('button', { name: /Order #002/i });
+          expect(order1Btn).toHaveAttribute('aria-pressed', 'false');
+          expect(order2Btn).toHaveAttribute('aria-pressed', 'true');
+
+          fireEvent.click(order1Btn);
+          expect(order1Btn).toHaveAttribute('aria-pressed', 'true');
+          expect(order2Btn).toHaveAttribute('aria-pressed', 'false');
+        });
       });

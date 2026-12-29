@@ -36,7 +36,7 @@ export function BrandLogo({
     <div className={`flex items-center gap-3 ${className}`}>
       {/* Gelato Scoop Stylized Mark */}
       <div
-        className={`${sizeClasses.mark} rounded-full bg-primary text-primary-foreground flex items-center justify-center font-black shadow-sm shrink-0 border-2 border-card`}
+        className={`${sizeClasses.mark} rounded-full bg-primary text-primary-foreground flex items-center justify-center font-black shadow-xs shrink-0 border-2 border-card ring-1 ring-primary/20`}
         aria-hidden="true"
       >
         <span>EC</span>

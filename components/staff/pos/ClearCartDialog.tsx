@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect } from 'react';
+import { Button } from '@/components/ui/button';
 import { Trash2, AlertTriangle } from 'lucide-react';
 
 interface ClearCartDialogProps {
@@ -46,24 +47,27 @@ export function ClearCartDialog({
         </p>
 
         <div className="mt-6 flex items-center gap-3">
-          <button
+          <Button
             type="button"
+            variant="outline"
+            size="touch"
             onClick={onClose}
-            className="flex-1 h-11 rounded-xl border border-border bg-card hover:bg-elevated text-xs font-bold text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+            className="flex-1 rounded-xl border-border bg-card hover:bg-elevated text-xs font-bold text-muted-foreground hover:text-foreground cursor-pointer"
           >
             Cancel
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
+            size="touch"
             onClick={() => {
               onConfirm();
               onClose();
             }}
-            className="flex-1 h-11 rounded-xl bg-primary hover:bg-primary-hover text-white text-xs font-bold transition-colors shadow-xs flex items-center justify-center gap-1.5 cursor-pointer"
+            className="flex-1 rounded-xl bg-primary hover:bg-primary-hover text-primary-foreground text-xs font-bold shadow-xs flex items-center justify-center gap-1.5 cursor-pointer"
           >
-            <Trash2 className="w-3.5 h-3.5" />
+            <Trash2 className="size-3.5" />
             <span>Clear Cart</span>
-          </button>
+          </Button>
         </div>
       </div>
     </div>

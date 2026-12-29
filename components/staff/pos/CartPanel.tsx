@@ -10,6 +10,9 @@ import {
 } from '@/lib/pos/calculations';
 import { getOrderPaymentSummary } from '@/lib/pos/payments';
 import { CartItem } from './CartItem';
+import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
+import { Separator } from '@/components/ui/separator';
 import {
   ShoppingBag,
   Trash2,
@@ -100,9 +103,9 @@ export function CartPanel({
                   Order {order.token}
                 </h3>
                 {!isCartEmpty && (
-                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-primary text-white">
+                  <Badge className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-primary text-primary-foreground">
                     {order.totalQuantity} {order.totalQuantity === 1 ? 'item' : 'items'}
-                  </span>
+                  </Badge>
                 )}
               </div>
               <div className="flex items-center gap-1.5 mt-0.5">
@@ -122,16 +125,18 @@ export function CartPanel({
 
           {/* Clear Cart Button (Disabled if empty or completed) */}
           {!isCompleted && (
-            <button
+            <Button
               type="button"
+              variant="outline"
+              size="icon"
               disabled={isCartEmpty}
               onClick={onRequestClearCart}
-              className="p-2 rounded-lg text-brand bg-card border border-border hover:bg-primary/10 dark:hover:bg-primary/20 transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+              className="size-9 rounded-xl text-brand bg-card border-border hover:bg-primary/10 dark:hover:bg-primary/20 cursor-pointer"
               title="Clear Cart"
               aria-label="Clear Cart"
             >
-              <Trash2 className="w-4 h-4" />
-            </button>
+              <Trash2 className="size-4" />
+            </Button>
           )}
         </div>
 
@@ -245,8 +250,10 @@ export function CartPanel({
                         </span>
                       </div>
 
+                      <Separator className="my-1" />
+
                       {/* Total Payable */}
-                      <div className="pt-2 border-t border-border flex justify-between items-baseline">
+                      <div className="pt-1 flex justify-between items-baseline">
                         <div>
                           <span className="text-sm font-bold text-foreground">
                             {isCompleted ? 'Total Paid' : 'Total'}
@@ -262,15 +269,16 @@ export function CartPanel({
 
                         {/* Action Buttons: State-dependent */}
                         {isCompleted ? (
-                          <button
+                          <Button
                             type="button"
+                            size="touch-lg"
                             onClick={onStartNextOrder}
                             aria-label="START NEW ORDER"
-                            className="w-full h-11 rounded-xl bg-primary hover:bg-primary-hover text-white text-xs font-bold transition-all shadow-xs flex items-center justify-center gap-2 cursor-pointer active:scale-98"
+                            className="w-full rounded-xl bg-primary hover:bg-primary-hover text-primary-foreground text-xs font-bold shadow-xs flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98]"
                           >
-                            <PlusCircle className="w-4 h-4" />
+                            <PlusCircle className="size-4" />
                             <span>START NEW ORDER</span>
-                          </button>
+                          </Button>
                         ) : (
                           <div className="space-y-1.5 pt-1">
                             {isCheckoutBlockedByBilling && (
@@ -281,41 +289,42 @@ export function CartPanel({
                               >
                                 {isBillingLoading ? (
                                   <>
-                                    <Loader2 className="w-3.5 h-3.5 text-amber-800 dark:text-amber-300 animate-spin shrink-0" />
+                                    <Loader2 className="size-3.5 text-amber-800 dark:text-amber-300 animate-spin shrink-0" />
                                     <span>VERIFYING BILLING STATUS...</span>
                                   </>
                                 ) : !billingStatusLoaded && billingStatusError ? (
                                   <>
-                                    <AlertCircle className="w-3.5 h-3.5 text-rose-700 dark:text-rose-300 shrink-0" />
+                                    <AlertCircle className="size-3.5 text-rose-700 dark:text-rose-300 shrink-0" />
                                     <span>BILLING STATUS UNAVAILABLE — CHECKOUT BLOCKED</span>
                                   </>
                                 ) : (
                                   <>
-                                    <AlertCircle className="w-3.5 h-3.5 text-amber-800 dark:text-amber-300 shrink-0" />
+                                    <AlertCircle className="size-3.5 text-amber-800 dark:text-amber-300 shrink-0" />
                                     <span>BILLING CLOSED — CHECKOUT BLOCKED</span>
                                   </>
                                 )}
                               </div>
                             )}
                             <div className="flex items-center gap-2">
-                              <button
+                              <Button
                                 type="button"
+                                variant="outline"
                                 disabled={isCartEmpty}
                                 onClick={onRequestClearCart}
-                                className="h-11 px-3 rounded-xl border border-border bg-card hover:bg-elevated text-brand text-xs font-bold transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                                className="h-11 px-2.5 rounded-xl border-border bg-card hover:bg-elevated text-brand text-[11px] font-bold shrink-0 cursor-pointer"
                               >
                                 CLEAR CART
-                              </button>
-                              <button
+                              </Button>
+                              <Button
                                 type="button"
                                 disabled={isCartEmpty || isCheckoutBlockedByBilling}
                                 onClick={onOpenPaymentPreview}
                                 aria-label="PROCEED TO PAYMENT / CONTINUE"
-                                className="flex-1 h-11 rounded-xl bg-primary hover:bg-primary-hover text-white text-xs font-bold transition-all shadow-xs disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2 cursor-pointer active:scale-98"
+                                className="flex-1 min-w-0 h-11 px-3 rounded-xl bg-primary hover:bg-primary-hover text-primary-foreground text-[11px] font-bold shadow-xs flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98]"
                               >
-                                <CreditCard className="w-4 h-4" />
-                                <span>PROCEED TO PAYMENT</span>
-                              </button>
+                                <CreditCard className="size-3.5 shrink-0" />
+                                <span className="truncate">PROCEED TO PAYMENT</span>
+                              </Button>
                             </div>
                           </div>
                         )}

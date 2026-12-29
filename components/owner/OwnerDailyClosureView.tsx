@@ -28,6 +28,11 @@ import {
   Loader2,
   AlertTriangle,
 } from 'lucide-react';
+import { Card, CardContent } from '@/components/ui/card';
+import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
+import { DatePicker } from '@/components/ui/date-picker';
+import { Alert, AlertDescription } from '@/components/ui/alert';
 
 interface OwnerDailyClosureViewProps {
   storeId?: string | null;
@@ -294,61 +299,70 @@ export function OwnerDailyClosureView({ storeId }: OwnerDailyClosureViewProps) {
   return (
     <div className="space-y-6" aria-label="Owner Daily Closure and Z-Report">
       {/* Header Controls */}
-      <div className="bg-card rounded-xl border border-border p-5 shadow-xs flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div className="w-11 h-11 rounded-xl bg-elevated border border-border flex items-center justify-center text-brand">
-            <FileSpreadsheet className="w-5 h-5" />
+      <Card className="rounded-2xl border-border/90 shadow-xs py-0">
+        <CardContent className="p-5 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="size-11 rounded-xl bg-elevated border border-border flex items-center justify-center text-brand shrink-0">
+              <FileSpreadsheet className="size-5" />
+            </div>
+            <div>
+              <h3 className="text-base font-black text-foreground">
+                Reports, Z-Report &amp; Authorized Daily Closure
+              </h3>
+              <p className="text-xs text-muted-foreground">
+                Business dates roll over at 12:00 AM IST. Billing remains active
+                until authorized Owner Daily Closure stops active sessions.
+              </p>
+            </div>
           </div>
-          <div>
-            <h3 className="text-base font-black text-foreground">
-              Reports, Z-Report &amp; Authorized Daily Closure
-            </h3>
-            <p className="text-xs text-muted-foreground">
-              Business dates roll over at 12:00 AM IST. Billing remains active
-              until authorized Owner Daily Closure stops active sessions.
-            </p>
-          </div>
-        </div>
 
-        <div className="flex items-center gap-2">
-          <label
-            htmlFor="closure-business-date"
-            className="text-xs font-bold text-muted-foreground"
-          >
-            Business Date (IST):
-          </label>
-          <input
-            id="closure-business-date"
-            type="date"
-            value={selectedDate}
-            onChange={(e) => {
-              if (e.target.value) setSelectedDate(e.target.value);
-            }}
-            className="h-9 px-2.5 rounded-lg border border-border bg-elevated text-xs font-bold text-foreground"
-          />
-          <button
-            type="button"
-            onClick={() => void loadClosureData(selectedDate)}
-            disabled={loading}
-            aria-label="Refresh Daily Closure Overview"
-            className="h-9 px-3 rounded-lg border border-border bg-card hover:bg-elevated text-xs font-bold text-foreground inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-          >
-            <RefreshCw
-              className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-brand' : ''}`}
+          <div className="flex flex-wrap items-center gap-2">
+            <label
+              htmlFor="closure-business-date"
+              className="text-xs font-bold text-muted-foreground"
+            >
+              Business Date (IST):
+            </label>
+            <input
+              id="closure-business-date"
+              type="date"
+              value={selectedDate}
+              onChange={(e) => {
+                if (e.target.value) setSelectedDate(e.target.value);
+              }}
+              className="h-9 px-2.5 rounded-lg border border-border bg-elevated text-xs font-bold text-foreground tabular-nums"
             />
-            <span>Refresh</span>
-          </button>
-        </div>
-      </div>
+            <DatePicker
+              value={selectedDate}
+              onChange={(next) => {
+                if (next) setSelectedDate(next);
+              }}
+              ariaLabel="Open closure calendar picker"
+              className="h-9 text-xs"
+            />
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void loadClosureData(selectedDate)}
+              disabled={loading}
+              aria-label="Refresh Daily Closure Overview"
+              className="h-9 px-3 rounded-lg bg-card hover:bg-elevated text-xs font-bold cursor-pointer"
+            >
+              <RefreshCw
+                className={`size-3.5 ${loading ? 'animate-spin text-brand' : ''}`}
+              />
+              <span>Refresh</span>
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
 
       {error && (
-        <div
-          role="alert"
-          className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/45 border border-red-200 dark:border-red-800/60 text-red-800 dark:text-red-200 text-xs font-semibold flex items-center gap-2"
-        >
-          <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
-          <span>{error}</span>
-        </div>
+        <Alert variant="destructive" role="alert" className="rounded-xl">
+          <AlertCircle className="size-4 shrink-0" />
+          <AlertDescription className="text-xs font-semibold">{error}</AlertDescription>
+        </Alert>
       )}
 
       {feedback && (
@@ -362,58 +376,71 @@ export function OwnerDailyClosureView({ storeId }: OwnerDailyClosureViewProps) {
         >
           <div className="flex items-center gap-2">
             {feedback.type === 'error' ? (
-              <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
+              <AlertCircle className="size-4 text-red-600 dark:text-red-400 shrink-0" />
             ) : (
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <CheckCircle2 className="size-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
             )}
             <span>{feedback.message}</span>
           </div>
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="xs"
             onClick={() => setFeedback(null)}
             className="underline text-[11px] font-bold cursor-pointer"
           >
             Dismiss
-          </button>
+          </Button>
         </div>
       )}
 
       {loading && !overview ? (
-        <div className="bg-card rounded-xl border border-border p-8 text-center text-xs text-muted-foreground flex items-center justify-center gap-2">
-          <Loader2 className="w-4 h-4 animate-spin text-brand" />
-          <span>Loading authoritative business day snapshot...</span>
-        </div>
+        <Card className="rounded-2xl border-border/90 py-0">
+          <CardContent className="p-8 text-center text-xs text-muted-foreground flex items-center justify-center gap-2">
+            <Loader2 className="size-4 animate-spin text-brand" />
+            <span>Loading authoritative business day snapshot...</span>
+          </CardContent>
+        </Card>
       ) : overview ? (
         <>
           {/* Summary KPI Row */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="bg-card p-4 rounded-xl border border-border">
-              <div className="text-[11px] font-bold text-muted-foreground uppercase">
-                Business Day Status
-              </div>
-              <div className="mt-2 flex items-center justify-between gap-2">
-                <span className="text-sm font-black text-foreground">
-                  {formatBusinessDateLabel(overview.business_date)}
-                </span>
-                <span
-                  className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase border ${
-                    businessDay?.status === 'CLOSED'
-                      ? 'bg-zinc-900 dark:bg-zinc-700 text-white border-zinc-900 dark:border-zinc-600'
-                      : businessDay?.status === 'OPEN'
-                        ? 'bg-emerald-600 text-white border-emerald-700'
-                        : 'bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200 border-amber-300 dark:border-amber-700/70'
-                  }`}
-                >
-                  {businessDay?.status || 'NOT OPENED'}
-                </span>
-              </div>
-              <div className="mt-1.5 text-[11px] text-muted-foreground">
-                Active Terminal Sessions:{' '}
-                <strong className="text-foreground">
-                  {overview.financials.active_billing_sessions}
-                </strong>
-              </div>
-            </div>
+            <Card className="rounded-2xl border-border/90 shadow-xs py-0">
+              <CardContent className="p-4">
+                <div className="text-[11px] font-bold text-muted-foreground uppercase tracking-wide">
+                  Business Day Status
+                </div>
+                <div className="mt-2 flex items-center justify-between gap-2">
+                  <span className="text-sm font-black text-foreground">
+                    {formatBusinessDateLabel(overview.business_date)}
+                  </span>
+                  <Badge
+                    variant={
+                      businessDay?.status === 'OPEN'
+                        ? 'success'
+                        : businessDay?.status === 'CLOSED'
+                          ? 'subtle'
+                          : 'warning'
+                    }
+                    className={`text-[10px] font-black uppercase ${
+                      businessDay?.status === 'CLOSED'
+                        ? 'bg-zinc-900 dark:bg-zinc-700 text-white border-zinc-900 dark:border-zinc-600'
+                        : businessDay?.status === 'OPEN'
+                          ? 'bg-emerald-600 text-white border-emerald-700 dark:bg-emerald-600 dark:text-white'
+                          : ''
+                    }`}
+                  >
+                    {businessDay?.status || 'NOT OPENED'}
+                  </Badge>
+                </div>
+                <div className="mt-1.5 text-[11px] text-muted-foreground">
+                  Active Terminal Sessions:{' '}
+                  <strong className="text-foreground">
+                    {overview.financials.active_billing_sessions}
+                  </strong>
+                </div>
+              </CardContent>
+            </Card>
 
             <div className="bg-card p-4 rounded-xl border border-border">
               <div className="text-[11px] font-bold text-muted-foreground uppercase">

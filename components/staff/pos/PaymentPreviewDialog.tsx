@@ -33,6 +33,7 @@ import {
   Split,
   X,
 } from 'lucide-react';
+import { Button } from '@/components/ui/button';
 
 export interface PaymentConfirmationDetails {
   payments?: SplitPaymentTenderInput[];
@@ -890,49 +891,53 @@ function PaymentPreviewModal({
 
         {/* Action Buttons: Cancel or Explicit Payment Confirmation */}
         <div className="flex items-center gap-2.5">
-          <button
+          <Button
             type="button"
+            variant="outline"
+            size="touch"
             disabled={isSubmitting}
             onClick={onClose}
-            className="flex-1 h-11 rounded-xl border border-border bg-card hover:bg-elevated text-xs font-bold text-muted-foreground hover:text-foreground transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+            className="flex-1 rounded-xl border-border bg-card hover:bg-elevated text-xs font-bold text-muted-foreground hover:text-foreground cursor-pointer"
           >
             Cancel
-          </button>
+          </Button>
           {isProactiveOffline && onQueueOffline && !isNetworkRetryable ? (
-            <button
+            <Button
               type="button"
+              size="touch-lg"
               disabled={isQueueOfflineDisabled || isBlockedByStoppedBilling || hasBlockingCatalogDiff}
               onClick={handleQueueOfflineClick}
-              className="flex-2 h-11 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold transition-colors shadow-xs flex items-center justify-center gap-2 cursor-pointer active:scale-98 disabled:opacity-50 disabled:cursor-not-allowed"
+              className="flex-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shadow-xs flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98]"
             >
-              <WifiOff className="w-4 h-4" />
+              <WifiOff className="size-4" />
               <span>Save Offline Order &amp; Continue</span>
-            </button>
+            </Button>
           ) : (
-            <button
+            <Button
               type="button"
+              size="touch-lg"
               disabled={isConfirmDisabled}
               aria-busy={isSubmitting}
               onClick={handleConfirm}
-              className="flex-2 h-11 rounded-xl bg-primary hover:bg-primary-hover text-white text-xs font-bold transition-colors shadow-xs flex items-center justify-center gap-2 cursor-pointer active:scale-98 disabled:opacity-50 disabled:cursor-not-allowed"
+              className="flex-2 rounded-xl bg-primary hover:bg-primary-hover text-primary-foreground text-xs font-bold shadow-xs flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98]"
             >
               {isSubmitting ? (
                 <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <Loader2 className="size-4 animate-spin" />
                   <span>Confirming Payment...</span>
                 </>
               ) : isNetworkRetryable ? (
                 <>
-                  <RefreshCw className="w-4 h-4" />
+                  <RefreshCw className="size-4" />
                   <span>Retry Confirmation</span>
                 </>
               ) : (
                 <>
-                  <CheckCircle2 className="w-4 h-4" />
+                  <CheckCircle2 className="size-4" />
                   <span>Confirm Payment Received</span>
                 </>
               )}
-            </button>
+            </Button>
           )}
         </div>
       </div>

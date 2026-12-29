@@ -44,6 +44,7 @@ import {
   AlertCircle,
   RefreshCw,
 } from 'lucide-react';
+import { Input } from '@/components/ui/input';
 
 interface OrderHistoryModalProps {
   isOpen: boolean;
@@ -552,22 +553,23 @@ export function OrderHistoryModal({
             <div className="p-3 sm:p-4 border-b border-border bg-card flex flex-col gap-2.5 shrink-0">
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
                 <div className="relative flex-1">
-                  <Search className="w-4 h-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
+                  <Search className="size-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <Input
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     placeholder="Search by order number, transaction ID, item, or date..."
                     aria-label="Search orders"
-                    className="w-full pl-9 pr-8 py-2 rounded-xl border border-border bg-elevated focus:bg-card text-xs font-medium text-foreground focus:outline-none focus:ring-2 focus:ring-ring/30 transition-all placeholder:text-muted-foreground/70"
+                    className="w-full h-9 pl-9 pr-8 rounded-xl border-border bg-elevated focus:bg-card text-xs font-medium text-foreground"
                   />
                   {searchQuery && (
                     <button
                       type="button"
                       onClick={() => setSearchQuery('')}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                      aria-label="Clear order search"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground cursor-pointer"
                     >
-                      <X className="w-3.5 h-3.5" />
+                      <X className="size-3.5" />
                     </button>
                   )}
                 </div>
@@ -575,7 +577,7 @@ export function OrderHistoryModal({
                 <select
                   value={sortOption}
                   onChange={(e) => setSortOption(e.target.value as HistorySortOption)}
-                  className="px-3 py-2 rounded-xl border border-border bg-card text-xs font-bold text-foreground focus:outline-none focus:ring-2 focus:ring-ring/30 cursor-pointer"
+                  className="h-9 px-3 rounded-xl border border-border bg-card text-xs font-bold text-foreground focus:outline-none focus:ring-2 focus:ring-ring/30 cursor-pointer"
                 >
                   <option value="newest">Newest First</option>
                   <option value="oldest">Oldest First</option>

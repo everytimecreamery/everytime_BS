@@ -18,6 +18,10 @@ import {
   ShieldCheck,
   History,
 } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
+import { Input } from '@/components/ui/input';
+import { Alert, AlertDescription } from '@/components/ui/alert';
 
 interface OwnerOrderEditModalProps {
   isOpen: boolean;
@@ -177,22 +181,24 @@ export function OwnerOrderEditModal({
             </div>
           </div>
 
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="icon"
             onClick={onClose}
             aria-label="Close"
-            className="w-8 h-8 rounded-lg flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted transition-colors cursor-pointer"
+            className="size-8 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted cursor-pointer"
           >
-            <X className="w-5 h-5" />
-          </button>
+            <X className="size-4" />
+          </Button>
         </div>
 
         <div className="p-5 space-y-4 overflow-y-auto max-h-[75vh]">
           {errorMessage && (
-            <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/45 border border-red-200 dark:border-red-800/60 text-red-700 dark:text-red-200 text-xs flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 shrink-0 text-red-600 dark:text-red-400" />
-              <span>{errorMessage}</span>
-            </div>
+            <Alert variant="destructive" className="rounded-xl">
+              <AlertTriangle className="size-4 shrink-0" />
+              <AlertDescription className="text-xs">{errorMessage}</AlertDescription>
+            </Alert>
           )}
 
           {/* Items Preview */}
@@ -216,14 +222,14 @@ export function OwnerOrderEditModal({
 
           {/* Immutable Financial Breakdown */}
           <div className="p-3 rounded-xl bg-subtle border border-border space-y-1.5 text-xs">
-            <div className="flex items-center justify-between text-[11px] font-bold text-emerald-800 dark:text-emerald-300 pb-1 border-b border-border">
-              <span className="flex items-center gap-1">
-                <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+            <div className="flex items-center justify-between text-[11px] font-bold text-emerald-800 dark:text-emerald-300 pb-1.5 border-b border-border">
+              <span className="flex items-center gap-1.5">
+                <ShieldCheck className="size-3.5 text-emerald-600 dark:text-emerald-400" />
                 <span>Status: {order.status}</span>
               </span>
-              <span className="text-[10px] uppercase tracking-wider text-muted-foreground">
+              <Badge variant="subtle" className="text-[10px] uppercase tracking-wider">
                 {isCompleted ? 'Totals Locked' : isClosed ? 'Closed' : 'Unpaid Draft'}
-              </span>
+              </Badge>
             </div>
             <div className="flex justify-between text-muted-foreground">
               <span>Subtotal:</span>
@@ -305,35 +311,36 @@ export function OwnerOrderEditModal({
 
               <div>
                 <label htmlFor="payment-correction-reason" className="block text-xs font-bold text-foreground mb-1">
-                  Mandatory Correction Reason <span className="text-red-600 dark:text-red-400">*</span>
+                  Mandatory Correction Reason <span className="text-destructive">*</span>
                 </label>
-                <input
+                <Input
                   id="payment-correction-reason"
                   type="text"
                   required
                   placeholder="e.g. Customer paid via UPI QR; cashier tapped Cash"
                   value={correctionReason}
                   onChange={(e) => setCorrectionReason(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-border bg-elevated text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/30"
+                  className="h-9 rounded-xl bg-elevated border-border text-xs"
                 />
               </div>
 
               <div className="pt-1 flex items-center justify-end gap-2.5">
-                <button
+                <Button
                   type="button"
+                  variant="outline"
                   onClick={onClose}
                   disabled={isSubmitting}
-                  className="px-4 py-2 rounded-xl border border-border bg-card hover:bg-elevated text-xs font-bold text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                  className="h-9 px-4 rounded-xl text-xs font-bold cursor-pointer"
                 >
                   Close
-                </button>
-                <button
+                </Button>
+                <Button
                   type="submit"
                   disabled={isSubmitting || !methodChanged || !correctionReason.trim()}
-                  className="px-5 py-2 rounded-xl bg-primary hover:bg-primary-hover text-primary-foreground text-xs font-bold transition-all shadow-xs disabled:opacity-50 cursor-pointer"
+                  className="h-9 px-5 rounded-xl bg-primary hover:bg-primary-hover text-primary-foreground text-xs font-bold cursor-pointer"
                 >
                   {isSubmitting ? 'Recording Correction...' : 'Record Payment Correction'}
-                </button>
+                </Button>
               </div>
             </form>
           )}

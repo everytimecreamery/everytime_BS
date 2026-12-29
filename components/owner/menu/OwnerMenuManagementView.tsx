@@ -41,6 +41,10 @@ import {
 import { MenuItemFormDialog } from './MenuItemFormDialog';
 import { MenuCategoryDialog } from './MenuCategoryDialog';
 import { MenuArchiveDialog } from './MenuArchiveDialog';
+import { Card, CardContent } from '@/components/ui/card';
+import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
+import { Input } from '@/components/ui/input';
 
 const ICON_MAP: Record<string, React.ComponentType<{ className?: string }>> = {
   Flame,
@@ -225,125 +229,135 @@ export function OwnerMenuManagementView() {
   return (
     <div className="space-y-6">
       {/* Top Header Card */}
-      <div className="bg-card rounded-2xl border border-border p-5 shadow-xs flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2">
-            <h2 className="text-lg font-black text-foreground">Master Menu Management</h2>
-            {isRefreshing && (
-              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/45 px-2 py-0.5 rounded-full border border-amber-200 dark:border-amber-700/70">
-                <RefreshCw className="w-3 h-3 animate-spin" />
-                Syncing
-              </span>
+      <Card className="rounded-2xl border-border/90 shadow-xs py-0">
+        <CardContent className="p-5 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+          <div>
+            <div className="flex items-center gap-2">
+              <h2 className="text-lg font-black text-foreground tracking-tight">
+                Master Menu Management
+              </h2>
+              {isRefreshing && (
+                <Badge variant="warning" className="gap-1 text-[11px] font-bold">
+                  <RefreshCw className="size-3 animate-spin" />
+                  Syncing
+                </Badge>
+              )}
+            </div>
+            <p className="text-xs text-muted-foreground mt-1">
+              Configure catalog items, prices in integer paise, and daily availability.
+              Changes sync live to staff counter terminals.
+            </p>
+          </div>
+
+          {/* Tab Selector & New Button */}
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="bg-elevated p-1 rounded-xl border border-border flex items-center">
+              <button
+                type="button"
+                onClick={() => setActiveTab('items')}
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                  activeTab === 'items'
+                    ? 'bg-card text-brand shadow-xs'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                Menu Items ({items.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('categories')}
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                  activeTab === 'categories'
+                    ? 'bg-card text-brand shadow-xs'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                Categories ({categories.length})
+              </button>
+            </div>
+
+            {activeTab === 'items' ? (
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => {
+                  setSelectedItem(null);
+                  setItemFormOpen(true);
+                }}
+                className="h-9 px-3.5 rounded-xl bg-primary hover:bg-primary-hover text-primary-foreground text-xs font-bold shadow-xs cursor-pointer"
+              >
+                <Plus className="size-4" />
+                <span>Add Menu Item</span>
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => {
+                  setSelectedCategory(null);
+                  setCategoryFormOpen(true);
+                }}
+                className="h-9 px-3.5 rounded-xl bg-primary hover:bg-primary-hover text-primary-foreground text-xs font-bold shadow-xs cursor-pointer"
+              >
+                <Plus className="size-4" />
+                <span>Add Category</span>
+              </Button>
             )}
           </div>
-          <p className="text-xs text-muted-foreground mt-1">
-            Configure catalog items, prices in integer paise, and daily availability.
-            Changes sync live to staff counter terminals.
-          </p>
-        </div>
-
-        {/* Tab Selector & New Button */}
-        <div className="flex items-center gap-2.5">
-          <div className="bg-elevated p-1 rounded-xl border border-border flex items-center">
-            <button
-              type="button"
-              onClick={() => setActiveTab('items')}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                activeTab === 'items'
-                  ? 'bg-card text-brand shadow-xs'
-                  : 'text-muted-foreground hover:text-foreground'
-              }`}
-            >
-              Menu Items ({items.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('categories')}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                activeTab === 'categories'
-                  ? 'bg-card text-brand shadow-xs'
-                  : 'text-muted-foreground hover:text-foreground'
-              }`}
-            >
-              Categories ({categories.length})
-            </button>
-          </div>
-
-          {activeTab === 'items' ? (
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedItem(null);
-                setItemFormOpen(true);
-              }}
-              className="flex items-center gap-2 px-3.5 py-2 bg-primary hover:bg-primary-hover text-white text-xs font-bold rounded-xl shadow-xs transition-colors cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Add Menu Item</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedCategory(null);
-                setCategoryFormOpen(true);
-              }}
-              className="flex items-center gap-2 px-3.5 py-2 bg-primary hover:bg-primary-hover text-white text-xs font-bold rounded-xl shadow-xs transition-colors cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Add Category</span>
-            </button>
-          )}
-        </div>
-      </div>
+        </CardContent>
+      </Card>
 
       {/* ---------------- ITEMS TAB CONTENT ---------------- */}
       {activeTab === 'items' && (
         <div className="space-y-4">
           {/* Filter & Search Bar */}
-          <div className="bg-card rounded-xl border border-border p-4 shadow-xs space-y-3">
-            <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
-              {/* Search Box */}
-              <div className="relative flex-1 max-w-md">
-                <Search className="w-4 h-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  placeholder="Search products by name or flavor..."
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  className="w-full pl-9 pr-8 py-2 text-xs bg-elevated border border-border rounded-xl focus:outline-none focus:border-primary text-foreground placeholder:text-muted-foreground"
-                />
-                {searchQuery && (
-                  <button
-                    type="button"
-                    onClick={() => setSearchQuery('')}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+          <Card className="rounded-2xl border-border/90 shadow-xs py-0">
+            <CardContent className="p-4 space-y-3">
+              <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
+                {/* Search Box */}
+                <div className="relative flex-1 max-w-md">
+                  <Search className="size-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <Input
+                    type="text"
+                    placeholder="Search products by name or flavor..."
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    className="h-9 pl-9 pr-8 text-xs bg-elevated border-border rounded-xl"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      aria-label="Clear menu search"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground cursor-pointer"
+                    >
+                      <X className="size-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                {/* Category Filter Dropdown */}
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-bold text-muted-foreground whitespace-nowrap">
+                    Category:
+                  </span>
+                  <select
+                    value={categoryFilter}
+                    onChange={(e) => setCategoryFilter(e.target.value)}
+                    className="h-9 text-xs bg-elevated border border-border text-foreground font-bold rounded-xl px-3 focus:outline-none focus:border-primary"
                   >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                )}
+                    <option value="all">All Categories</option>
+                    {categories.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
 
-              {/* Category Filter Dropdown */}
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-bold text-muted-foreground whitespace-nowrap">Category:</span>
-                <select
-                  value={categoryFilter}
-                  onChange={(e) => setCategoryFilter(e.target.value)}
-                  className="text-xs bg-elevated border border-border text-foreground font-bold rounded-xl px-3 py-2 focus:outline-none focus:border-primary"
-                >
-                  <option value="all">All Categories</option>
-                  {categories.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            {/* Status Tabs */}
-            <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-border/70">
+              {/* Status Tabs */}
+              <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-border/70">
               <button
                 type="button"
                 onClick={() => setStatusFilter('all')}
@@ -392,7 +406,8 @@ export function OwnerMenuManagementView() {
                 Archived ({counts.archived})
               </button>
             </div>
-          </div>
+            </CardContent>
+          </Card>
 
           {/* Items Table */}
           <div className="bg-card rounded-xl border border-border shadow-xs overflow-hidden">
